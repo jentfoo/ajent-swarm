@@ -696,11 +696,9 @@ describe('TileWorkspace', () => {
 
     // the pointer menu's one entry lands the follow-up draft on the shared
     // queue dialog with the right-clicked session as the parent
-    await userEvent
-      .setup()
-      .click(screen.getByRole('menuitem', { name: 'Queue follow up session…' }))
+    await userEvent.setup().click(screen.getByRole('menuitem', { name: 'Chain new session…' }))
     expect(
-      await screen.findByRole('dialog', { name: 'Queue follow up session after left' }),
+      await screen.findByRole('dialog', { name: 'Chain new session after left' }),
     ).toBeInTheDocument()
     expect(screen.queryByRole('menu')).toBeNull()
   })

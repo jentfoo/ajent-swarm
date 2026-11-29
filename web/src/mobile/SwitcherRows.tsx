@@ -25,7 +25,7 @@ import type { SwitcherRow } from './switcher'
 // the first line with the workspace path and reason line beneath, a check-off
 // riding the reason line on actionable attention states (never on neutral
 // waiting or ended rows), and one ⋯ trigger holding the trailing edge, opening
-// the shared session menu at the button (agent settings, queue follow-up,
+// the shared session menu at the button (agent settings, chain new session,
 // chain after, rename) so none of them depend on a long press. The row
 // itself opens on tap; its Open control stays in the tree for keyboard and
 // screen reader users and reveals itself on keyboard focus. Stopping is
@@ -130,7 +130,7 @@ function RenameLayer({ row, onDone }: { row: SwitcherRow; onDone: () => void }):
 // path, reason with its check-off) beside the trailing action edge. The row
 // itself opens on tap while the Open control inside gives keyboard users the
 // same activation, and the ⋯ trigger opens the shared session menu at the
-// button, carrying the row's agent settings, rename, queue and chain.
+// button, carrying the row's agent settings, rename and chain entries.
 function SwitchRow({
   row,
   drag,
@@ -191,7 +191,7 @@ function SwitchRow({
     endDragRef.current = onDragEnd
   })
   useEffect(() => () => endDragRef.current(), [])
-  // the chain role leads the reason line: a queued follow-up names its parent,
+  // the chain role leads the reason line: a chained follow-up names its parent,
   // the shared derivation the desktop rail reads too
   const chain = item !== undefined ? chainNoticeOf(item, nameFor) : undefined
 
@@ -260,7 +260,7 @@ function SwitchRow({
 // its focus-reveal slot, the state's own verb -- armed Stop on live rows,
 // Resume on ended ones with a recorded workspace (the menu carries neither) --
 // and the ⋯ trigger opening the shared session menu at the button, so agent
-// settings, rename, queue follow-up and chain never depend on a held gesture.
+// settings, rename and the chain entries never depend on a held gesture.
 // It swallows clicks and pointer-downs so tapping or holding an action never
 // reads as the row's own open or long-press gestures. A refused resume or stop
 // reports on its own line under the row.

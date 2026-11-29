@@ -23,7 +23,7 @@ function QueueScreenBody({ draft, onClose }: { draft: QueueDraft; onClose: () =>
 
   return (
     <PushedScreen
-      title={`Queue follow up after ${form.parentName}`}
+      title={`Chain new session after ${form.parentName}`}
       dirty={form.dirty || undefined}
       onClose={() => {
         if (!form.saving) onClose()
@@ -36,7 +36,7 @@ function QueueScreenBody({ draft, onClose }: { draft: QueueDraft; onClose: () =>
             <div className="editor-actions">
               <span className="spacer" style={{ flex: 1 }} />
               <button className="primary" type="submit" disabled={form.saving}>
-                {form.saving ? 'Queueing…' : queueSubmitLabel()}
+                {form.saving ? 'Chaining…' : queueSubmitLabel()}
               </button>
             </div>
           }

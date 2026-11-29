@@ -190,10 +190,10 @@ describe('AgentSettingsMenu', () => {
     )
 
     await user.click(screen.getByRole('button', { name: 'Agent settings' }))
-    await user.click(screen.getByRole('button', { name: 'Queue follow up session…' }))
+    await user.click(screen.getByRole('button', { name: 'Chain new session…' }))
 
     const dialog = await screen.findByRole('dialog', {
-      name: 'Queue follow up session after source',
+      name: 'Chain new session after source',
     })
     expect(dialog).toBeInTheDocument()
   })
@@ -212,7 +212,7 @@ describe('AgentSettingsMenu', () => {
 
     // nothing runs to hand off from, so both entries leave the menu
     await vi.waitFor(() => {
-      expect(within(dialog).queryByRole('button', { name: 'Queue follow up session…' })).toBeNull()
+      expect(within(dialog).queryByRole('button', { name: 'Chain new session…' })).toBeNull()
       expect(within(dialog).queryByRole('button', { name: 'Chain after this session…' })).toBeNull()
     })
   })

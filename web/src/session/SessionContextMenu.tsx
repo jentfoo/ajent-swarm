@@ -52,15 +52,15 @@ export function useSessionMenu(): {
 // MenuPopover keeps its viewport flipping and overlay-stack dismissal. The
 // body remounts per open (the epoch key), so the armed stop resets between
 // opens. The pin entry leads: it flips the session's focus-rail pin, reading
-// Pin or Unpin by the state it is about to leave. One entry queues a fresh
-// follow-up session behind this one, landing
-// the workspace provider's queue draft on the shared form shells, an optional
-// chain entry (mobile rows) opens the pushed target picker; queue and chain
-// show only while the session runs, an optional agent settings entry (mobile
-// rows) opens that session's settings surface, an optional rename entry covers
-// surfaces without an inline pencil (mobile rows), and the armed stop is the
-// same guard the cards' stop buttons carry. Surfaces that keep their own stop
-// button pass stop={false} to drop the entry (mobile rows).
+// Pin or Unpin by the state it is about to leave. One entry chains a fresh
+// session behind this one through the workspace provider's queue draft and
+// the shared form shells, an optional chain entry (mobile rows) opens the
+// pushed target picker; both chain entries show only while the session runs,
+// an optional agent settings entry (mobile rows) opens that session's
+// settings surface, an optional rename entry covers surfaces without an
+// inline pencil (mobile rows), and the armed stop is the same guard the
+// cards' stop buttons carry. Surfaces that keep their own stop button pass
+// stop={false} to drop the entry (mobile rows).
 export function SessionContextMenu({
   menu,
   onClose,
@@ -160,8 +160,8 @@ function MenuBody({
         </button>
         {/* the portal bubbles clicks through the React tree into the row that
             opened the menu, every item stands that leak down */}
-        {/* a stopped session has no next review point to hand off at, so
-            queue and chain stand down for it */}
+        {/* a stopped session has no next review point to hand off at, so both
+            chain entries stand down for it */}
         {!ended && (
           <button
             type="button"
@@ -172,7 +172,7 @@ function MenuBody({
               onClose()
             }}
           >
-            Queue follow up session…
+            Chain new session…
           </button>
         )}
         {!ended && onChain && (

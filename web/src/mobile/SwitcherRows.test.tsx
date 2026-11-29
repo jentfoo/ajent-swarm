@@ -289,14 +289,14 @@ describe('SwitcherRows', () => {
     await pressLong(screen.getByRole('listitem'))
     const menu = screen.getByRole('menu')
     // the desktop right-click entries all ride the held menu
-    expect(within(menu).getByRole('menuitem', { name: 'Queue follow up session…' }))
+    expect(within(menu).getByRole('menuitem', { name: 'Chain new session…' }))
     expect(within(menu).getByRole('menuitem', { name: 'Chain after…' }))
     expect(within(menu).getByRole('menuitem', { name: 'Rename…' }))
 
     const user = userEvent.setup()
-    await user.click(within(menu).getByRole('menuitem', { name: 'Queue follow up session…' }))
+    await user.click(within(menu).getByRole('menuitem', { name: 'Chain new session…' }))
     expect(
-      await screen.findByRole('dialog', { name: 'Queue follow up after project' }),
+      await screen.findByRole('dialog', { name: 'Chain new session after project' }),
     ).toBeInTheDocument()
   })
 
@@ -700,7 +700,7 @@ describe('SwitcherRows', () => {
       screen.queryByRole('dialog', { name: 'Chain after this session' }),
     ).not.toBeInTheDocument()
     expect(
-      await screen.findByRole('dialog', { name: 'Queue follow up after project' }),
+      await screen.findByRole('dialog', { name: 'Chain new session after project' }),
     ).toBeInTheDocument()
   })
 
@@ -858,7 +858,7 @@ describe('SwitcherRows', () => {
     )
     renderRows([row({ sessionId: '01A', status: 'chained' })])
     await screen.findByText('project')
-    await screen.findByText('queued behind 01P')
+    await screen.findByText('chained behind 01P')
   })
 
   it('opens through the focus-reveal Open control', async () => {
@@ -898,9 +898,7 @@ describe('SwitcherRows', () => {
     const menu = screen.getByRole('menu')
     expect(within(menu).getByRole('menuitem', { name: 'Agent settings…' })).toBeInTheDocument()
     expect(within(menu).getByRole('menuitem', { name: 'Rename…' })).toBeInTheDocument()
-    expect(
-      within(menu).getByRole('menuitem', { name: 'Queue follow up session…' }),
-    ).toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Chain new session…' })).toBeInTheDocument()
     expect(within(menu).getByRole('menuitem', { name: 'Chain after…' })).toBeInTheDocument()
     // the row's own armed stop removed the entry from the shared menu
     expect(within(menu).queryByRole('menuitem', { name: 'Stop session' })).toBeNull()

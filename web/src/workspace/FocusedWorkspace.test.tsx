@@ -229,7 +229,7 @@ describe('FocusedWorkspace', () => {
   })
 
   it('shows a chained follow-up under Working, not Waiting', async () => {
-    // the queued follow-up session the chain pump holds: the digest row is a
+    // the chained follow-up session the chain pump holds: the digest row is a
     // plain awaiting wait, but the chain fold moves it into Working with the
     // chained badge and the queue-role line
     attention = [
@@ -248,7 +248,7 @@ describe('FocusedWorkspace', () => {
     renderFocused()
     await waitFor(() => expect(sockets.length).toBeGreaterThan(0))
     act(() => sockets[0].open())
-    await screen.findByText('queued behind dialog session')
+    await screen.findByText('chained behind dialog session')
 
     const row = railRows()[0]
     expect(row.textContent).toContain('chained')
@@ -286,7 +286,7 @@ describe('FocusedWorkspace', () => {
     renderFocused()
     await waitFor(() => expect(sockets.length).toBeGreaterThan(0))
     act(() => sockets[0].open())
-    await screen.findByText('queued behind worker session')
+    await screen.findByText('chained behind worker session')
 
     const ids = railRows().map((row) => row.dataset.sessionId)
     expect(ids).toEqual([WORKER, '01QUEUED0000000000'])
@@ -620,11 +620,9 @@ describe('FocusedWorkspace', () => {
     const target = railRows()[1] // dialog session
     fireEvent.contextMenu(target)
 
-    await userEvent
-      .setup()
-      .click(screen.getByRole('menuitem', { name: 'Queue follow up session…' }))
+    await userEvent.setup().click(screen.getByRole('menuitem', { name: 'Chain new session…' }))
     expect(
-      await screen.findByRole('dialog', { name: 'Queue follow up session after dialog session' }),
+      await screen.findByRole('dialog', { name: 'Chain new session after dialog session' }),
     ).toBeInTheDocument()
   })
 

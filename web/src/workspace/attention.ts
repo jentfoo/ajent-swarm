@@ -141,15 +141,15 @@ export function failedChainOf(item: AttentionItem): FailedChain | undefined {
 }
 
 // chainNoticeOf names one item's chain role for the rail and switcher lines:
-// a fresh failure leads, then the inbound link reads as queued behind and the
-// outbound as handing off. The caller's namer resolves the endpoint, so the
-// copy agrees across surfaces.
+// a fresh failure leads, then the inbound link reads as chained behind and
+// the outbound as handing off. The caller's namer resolves the endpoint, so
+// the copy agrees across surfaces.
 export function chainNoticeOf(
   item: AttentionItem,
   nameFor: (sessionId: string) => string,
 ): string | undefined {
   if (item.chainFailure !== undefined) return `chain failed: ${item.chainFailure}`
-  if (item.chainedOn !== undefined) return `queued behind ${nameFor(item.chainedOn)}`
+  if (item.chainedOn !== undefined) return `chained behind ${nameFor(item.chainedOn)}`
   if (item.deliveringTo !== undefined) return `handing off to ${nameFor(item.deliveringTo)}`
   return undefined
 }
@@ -171,7 +171,7 @@ export type SessionBadge =
 // unreviewed turn end badges review once
 // the run goes quiet, matching the rail's kind badge, while a locally busy
 // snapshot still leads a stale digest. A chained wait outranks plain waiting:
-// the session holds work queued behind another one.
+// the session is held for another one's handoff.
 export function sessionBadgeOf(busy: boolean, item: AttentionItem | undefined): SessionBadge {
   if (item?.kind === 'needs-input') return 'input'
   if (item?.chainFailure !== undefined) return 'failed'

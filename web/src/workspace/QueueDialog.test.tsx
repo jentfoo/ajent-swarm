@@ -127,7 +127,7 @@ describe('QueueDialog', () => {
     renderDialog()
     await open()
 
-    await user.click(screen.getByRole('button', { name: 'Queue follow up session' }))
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
     expect(screen.getByText(/start prompt the follow-up session begins with/)).toBeTruthy()
     expect(bodies.filter((b) => b.method === 'POST')).toHaveLength(0)
   })
@@ -159,7 +159,7 @@ describe('QueueDialog', () => {
     await open()
 
     await user.type(screen.getByLabelText(/Session start prompt/), 'pick it up')
-    await user.click(screen.getByRole('button', { name: 'Queue follow up session' }))
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
     expect(screen.getByText(/no longer running, it cannot hand off/)).toBeTruthy()
     expect(bodies.filter((b) => b.method === 'POST')).toHaveLength(0)
   })
@@ -175,7 +175,7 @@ describe('QueueDialog', () => {
       expect(document.querySelector('.chain-preview')!.textContent).toContain('pick it up')
     })
 
-    await user.click(screen.getByRole('button', { name: 'Queue follow up session' }))
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
@@ -205,7 +205,7 @@ describe('QueueDialog', () => {
 
     await user.type(screen.getByLabelText(/Session name/), 'review bot')
     await user.type(screen.getByLabelText(/Session start prompt/), 'pick it up')
-    await user.click(screen.getByRole('button', { name: 'Queue follow up session' }))
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
@@ -227,7 +227,7 @@ describe('QueueDialog', () => {
     await open()
 
     await user.type(screen.getByLabelText(/Session start prompt/), 'pick it up')
-    await user.click(screen.getByRole('button', { name: 'Queue follow up session' }))
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
@@ -242,7 +242,7 @@ describe('QueueDialog', () => {
     await open()
 
     await user.type(screen.getByLabelText(/Session start prompt/), 'pick it up')
-    await user.click(screen.getByRole('button', { name: 'Queue follow up session' }))
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
     await waitFor(
       () => {
         expect(screen.getByText(/no longer running/)).toBeTruthy()

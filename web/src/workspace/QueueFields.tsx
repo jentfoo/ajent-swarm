@@ -7,7 +7,7 @@ import type { QueueFollowForm } from './useQueueFollowForm'
 
 // queueSubmitLabel names the submit action for both shells' footers.
 export function queueSubmitLabel(): string {
-  return 'Queue follow up session'
+  return 'Chain new session'
 }
 
 // QueueFields renders the shared follow-up form body: the optional final

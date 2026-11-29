@@ -20,7 +20,7 @@ function QueueDialogBody({ draft, onClose }: { draft: QueueDraft; onClose: () =>
 
   return (
     <ModalShell
-      label={`Queue follow up session after ${form.parentName}`}
+      label={`Chain new session after ${form.parentName}`}
       className="chain-dialog"
       showClose
       dirty={form.dirty || undefined}
@@ -35,7 +35,7 @@ function QueueDialogBody({ draft, onClose }: { draft: QueueDraft; onClose: () =>
             <span className="spacer" style={{ flex: 1 }} />
             <ModalCancelButton disabled={form.saving} />
             <button className="primary" type="submit" disabled={form.saving}>
-              {form.saving ? 'Queueing…' : queueSubmitLabel()}
+              {form.saving ? 'Chaining…' : queueSubmitLabel()}
             </button>
           </div>
         }

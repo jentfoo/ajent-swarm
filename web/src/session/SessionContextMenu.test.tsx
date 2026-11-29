@@ -103,12 +103,12 @@ describe('SessionContextMenu', () => {
     expect(screen.queryByRole('menu')).toBeNull()
     fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
 
-    const item = screen.getByRole('menuitem', { name: 'Queue follow up session…' })
+    const item = screen.getByRole('menuitem', { name: 'Chain new session…' })
     await user.click(item)
 
     // the entry lands the queue draft, the shared dialog takes over
     const dialog = await screen.findByRole('dialog', {
-      name: 'Queue follow up session after target',
+      name: 'Chain new session after target',
     })
     expect(dialog).toBeInTheDocument()
     expect(screen.queryByRole('menu')).toBeNull()
@@ -270,7 +270,7 @@ describe('SessionContextMenu', () => {
     // the mobile rows carry their own armed stop, the menu keeps the rest
     const menu = await screen.findByRole('menu')
     expect(within(menu).queryByRole('menuitem', { name: 'Stop session' })).toBeNull()
-    expect(within(menu).getByRole('menuitem', { name: 'Queue follow up session…' }))
+    expect(within(menu).getByRole('menuitem', { name: 'Chain new session…' }))
   })
 
   it('opens agent settings from its entry and closes', async () => {
@@ -350,7 +350,7 @@ describe('SessionContextMenu', () => {
 
     fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
     expect(await screen.findByRole('menu')).toBeInTheDocument()
-    expect(screen.queryByRole('menuitem', { name: 'Queue follow up session…' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Chain new session…' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Chain after…' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Stop session' })).toBeNull()
   })

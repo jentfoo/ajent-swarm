@@ -53,7 +53,7 @@ export function HamburgerDialog({
 
 // AgentSettingsMenu is the settings affordance a session's own chrome
 // carries: the shared settings.get/settings.set menu over that session's
-// control socket, plus the keyboard routes into chaining. "Queue follow up
+// control socket, plus the keyboard routes into chaining. "Chain new
 // session" lands a
 // fresh-session draft with this session as the parent, "Chain after this
 // session" swaps the modal into a target picker, picking one hands the draft
@@ -88,7 +88,7 @@ export function AgentSettingsMenu({ sessionId }: { sessionId: string }): ReactEl
           {!ended && (
             <div className="settings-chain-entry">
               <button type="button" onClick={() => setQueueDraft({ parentId: sessionId })}>
-                Queue follow up session…
+                Chain new session…
               </button>
               <button type="button" onClick={() => setPicking(true)}>
                 Chain after this session…

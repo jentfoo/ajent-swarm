@@ -14,7 +14,7 @@ import type { QueueDraft } from '../providers/workspace'
 
 // The one follow-up form model behind both shells: the desktop modal and the
 // mobile pushed screen render the same fields, preview and submit path, so
-// queueing a new session behind a running one never drifts between surfaces.
+// chaining a new session behind a running one never drifts between surfaces.
 
 // attachRetryMs paces the create re-asks while the fresh child attaches.
 const attachRetryMs = 100
@@ -70,7 +70,7 @@ export interface QueueFollowForm {
 // useQueueFollowForm drives one follow-up draft: the optional final prompt
 // runs on the parent, the required start prompt rides the new session's
 // handoff line. Submit launches the session into the picked workspace, then
-// queues it behind the parent. onDone fires after both calls land.
+// chains it behind the parent. onDone fires after both calls land.
 export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void): QueueFollowForm {
   const { sessions, refreshSessions, refreshAttention } = useSwarm()
   const { rememberChain } = useWorkspace()
@@ -168,7 +168,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
           stopped = false
         }
       }
-      const detail = describeError(err, 'Queueing the follow-up session failed.')
+      const detail = describeError(err, 'Chaining the follow-up session failed.')
       setError(
         launched !== undefined && stopped
           ? `${detail} The new session was stopped.`

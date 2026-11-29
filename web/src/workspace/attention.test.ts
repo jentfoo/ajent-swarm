@@ -337,7 +337,7 @@ describe('session badge states', () => {
   it('names the chain role for the rail and switcher lines', () => {
     const namer = (id: string) => (id === '01P' ? 'parent' : 'child')
     const child = deriveItem(row({ sessionId: '01C', chainedOn: '01P', chainedOnId: 'chn_1' }))
-    expect(chainNoticeOf(child, namer)).toBe('queued behind parent')
+    expect(chainNoticeOf(child, namer)).toBe('chained behind parent')
 
     const parent = deriveItem(row({ sessionId: '01P', deliveringTo: '01C', deliveringId: 'chn_1' }))
     expect(chainNoticeOf(parent, namer)).toBe('handing off to child')

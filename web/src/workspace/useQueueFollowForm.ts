@@ -1,9 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 
 import { ApiError } from '../api/client'
 import { describeError } from '../api/errors'
 import { fleet, sessions as sessionAPI } from '../api/endpoints'
-import { chainPreview } from './useChainForm'
 import { childEnded } from '../api/types'
 import { useLaunchFacts } from '../hooks/useLaunchFacts'
 import { useSessionNamer } from '../session/useSessionLabel'
@@ -13,8 +12,8 @@ import type { Chain, ModelState } from '../api/types'
 import type { QueueDraft } from '../providers/workspace'
 
 // The one follow-up form model behind both shells: the desktop modal and the
-// mobile pushed screen render the same fields, preview and submit path, so
-// chaining a new session behind a running one never drifts between surfaces.
+// mobile pushed screen render the same fields and submit path, so chaining a
+// new session behind a running one never drifts between surfaces.
 
 // attachRetryMs paces the create re-asks while the fresh child attaches.
 const attachRetryMs = 100
@@ -28,7 +27,7 @@ const attachRetries = 20
 async function chainAfterLaunch(
   parentId: string,
   childId: string,
-  prompts: { finalPrompt: string; childPrompt: string },
+  prompts: { finalPrompt: string; childPrompt: string; command?: string },
 ): Promise<Chain> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -51,6 +50,8 @@ export interface QueueFollowForm {
   setFinalPrompt: (v: string) => void
   startPrompt: string
   setStartPrompt: (v: string) => void
+  command: string
+  setCommand: (v: string) => void
   // launch facts for the follow-up session, the shared launch form fields
   workspaceChoice: string
   setWorkspaceChoice: (choice: string) => void
@@ -63,14 +64,14 @@ export interface QueueFollowForm {
   dirty: boolean
   saving: boolean
   error: string
-  preview: string
   submit: () => Promise<void>
 }
 
 // useQueueFollowForm drives one follow-up draft: the optional final prompt
 // runs on the parent, the required start prompt rides the new session's
-// handoff line. Submit launches the session into the picked workspace, then
-// chains it behind the parent. onDone fires after both calls land.
+// handoff line, and the optional command folds its output ahead of that line.
+// Submit launches the session into the picked workspace, then chains it
+// behind the parent. onDone fires after both calls land.
 export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void): QueueFollowForm {
   const { sessions, refreshSessions, refreshAttention } = useSwarm()
   const { rememberChain } = useWorkspace()
@@ -80,6 +81,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
   const [name, setName] = useState('')
   const [finalPrompt, setFinalPrompt] = useState('')
   const [startPrompt, setStartPrompt] = useState('')
+  const [command, setCommand] = useState('')
   const [workspaceChoice, setWorkspaceChoice] = useState('')
   const [customWorkspace, setCustomWorkspace] = useState('')
   const [model, setModel] = useState('')
@@ -97,6 +99,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
       setName('')
       setFinalPrompt('')
       setStartPrompt('')
+      setCommand('')
       // the follow-up continues in the parent's directory by default
       const parent = sessions.find((s) => s.sessionId === draft.parentId)
       const parentWorkspace = parent?.workspace ?? ''
@@ -110,10 +113,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
   const parentName = draft === null ? '' : nameFor(draft.parentId)
   const workspace = workspaceChoice === '' ? customWorkspace : workspaceChoice
   const trimmedStart = startPrompt.trim()
-  const preview = useMemo(
-    () => (draft === null ? '' : chainPreview(parentName, trimmedStart, finalPrompt.trim())),
-    [draft, parentName, trimmedStart, finalPrompt],
-  )
+  const trimmedCommand = command.trim()
 
   const submit = async () => {
     if (draft === null || saving) return
@@ -152,6 +152,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
       const chain = await chainAfterLaunch(draft.parentId, res.sessionId, {
         finalPrompt: finalPrompt.trim(),
         childPrompt: trimmedStart,
+        command: trimmedCommand === '' ? undefined : trimmedCommand,
       })
       rememberChain(chain)
       onDone()
@@ -189,6 +190,8 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
     setFinalPrompt,
     startPrompt,
     setStartPrompt,
+    command,
+    setCommand,
     workspaceChoice,
     setWorkspaceChoice,
     customWorkspace,
@@ -201,12 +204,12 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
       name !== '' ||
       finalPrompt !== '' ||
       startPrompt !== '' ||
+      command !== '' ||
       workspaceChoice !== '' ||
       customWorkspace.trim() !== initialWorkspace ||
       model !== '',
     saving,
     error,
-    preview,
     submit,
   }
 }

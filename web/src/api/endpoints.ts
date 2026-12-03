@@ -179,12 +179,12 @@ export const runsApi = {
 }
 
 // Session chains: the listing backs edit affordances on any device, edit
-// rewrites the prompts while the chain still waits, cancel stops it before
-// delivery.
+// rewrites the prompts and command while the chain still waits, cancel stops
+// it before delivery.
 export const chainsApi = {
   list: (signal?: AbortSignal) => get<Chain[]>('/api/chains', { signal }),
   get: (id: string) => get<Chain>(`/api/chains/${encodeURIComponent(id)}`),
-  update: (id: string, req: Pick<ChainRequest, 'finalPrompt' | 'childPrompt'>) =>
+  update: (id: string, req: Pick<ChainRequest, 'finalPrompt' | 'childPrompt' | 'command'>) =>
     patch<Chain>(`/api/chains/${encodeURIComponent(id)}`, req),
   cancel: (id: string) => del<void>(`/api/chains/${encodeURIComponent(id)}`),
 }

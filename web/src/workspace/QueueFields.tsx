@@ -11,10 +11,10 @@ export function queueSubmitLabel(): string {
 }
 
 // QueueFields renders the shared follow-up form body: the optional final
-// prompt, the required start prompt, the composed-line preview with its
-// timing note, and the launch facts for the session the submit creates. Both
-// shells (the desktop modal and the mobile pushed screen) render it verbatim,
-// each passing its own footer of submit affordances.
+// prompt, the required start prompt, the optional pre-delivery command and
+// the launch facts for the session the submit creates. Both shells (the
+// desktop modal and the mobile pushed screen) render it verbatim, each
+// passing its own footer of submit affordances.
 export function QueueFields({
   form,
   footer,
@@ -64,11 +64,19 @@ export function QueueFields({
         />
       </label>
 
-      <h3 className="section-title">The line the follow-up session receives</h3>
-      {form.preview !== '' ? (
-        <pre className="mono chain-preview">{form.preview}</pre>
-      ) : (
-        <p className="muted small-note">The composed line appears as the start prompt fills in.</p>
+      <label className="prompt-field">
+        Pre-run command (optional)
+        <input
+          placeholder="e.g. git status --short"
+          value={form.command}
+          onChange={(ev) => form.setCommand(ev.target.value)}
+        />
+      </label>
+      {form.command.trim() !== '' && (
+        <p className="muted small-note">
+          Runs via sh -c in the follow-up&rsquo;s workspace just before the handoff; its output is
+          placed ahead of the start prompt.
+        </p>
       )}
 
       <h3 className="section-title">Follow-up session</h3>

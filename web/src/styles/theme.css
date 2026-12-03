@@ -3618,7 +3618,7 @@ label {
     padding: 0 calc(var(--unit) * 2);
   }
 }
-/* the chain dialog's header chips and preview */
+/* the chain dialog's header chips */
 .chain-name-chip {
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -3630,16 +3630,6 @@ label {
   gap: calc(var(--unit) * 1);
   color: var(--warn-fg);
   margin: 0 calc(var(--unit) * 1);
-}
-.chain-preview {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  margin: 0;
-  max-height: 12rem;
-  overflow: auto;
-  padding: calc(var(--unit) * 2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 /* one handed-off prompt: the child prompt leads, the parent response rides
    collapsed behind the disclosure */

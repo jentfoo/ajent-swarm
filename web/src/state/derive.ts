@@ -90,8 +90,7 @@ export const chainLineHeader = 'Prior session last message:'
 const chainLineSep = '\n\n----\n\n'
 
 // composeChainedLine builds one chained line exactly as the server composes
-// it, the single template shared by the pump's wire format, the dialog's
-// preview and the tests.
+// it, the single template shared by the pump's wire format and the tests.
 export function composeChainedLine(body: string, prompt: string): string {
   return `${chainLineHeader}\n${body}${chainLineSep}${prompt}`
 }

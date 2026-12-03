@@ -171,9 +171,7 @@ describe('QueueDialog', () => {
 
     await user.type(screen.getByLabelText(/Final prompt for left/), '  wrap it up  ')
     await user.type(screen.getByLabelText(/Session start prompt/), 'pick it up')
-    await waitFor(() => {
-      expect(document.querySelector('.chain-preview')!.textContent).toContain('pick it up')
-    })
+    await user.type(screen.getByLabelText(/Pre-run command/), 'git status --short')
 
     await user.click(screen.getByRole('button', { name: 'Chain new session' }))
     await waitFor(() => {
@@ -194,6 +192,7 @@ describe('QueueDialog', () => {
     expect(chainBody.childId).toBe(CHILD)
     expect(chainBody.finalPrompt).toBe('wrap it up')
     expect(chainBody.childPrompt).toBe('pick it up')
+    expect(chainBody.command).toBe('git status --short')
     // launch lands first, the chain create names its session id
     expect(bodies.indexOf(launch!)).toBeLessThan(bodies.indexOf(create!))
   })

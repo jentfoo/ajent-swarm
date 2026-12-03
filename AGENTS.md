@@ -76,7 +76,9 @@ wiring layer, and the frontend starts at `web/src/main.tsx` → `App.tsx` → pr
   minute through the same per-provider gate as jobs' run-when-idle hold, releasing one line per
   idle point; a reconnect re-arms it), chained handoffs (one pump per chain runs an optional
   final prompt on the parent and hands only that prompt's answer to the child as a
-  "Prior session last message:" header block, without one the child runs its prompt alone; both forms wait
+  "Prior session last message:" header block, without one the child runs its prompt alone; an
+  optional command runs at delivery in the child's workspace and folds its output ahead of the
+  child line in the jobs' pre-run format, a failure never vetoes the delivery; both forms wait
   for the parent's completed-turn review point, and gates are session-based, open dialogs,
   tool barriers, queued and parked prompts included, so the parent reads as in review before
   the child starts; one parent runs one chain's final prompt at a time, and chains wait out

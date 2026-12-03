@@ -181,18 +181,10 @@ func (a chainStore) LoadChains(ctx context.Context) ([]fleet.Chain, error) {
 	out := make([]fleet.Chain, len(rows))
 	for i, ch := range rows {
 		out[i] = fleet.Chain{
-			ID:          ch.ID,
-			ParentID:    ch.ParentID,
-			ChildID:     ch.ChildID,
-			FinalPrompt: ch.FinalPrompt,
-			ChildPrompt: ch.ChildPrompt,
-			PendingID:   ch.PendingID,
-			FinalAt:     ch.FinalAt,
-			State:       ch.State,
-			Reason:      ch.Reason,
-			Mark:        ch.Mark,
-			CreatedAt:   ch.CreatedAt,
-			UpdatedAt:   ch.UpdatedAt,
+			ID: ch.ID, ParentID: ch.ParentID, ChildID: ch.ChildID,
+			FinalPrompt: ch.FinalPrompt, ChildPrompt: ch.ChildPrompt, Command: ch.Command,
+			PendingID: ch.PendingID, FinalAt: ch.FinalAt, State: ch.State,
+			Reason: ch.Reason, Mark: ch.Mark, CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt,
 		}
 	}
 	return out, nil
@@ -201,17 +193,9 @@ func (a chainStore) LoadChains(ctx context.Context) ([]fleet.Chain, error) {
 // chainRow maps fleet's record onto the store row verbatim.
 func chainRow(ch fleet.Chain) store.Chain {
 	return store.Chain{
-		ID:          ch.ID,
-		ParentID:    ch.ParentID,
-		ChildID:     ch.ChildID,
-		FinalPrompt: ch.FinalPrompt,
-		ChildPrompt: ch.ChildPrompt,
-		PendingID:   ch.PendingID,
-		FinalAt:     ch.FinalAt,
-		State:       ch.State,
-		Reason:      ch.Reason,
-		Mark:        ch.Mark,
-		CreatedAt:   ch.CreatedAt,
-		UpdatedAt:   ch.UpdatedAt,
+		ID: ch.ID, ParentID: ch.ParentID, ChildID: ch.ChildID,
+		FinalPrompt: ch.FinalPrompt, ChildPrompt: ch.ChildPrompt, Command: ch.Command,
+		PendingID: ch.PendingID, FinalAt: ch.FinalAt, State: ch.State,
+		Reason: ch.Reason, Mark: ch.Mark, CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt,
 	}
 }

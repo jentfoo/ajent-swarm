@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -54,6 +56,16 @@ const (
 	chainSweepEvery        = time.Hour
 )
 
+// Chain command bounds. The optional command runs through sh -c in the
+// child's workspace with a bounded wait, its output folded ahead of the
+// child line in the jobs' pre-run format; a failure never vetoes the
+// delivery. Mirrors pkg/sched's trigger gate, keep in step.
+const (
+	chainCommandMax       = 2000            // mirrors the job command bound
+	chainCommandTimeout   = 5 * time.Minute // a hung command cannot wedge the pump
+	chainCommandOutputMax = 4 << 10         // output folded ahead of the child line
+)
+
 // Chain refusals, the API layer maps each onto its coded response.
 var (
 	ErrTooManyChains   = errors.New("too many active chains")
@@ -84,6 +96,7 @@ type Chain struct {
 	ChildID     string `json:"childId"`
 	FinalPrompt string `json:"finalPrompt,omitempty"` // empty runs the child prompt alone
 	ChildPrompt string `json:"childPrompt"`
+	Command     string `json:"command,omitempty"`   // pre-delivery command, its output rides the child line
 	PendingID   string `json:"pendingId,omitempty"` // rides the child submit
 	FinalAt     int64  `json:"finalAt,omitempty"`   // unix ms the final submit was issued
 	State       string `json:"state"`
@@ -93,11 +106,12 @@ type Chain struct {
 	UpdatedAt   int64  `json:"updatedAt"`        // unix milliseconds
 }
 
-// ChainParams names one chain's prompts, the parent rides the call site and
-// edits leave it fixed.
+// ChainParams names one chain's prompts and its optional command, the parent
+// rides the call site and edits leave it fixed.
 type ChainParams struct {
 	FinalPrompt string
 	ChildPrompt string
+	Command     string
 	PendingID   string
 }
 
@@ -107,6 +121,7 @@ type chainRun struct {
 	ch         Chain
 	seq        uint64 // registry insertion order, breaks CreatedAt ties
 	composed   string // the delivering line, built at handoff
+	prepared   string // the child line with the command block folded in, empty until delivery
 	refusedAt  int64  // unix ms the last retryable refusal landed
 	restoredAt int64  // unix ms the pump re-armed after a restart, 0 live
 	cancel     context.CancelFunc
@@ -145,10 +160,11 @@ func chainFinalPendingID(chainID string) string {
 // cycle.
 func (m *Manager) CreateChain(ctx context.Context, parent, child string, p ChainParams) (Chain, error) {
 	p.ChildPrompt = strings.TrimSpace(p.ChildPrompt)
+	p.Command = strings.TrimSpace(p.Command)
 	if strings.TrimSpace(parent) == "" || strings.TrimSpace(child) == "" ||
 		parent == child || p.ChildPrompt == "" ||
 		len(p.FinalPrompt) > chainPromptMax || len(p.ChildPrompt) > chainPromptMax ||
-		len(p.PendingID) > chainPendingIDMax {
+		len(p.Command) > chainCommandMax || len(p.PendingID) > chainPendingIDMax {
 		return Chain{}, ErrChainInvalid
 	}
 	if m.route(child) == nil {
@@ -195,6 +211,7 @@ func (m *Manager) CreateChain(ctx context.Context, parent, child string, p Chain
 		ChildID:     child,
 		FinalPrompt: p.FinalPrompt,
 		ChildPrompt: p.ChildPrompt,
+		Command:     p.Command,
 		PendingID:   p.PendingID,
 		State:       ChainWaiting,
 		CreatedAt:   now,
@@ -279,8 +296,9 @@ func (m *Manager) stopPump(run *chainRun) {
 // change there.
 func (m *Manager) UpdateChain(ctx context.Context, id string, p ChainParams) (Chain, error) {
 	p.ChildPrompt = strings.TrimSpace(p.ChildPrompt)
+	p.Command = strings.TrimSpace(p.Command)
 	if p.ChildPrompt == "" || len(p.FinalPrompt) > chainPromptMax ||
-		len(p.ChildPrompt) > chainPromptMax {
+		len(p.ChildPrompt) > chainPromptMax || len(p.Command) > chainCommandMax {
 		return Chain{}, ErrChainInvalid
 	}
 
@@ -322,6 +340,8 @@ func (m *Manager) UpdateChain(ctx context.Context, id string, p ChainParams) (Ch
 		return Chain{}, ErrChainEditing
 	}
 	run.ch.ChildPrompt = p.ChildPrompt
+	run.ch.Command = p.Command
+	run.prepared = "" // nothing cached may outlive the edit
 	if run.ch.State != ChainFinal {
 		run.ch.FinalPrompt = p.FinalPrompt
 		run.ch.FinalAt = 0
@@ -682,7 +702,8 @@ func (m *Manager) runChain(ctx context.Context, run *chainRun) {
 		case <-ticker.C:
 		}
 		m.mu.Lock()
-		snap := chainSnap{ch: run.ch, refusedAt: run.refusedAt, restoredAt: run.restoredAt}
+		snap := chainSnap{ch: run.ch, refusedAt: run.refusedAt, restoredAt: run.restoredAt,
+			prepared: run.prepared}
 		m.mu.Unlock()
 		if !chainLive(snap.ch.State) {
 			return
@@ -696,8 +717,9 @@ func (m *Manager) runChain(ctx context.Context, run *chainRun) {
 // chainSnap is one tick's private view of a chain beside its pump progress.
 type chainSnap struct {
 	ch         Chain
-	refusedAt  int64 // unix ms the last retryable refusal landed
-	restoredAt int64 // unix ms the pump re-armed after a restart, 0 live
+	refusedAt  int64  // unix ms the last retryable refusal landed
+	restoredAt int64  // unix ms the pump re-armed after a restart, 0 live
+	prepared   string // the child line with the command block folded in, empty until delivery
 }
 
 // chainAdopting reports whether a restored chain still owes its endpoints the
@@ -1045,9 +1067,9 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 		return true
 	}
 	m.mu.Lock()
-	var composed string
+	var composed, prepared string
 	if run := m.chains[ch.ID]; run != nil {
-		composed = run.composed
+		composed, prepared = run.composed, run.prepared
 	}
 	m.mu.Unlock()
 	if composed == "" {
@@ -1067,7 +1089,11 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 		}
 		return true
 	}
-	err := m.SubmitTracked(ctx, ch.ChildID, ctl.SubmitParams{Line: composed, PendingID: ch.PendingID})
+	line := prepared
+	if line == "" {
+		line = m.chainPrepare(ctx, snap, composed)
+	}
+	err := m.SubmitTracked(ctx, ch.ChildID, ctl.SubmitParams{Line: line, PendingID: ch.PendingID})
 	if err != nil {
 		if chainRetryable(err) {
 			m.chainRefused(snap)
@@ -1082,6 +1108,84 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 	m.chainSetState(snap, ChainDone, "")
 	m.log.Info("chain delivered", "chain", ch.ID, "parent", ch.ParentID, "child", ch.ChildID)
 	return false
+}
+
+// chainCommandDir names the workspace one chain's command runs in, empty
+// when no live row carries one and swarm's cwd inherits.
+func (m *Manager) chainCommandDir(childID string) string {
+	if st := m.liveStatus(childID); st != nil {
+		return strings.TrimSpace(st.Workspace)
+	}
+	return ""
+}
+
+// chainPrepare folds one chain's command output ahead of its composed line
+// once, caching the result so a submit retry never re-runs the command.
+// mu must not be held.
+func (m *Manager) chainPrepare(ctx context.Context, snap *chainSnap, composed string) string {
+	line := composed
+	if cmd := strings.TrimSpace(snap.ch.Command); cmd != "" {
+		// the block lands ahead of the child prompt, past the handoff header
+		// when one rides, so the composed line still parses as chained
+		head, prompt := "", composed
+		if sep := strings.LastIndex(composed, chainLineSep); sep >= 0 {
+			head, prompt = composed[:sep+len(chainLineSep)], composed[sep+len(chainLineSep):]
+		}
+		out, code, err := runChainCommand(ctx, m.chainCommandDir(snap.ch.ChildID), cmd)
+		line = head + chainPreRun(cmd, chainCommandOutcome(code, err), out, prompt)
+	}
+	m.mu.Lock()
+	if run := m.chains[snap.ch.ID]; run != nil && chainLive(run.ch.State) {
+		run.prepared = line
+	}
+	m.mu.Unlock()
+	snap.prepared = line
+	return line
+}
+
+// runChainCommand executes one command under sh -c in dir with a bounded
+// wait, returning its combined output and exit code. A command that never
+// exits reports a negative code and the Go error.
+func runChainCommand(ctx context.Context, dir, command string) (string, int, error) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chainCommandTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(rctx, "sh", "-c", command)
+	if dir != "" { // an unknown child workspace keeps the inherit
+		cmd.Dir = dir
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		code := -1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
+		return string(out), code, err
+	}
+	return string(out), 0, nil
+}
+
+// chainCommandOutcome names one command's ending for the block header.
+func chainCommandOutcome(code int, err error) string {
+	if err != nil && code < 0 { // never exited: cancelled or timed out
+		return "did not finish"
+	}
+	if code != 0 {
+		return fmt.Sprintf("failed with exit %d", code)
+	}
+	return "succeeded"
+}
+
+// chainPreRun folds one command's outcome and output ahead of the line in
+// the jobs' pre-run format.
+func chainPreRun(command, outcome, out, line string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Pre-run command `%s` %s; its output:\n\n", command, outcome)
+	b.WriteString(clipRunes(strings.TrimRight(out, "\n"), chainCommandOutputMax))
+	b.WriteString("\n\n---\n\n")
+	b.WriteString(line)
+	return b.String()
 }
 
 // chainRetryable reports whether a submit refusal deserves a later tick: a

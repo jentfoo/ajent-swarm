@@ -10,9 +10,9 @@ export function chainSubmitLabel(editing: boolean, saving = false): string {
 }
 
 // ChainFields renders the shared chain editor body: the optional final
-// prompt, the child prompt and the composed-line preview with its timing
-// note. Both shells (the desktop modal and the mobile pushed screen) render
-// it verbatim, each passing its own footer of submit affordances.
+// prompt, the child prompt and the optional pre-delivery command. Both shells
+// (the desktop modal and the mobile pushed screen) render it verbatim, each
+// passing its own footer of submit affordances.
 export function ChainFields({
   form,
   footer,
@@ -65,8 +65,21 @@ export function ChainFields({
         />
       </label>
 
-      <h3 className="section-title">The line {form.childName} receives</h3>
-      <pre className="mono chain-preview">{form.preview}</pre>
+      <label className="prompt-field">
+        Pre-run command (optional)
+        <input
+          placeholder="e.g. git status --short"
+          value={form.command}
+          onChange={(ev) => form.setCommand(ev.target.value)}
+        />
+      </label>
+      {form.command.trim() !== '' && (
+        <p className="muted small-note">
+          Runs via sh -c in {form.childName}&rsquo;s workspace just before the handoff; its output
+          is placed ahead of the prompt.
+        </p>
+      )}
+
       <p className="muted small-note">
         Only a final prompt&rsquo;s answer rides the line; without one no parent response is
         attached. {form.childName} starts once {form.parentName} is free of running turns, parked or

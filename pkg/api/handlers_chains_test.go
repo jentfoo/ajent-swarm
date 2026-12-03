@@ -76,6 +76,23 @@ func TestChainEndpoints(t *testing.T) {
 			http.MethodDelete, "/api/chains/"+created.ID, nil)
 		require.Equal(t, http.StatusNoContent, code)
 
+		// the command round-trips through create and a later edit; the freed
+		// child takes the second link, one live chain may target it at a time
+		code, withCommand := post[fleet.Chain](h,
+			"/api/sessions/"+parent.SessionID()+"/chain",
+			map[string]any{"childId": child.SessionID(), "childPrompt": "go",
+				"command": "git status --short"})
+		require.Equal(t, http.StatusCreated, code)
+		assert.Equal(t, "git status --short", withCommand.Command)
+		code, editedCommand := callJSON[fleet.Chain](t, h.client, h.server.URL,
+			http.MethodPatch, "/api/chains/"+withCommand.ID,
+			map[string]any{"childPrompt": "go", "command": "echo done"})
+		require.Equal(t, http.StatusOK, code)
+		assert.Equal(t, "echo done", editedCommand.Command)
+		code, _ = callJSON[struct{}](t, h.client, h.server.URL,
+			http.MethodDelete, "/api/chains/"+withCommand.ID, nil)
+		require.Equal(t, http.StatusNoContent, code)
+
 		// canceled chains answer a second cancel clean, unknown ids 404
 		code, _ = callJSON[struct{}](t, h.client, h.server.URL,
 			http.MethodDelete, "/api/chains/"+created.ID, nil)

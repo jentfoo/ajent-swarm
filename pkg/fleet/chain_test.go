@@ -155,6 +155,62 @@ func TestChainHeld(t *testing.T) {
 	}
 }
 
+// chainStubWorkspace binds a serving stub whose live row carries a real
+// workspace, so chain command tests can run against a directory that exists.
+func chainStubWorkspace(t *testing.T, m *Manager, sessionID, workspace string) *fleettest.Stub {
+	t.Helper()
+	f := fleettest.New(t, os.Getenv(paths.EnvHome), fleettest.Options{SessionID: sessionID})
+	f.SetSnapshot(ctl.State{
+		Session: ctl.Session{ID: sessionID}, Workspace: workspace, Cwd: workspace,
+	})
+	f.WriteRegistry(t, os.Getpid(), time.Now())
+	waitForState(t, m, f.SessionID(), ChildOnline)
+	return f
+}
+
+// TestChainPreRun covers the command block mechanics: the jobs' wording, the
+// outcome names and the bounded sh -c run itself.
+func TestChainPreRun(t *testing.T) {
+	t.Run("block_wording_mirrors_jobs", func(t *testing.T) {
+		t.Parallel()
+		line := chainPreRun("echo hi", "succeeded", "hi\n", "continue")
+		assert.Equal(t,
+			"Pre-run command `echo hi` succeeded; its output:\n\nhi\n\n---\n\ncontinue", line)
+	})
+
+	t.Run("outcome_names_each_ending", func(t *testing.T) {
+		t.Parallel()
+		assert.Equal(t, "succeeded", chainCommandOutcome(0, nil))
+		assert.Equal(t, "failed with exit 3", chainCommandOutcome(3, nil))
+		assert.Equal(t, "did not finish", chainCommandOutcome(-1, context.DeadlineExceeded))
+	})
+
+	t.Run("command_runs_in_the_given_dir", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "marker.txt"), []byte("spot me"), 0o600))
+		out, code, err := runChainCommand(t.Context(), dir, "cat marker.txt")
+		require.NoError(t, err)
+		assert.Equal(t, 0, code)
+		assert.Equal(t, "spot me", strings.TrimRight(out, "\n"))
+	})
+
+	t.Run("failed_command_reports_its_code", func(t *testing.T) {
+		t.Parallel()
+		out, code, err := runChainCommand(t.Context(), "", "echo boom >&2; exit 4")
+		require.Error(t, err)
+		assert.Equal(t, 4, code)
+		assert.Contains(t, out, "boom")
+	})
+
+	t.Run("missing_dir_reports_a_negative_code", func(t *testing.T) {
+		t.Parallel()
+		_, code, err := runChainCommand(t.Context(), filepath.Join(t.TempDir(), "gone"), "echo hi")
+		require.Error(t, err)
+		assert.Equal(t, -1, code)
+	})
+}
+
 func TestChainCollectResponseRequiresMark(t *testing.T) {
 	m, parent := newChainFleet(t,
 		prompt(t, "01U1", "", "first question"),
@@ -623,6 +679,121 @@ func TestChainPump(t *testing.T) {
 // fires only after the link behind it delivered, and a link that dies without
 // delivering breaks the tail instead of letting it read the shared session as
 // idle and fire early.
+// TestChainCommandContext covers the optional pre-delivery command: its
+// output rides ahead of the child line in the jobs' pre-run format, run in
+// the child's workspace, and a failed command still delivers.
+func TestChainCommandContext(t *testing.T) {
+	t.Run("output_rides_the_bare_line", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		ws := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(ws, "marker.txt"), []byte("spot me"), 0o600))
+		child := chainStubWorkspace(t, m, "01CHILDSESSION00000B", ws)
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "continue from here", PendingID: "pd1", Command: "cat marker.txt"})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainDone)
+
+		lines := childSubmits(child)
+		require.Len(t, lines, 1)
+		assert.Equal(t,
+			"Pre-run command `cat marker.txt` succeeded; its output:\n\nspot me\n\n---\n\ncontinue from here",
+			lines[0])
+	})
+
+	t.Run("failed_command_still_delivers", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "carry on", Command: "exit 3"})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainDone)
+
+		// the failure never vetoes the handoff, the outcome line carries it
+		lines := childSubmits(child)
+		require.Len(t, lines, 1)
+		assert.True(t, strings.HasPrefix(lines[0],
+			"Pre-run command `exit 3` failed with exit 3; its output:\n\n"))
+		assert.True(t, strings.HasSuffix(lines[0], "\n\n---\n\ncarry on"))
+	})
+
+	t.Run("block_rides_ahead_of_the_handoff", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: "01U2", ParentID: "01A1", Type: string(session.TypeMessage),
+				TS: 101, Data: mustJSON(session.MessageData{
+					Message:  llm.Text(llm.RoleUser, p.Line),
+					QueueIDs: []string{p.PendingID}}),
+			}})
+			parent.Broadcast(ctl.EventTurnStart, nil)
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: "01A2", ParentID: "01U2", Type: string(session.TypeMessage),
+				TS: 102, Data: mustJSON(session.MessageData{
+					Message: llm.Text(llm.RoleAssistant, "fresh answer")}),
+			}})
+			parent.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		})
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{FinalPrompt: "summarize", ChildPrompt: "continue", Command: "echo ctx"})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainDone)
+
+		lines := childSubmits(child)
+		require.Len(t, lines, 1)
+		// the block rides ahead of the child prompt, past the handoff header,
+		// so the composed line still parses as chained
+		assert.True(t, strings.HasPrefix(lines[0], chainLineHeader+"\n"))
+		assert.Contains(t, lines[0],
+			chainLineSep+"Pre-run command `echo ctx` succeeded; its output:\n\nctx\n\n---\n\ncontinue")
+		assert.Contains(t, lines[0], "fresh answer")
+	})
+
+	t.Run("edit_swaps_the_command", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		parent.Broadcast(ctl.EventTurnStart, nil) // hold the chain in waiting
+		waitForRunning(t, m, parent, true)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "go", Command: "echo first"})
+		require.NoError(t, err)
+		_, err = m.UpdateChain(t.Context(), ch.ID,
+			ChainParams{ChildPrompt: "go", Command: "echo second"})
+		require.NoError(t, err)
+		got, ok := m.Chain(ch.ID)
+		require.True(t, ok)
+		assert.Equal(t, "echo second", got.Command)
+
+		parent.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		waitChainState(t, m, ch.ID, ChainDone)
+		lines := childSubmits(child)
+		require.Len(t, lines, 1)
+		assert.Contains(t, lines[0], "echo second")
+		assert.NotContains(t, lines[0], "echo first")
+	})
+
+	t.Run("rejects_an_oversize_command", func(t *testing.T) {
+		m, parent := newChainFleet(t)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		_, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "go", Command: strings.Repeat("x", chainCommandMax+1)})
+		assert.ErrorIs(t, err, ErrChainInvalid)
+	})
+}
+
 func TestChainSequence(t *testing.T) {
 	t.Run("upstream_child_exit_breaks_the_tail", func(t *testing.T) {
 		m, parent := newChainFleet(t)

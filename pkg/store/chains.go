@@ -14,6 +14,7 @@ type Chain struct {
 	ChildID     string
 	FinalPrompt string
 	ChildPrompt string
+	Command     string // pre-delivery command, its output rides the child line
 	PendingID   string
 	FinalAt     int64 // unix ms the final submit landed, 0 when it never ran
 	State       string
@@ -26,14 +27,15 @@ type Chain struct {
 // SaveChain upserts one chain row by id.
 func (s *Store) SaveChain(ctx context.Context, ch Chain) error {
 	const q = `INSERT INTO chains
-        (id, parent_id, child_id, final_prompt, child_prompt, pending_id, state, reason,
+        (id, parent_id, child_id, final_prompt, child_prompt, command, pending_id, state, reason,
          mark, final_at, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             parent_id = excluded.parent_id,
             child_id = excluded.child_id,
             final_prompt = excluded.final_prompt,
             child_prompt = excluded.child_prompt,
+            command = excluded.command,
             pending_id = excluded.pending_id,
             state = excluded.state,
             reason = excluded.reason,
@@ -41,7 +43,7 @@ func (s *Store) SaveChain(ctx context.Context, ch Chain) error {
             final_at = excluded.final_at,
             updated_at = excluded.updated_at`
 	if _, err := s.db.ExecContext(ctx, q, ch.ID, ch.ParentID, ch.ChildID, ch.FinalPrompt,
-		ch.ChildPrompt, ch.PendingID, ch.State, ch.Reason, ch.Mark, ch.FinalAt,
+		ch.ChildPrompt, ch.Command, ch.PendingID, ch.State, ch.Reason, ch.Mark, ch.FinalAt,
 		ch.CreatedAt, ch.UpdatedAt); err != nil {
 		return fmt.Errorf("save chain %s: %w", ch.ID, err)
 	}
@@ -58,7 +60,7 @@ func (s *Store) DeleteChain(ctx context.Context, id string) error {
 
 // LoadChains returns every chain row, oldest first.
 func (s *Store) LoadChains(ctx context.Context) ([]Chain, error) {
-	const q = `SELECT id, parent_id, child_id, final_prompt, child_prompt, pending_id,
+	const q = `SELECT id, parent_id, child_id, final_prompt, child_prompt, command, pending_id,
         state, reason, mark, final_at, created_at, updated_at
         FROM chains ORDER BY created_at, id`
 	rows, err := s.db.QueryContext(ctx, q)
@@ -71,7 +73,7 @@ func (s *Store) LoadChains(ctx context.Context) ([]Chain, error) {
 	for rows.Next() {
 		var ch Chain
 		if err = rows.Scan(&ch.ID, &ch.ParentID, &ch.ChildID, &ch.FinalPrompt, &ch.ChildPrompt,
-			&ch.PendingID, &ch.State, &ch.Reason, &ch.Mark, &ch.FinalAt, &ch.CreatedAt,
+			&ch.Command, &ch.PendingID, &ch.State, &ch.Reason, &ch.Mark, &ch.FinalAt, &ch.CreatedAt,
 			&ch.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan chain: %w", err)
 		}

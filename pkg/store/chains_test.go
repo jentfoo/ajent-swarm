@@ -17,7 +17,7 @@ func TestChains(t *testing.T) {
 
 		ch := Chain{
 			ID: "chn_1", ParentID: "01P", ChildID: "01C", FinalPrompt: "wrap up",
-			ChildPrompt: "continue", PendingID: "pd1",
+			ChildPrompt: "continue", Command: "git status --short", PendingID: "pd1",
 			State: "waiting", Mark: "01B1", FinalAt: 90, CreatedAt: 100, UpdatedAt: 100,
 		}
 		require.NoError(t, st.SaveChain(ctx, ch))

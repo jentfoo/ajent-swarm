@@ -29,6 +29,8 @@ export interface ChainForm {
   setChildPrompt: (v: string) => void
   command: string
   setCommand: (v: string) => void
+  stopParent: boolean
+  setStopParent: (v: boolean) => void
   dirty: boolean
   saving: boolean
   error: string
@@ -50,6 +52,7 @@ export function useChainForm(draft: ChainDraft | null, onDone: () => void): Chai
   const [finalPrompt, setFinalPrompt] = useState('')
   const [childPrompt, setChildPrompt] = useState('')
   const [command, setCommand] = useState('')
+  const [stopParent, setStopParent] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   // seen starts null so a first draft already riding the mount prefills too
@@ -63,6 +66,7 @@ export function useChainForm(draft: ChainDraft | null, onDone: () => void): Chai
       setFinalPrompt(draft.chain?.finalPrompt ?? '')
       setChildPrompt(draft.chain?.childPrompt ?? '')
       setCommand(draft.chain?.command ?? '')
+      setStopParent(draft.chain?.stopParent ?? false)
     }
     setError('')
   }
@@ -87,6 +91,7 @@ export function useChainForm(draft: ChainDraft | null, onDone: () => void): Chai
           finalPrompt: nextFinal,
           childPrompt: effectivePrompt,
           command: trimmedCommand === '' ? undefined : trimmedCommand,
+          stopParent: stopParent || undefined,
         })
       } else {
         chain = await sessionAPI.chain(draft.parentId, {
@@ -94,6 +99,7 @@ export function useChainForm(draft: ChainDraft | null, onDone: () => void): Chai
           finalPrompt: nextFinal,
           childPrompt: effectivePrompt,
           command: trimmedCommand === '' ? undefined : trimmedCommand,
+          stopParent: stopParent || undefined,
         })
       }
       rememberChain(chain)
@@ -117,10 +123,13 @@ export function useChainForm(draft: ChainDraft | null, onDone: () => void): Chai
     setChildPrompt,
     command,
     setCommand,
+    stopParent,
+    setStopParent,
     dirty:
       (!finalRunning && finalPrompt !== (editing?.finalPrompt ?? '')) ||
       childPrompt !== (editing?.childPrompt ?? '') ||
-      command !== (editing?.command ?? ''),
+      command !== (editing?.command ?? '') ||
+      stopParent !== (editing?.stopParent ?? false),
     saving,
     error,
     effectivePrompt,

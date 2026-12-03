@@ -1899,6 +1899,75 @@ func TestChainStopPolicy(t *testing.T) {
 	})
 }
 
+func TestChainStopParentAfterDelivery(t *testing.T) {
+	t.Run("stops_the_parent_once_delivered", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			if p.Line == stopLine {
+				parent.Exit("stopped")
+			}
+		})
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "continue", StopParent: true})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainDone)
+		require.Len(t, childSubmits(child), 1)
+
+		// the child line landed, the parent ends right behind it
+		waitForState(t, m, parent.SessionID(), ChildExited)
+	})
+
+	t.Run("refused_stop_keeps_the_delivery", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		parent.Refuse(ctl.MethodSubmit, ctl.CodeSeatHeld, "seat held by a human")
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "continue", StopParent: true})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainDone)
+		require.Len(t, childSubmits(child), 1)
+
+		// a held seat is never displaced: the stop only logs, the handoff stands
+		require.Never(t, func() bool {
+			for _, s := range m.Sessions() {
+				if s.SessionID == parent.SessionID() && s.State == ChildExited {
+					return true
+				}
+			}
+			return false
+		}, 3*chainWindow, chainTickEvery)
+	})
+
+	t.Run("keeps_the_parent_without_the_option", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "continue"})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainDone)
+		require.Len(t, childSubmits(child), 1)
+
+		require.Never(t, func() bool {
+			for _, s := range m.Sessions() {
+				if s.SessionID == parent.SessionID() && s.State == ChildExited {
+					return true
+				}
+			}
+			return false
+		}, 3*chainWindow, chainTickEvery)
+	})
+}
+
 func TestChainHandoffAttribution(t *testing.T) {
 	// the handoff carries the answer the final prompt earned: a human reply
 	// after the chain's line owns the later responses, so the newest-text rule

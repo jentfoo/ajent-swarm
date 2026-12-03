@@ -184,7 +184,9 @@ export const runsApi = {
 export const chainsApi = {
   list: (signal?: AbortSignal) => get<Chain[]>('/api/chains', { signal }),
   get: (id: string) => get<Chain>(`/api/chains/${encodeURIComponent(id)}`),
-  update: (id: string, req: Pick<ChainRequest, 'finalPrompt' | 'childPrompt' | 'command'>) =>
-    patch<Chain>(`/api/chains/${encodeURIComponent(id)}`, req),
+  update: (
+    id: string,
+    req: Pick<ChainRequest, 'finalPrompt' | 'childPrompt' | 'command' | 'stopParent'>,
+  ) => patch<Chain>(`/api/chains/${encodeURIComponent(id)}`, req),
   cancel: (id: string) => del<void>(`/api/chains/${encodeURIComponent(id)}`),
 }

@@ -356,6 +356,7 @@ export interface Chain {
   finalPrompt?: string // empty skips the parent turn
   childPrompt: string
   command?: string // pre-delivery command, its output rides ahead of the child prompt
+  stopParent?: boolean // stop the parent once the child line lands
   pendingId?: string // rides the child submit, optimistic rows resolve by it
   state: ChainState
   reason?: string // failure cause
@@ -371,6 +372,7 @@ export interface ChainRequest {
   finalPrompt?: string
   childPrompt: string
   command?: string
+  stopParent?: boolean
   pendingId?: string
 }
 

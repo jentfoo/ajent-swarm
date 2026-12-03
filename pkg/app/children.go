@@ -183,8 +183,9 @@ func (a chainStore) LoadChains(ctx context.Context) ([]fleet.Chain, error) {
 		out[i] = fleet.Chain{
 			ID: ch.ID, ParentID: ch.ParentID, ChildID: ch.ChildID,
 			FinalPrompt: ch.FinalPrompt, ChildPrompt: ch.ChildPrompt, Command: ch.Command,
-			PendingID: ch.PendingID, FinalAt: ch.FinalAt, State: ch.State,
-			Reason: ch.Reason, Mark: ch.Mark, CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt,
+			StopParent: ch.StopParent, PendingID: ch.PendingID, FinalAt: ch.FinalAt,
+			State: ch.State, Reason: ch.Reason, Mark: ch.Mark,
+			CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt,
 		}
 	}
 	return out, nil
@@ -195,7 +196,8 @@ func chainRow(ch fleet.Chain) store.Chain {
 	return store.Chain{
 		ID: ch.ID, ParentID: ch.ParentID, ChildID: ch.ChildID,
 		FinalPrompt: ch.FinalPrompt, ChildPrompt: ch.ChildPrompt, Command: ch.Command,
-		PendingID: ch.PendingID, FinalAt: ch.FinalAt, State: ch.State,
-		Reason: ch.Reason, Mark: ch.Mark, CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt,
+		StopParent: ch.StopParent, PendingID: ch.PendingID, FinalAt: ch.FinalAt,
+		State: ch.State, Reason: ch.Reason, Mark: ch.Mark,
+		CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt,
 	}
 }

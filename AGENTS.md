@@ -83,7 +83,8 @@ wiring layer, and the frontend starts at `web/src/main.tsx` → `App.tsx` → pr
   tool barriers, queued and parked prompts included, so the parent reads as in review before
   the child starts; one parent runs one chain's final prompt at a time, and chains wait out
   every hold indefinitely; a confirmed endpoint stop fails the chain component touching it
-  rather than letting a stopped parent hand off; a link stacked behind another holds until
+  rather than letting a stopped parent hand off; an option stops the parent once the child line
+  lands, through the same stop path so a held seat never yields; a link stacked behind another holds until
   that link delivers,
   and a link that dies without delivering (failed or canceled) cascades the break to
   every link stacked behind it, restored rows reconcile the same cascade so a restart never

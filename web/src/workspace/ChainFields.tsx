@@ -80,6 +80,24 @@ export function ChainFields({
         </p>
       )}
 
+      <span className="check-row">
+        <input
+          type="checkbox"
+          id="chain-stop-parent"
+          checked={form.stopParent}
+          onChange={(ev) => form.setStopParent(ev.target.checked)}
+        />
+        <label htmlFor="chain-stop-parent">
+          Stop {form.parentName} once {form.childName} starts
+        </label>
+      </span>
+      {form.stopParent && (
+        <p className="muted small-note">
+          {form.parentName} ends right after the handoff lands. Any other chain chained from it
+          breaks with it, and a seat held against swarm keeps it running.
+        </p>
+      )}
+
       <p className="muted small-note">
         Only a final prompt&rsquo;s answer rides the line; without one no parent response is
         attached. {form.childName} starts once {form.parentName} is free of running turns, parked or

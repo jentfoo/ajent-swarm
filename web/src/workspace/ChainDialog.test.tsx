@@ -161,6 +161,26 @@ describe('ChainDialog', () => {
     expect(JSON.parse(create!.body!).command).toBe('git status --short')
   })
 
+  it('sends the stop-parent checkbox on confirm', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await open()
+
+    const box = screen.getByLabelText(/Stop left once right starts/)
+    expect(box).not.toBeChecked()
+    await user.click(box)
+    expect(box).toBeChecked()
+    // checking it names what the option does while it stays checked
+    expect(screen.getByText(/ends right after the handoff lands/)).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Chain sessions' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+    const create = bodies.find((b) => b.url.endsWith('/chain'))
+    expect(JSON.parse(create!.body!).stopParent).toBe(true)
+  })
+
   it('rides the dirty guard on a close with edits', async () => {
     const user = userEvent.setup()
     renderDialog()

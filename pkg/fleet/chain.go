@@ -96,9 +96,10 @@ type Chain struct {
 	ChildID     string `json:"childId"`
 	FinalPrompt string `json:"finalPrompt,omitempty"` // empty runs the child prompt alone
 	ChildPrompt string `json:"childPrompt"`
-	Command     string `json:"command,omitempty"`   // pre-delivery command, its output rides the child line
-	PendingID   string `json:"pendingId,omitempty"` // rides the child submit
-	FinalAt     int64  `json:"finalAt,omitempty"`   // unix ms the final submit was issued
+	Command     string `json:"command,omitempty"`    // pre-delivery command, its output rides the child line
+	StopParent  bool   `json:"stopParent,omitempty"` // stop the parent once the child line lands
+	PendingID   string `json:"pendingId,omitempty"`  // rides the child submit
+	FinalAt     int64  `json:"finalAt,omitempty"`    // unix ms the final submit was issued
 	State       string `json:"state"`
 	Reason      string `json:"reason,omitempty"` // failure cause
 	Mark        string `json:"mark,omitempty"`   // the final prompt's committed entry id
@@ -112,6 +113,7 @@ type ChainParams struct {
 	FinalPrompt string
 	ChildPrompt string
 	Command     string
+	StopParent  bool
 	PendingID   string
 }
 
@@ -212,6 +214,7 @@ func (m *Manager) CreateChain(ctx context.Context, parent, child string, p Chain
 		FinalPrompt: p.FinalPrompt,
 		ChildPrompt: p.ChildPrompt,
 		Command:     p.Command,
+		StopParent:  p.StopParent,
 		PendingID:   p.PendingID,
 		State:       ChainWaiting,
 		CreatedAt:   now,
@@ -341,6 +344,7 @@ func (m *Manager) UpdateChain(ctx context.Context, id string, p ChainParams) (Ch
 	}
 	run.ch.ChildPrompt = p.ChildPrompt
 	run.ch.Command = p.Command
+	run.ch.StopParent = p.StopParent
 	run.prepared = "" // nothing cached may outlive the edit
 	if run.ch.State != ChainFinal {
 		run.ch.FinalPrompt = p.FinalPrompt
@@ -1079,7 +1083,7 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 			return true
 		}
 		if _, landed := m.chainFindQueueID(ctx, ch.ChildID, ch.PendingID); landed {
-			m.chainSetState(snap, ChainDone, "")
+			m.chainLandDone(ctx, snap)
 			return false
 		}
 		if ch.FinalPrompt == "" {
@@ -1105,9 +1109,38 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 	// the delivered turn is provider activity until its facts land, so the
 	// other idle gates see it
 	m.NoteRelease(m.sessionProvider(ch.ChildID))
-	m.chainSetState(snap, ChainDone, "")
+	m.chainLandDone(ctx, snap)
 	m.log.Info("chain delivered", "chain", ch.ID, "parent", ch.ParentID, "child", ch.ChildID)
 	return false
+}
+
+// chainLandDone lands the chain done, then stops the parent when the record
+// asks for it: the child line landed, the parent's work here is over. The
+// stop runs off the pump's goroutine, since it parks and lands every live
+// chain touching the parent and a pump must never wait on itself.
+func (m *Manager) chainLandDone(ctx context.Context, snap *chainSnap) {
+	m.chainSetState(snap, ChainDone, "")
+	if snap.ch.StopParent {
+		m.stopParentAfterDelivery(ctx, snap.ch.ID, snap.ch.ParentID)
+	}
+}
+
+// stopParentAfterDelivery ends the parent once the child line landed, tracked
+// on the manager's wait group and detached from the pump's context so a
+// cancel or a shutdown never leaves the stop half-done. A refused or failed
+// stop only logs: the handoff already landed and cannot be un-delivered, and
+// a held seat is never displaced.
+func (m *Manager) stopParentAfterDelivery(ctx context.Context, chainID, parentID string) {
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		detached := context.WithoutCancel(ctx) //nolint:contextcheck // the stop outlives its pump
+		if err := m.StopSession(detached, parentID); err != nil {
+			m.log.Warn("chain parent not stopped", "chain", chainID, "parent", parentID, "err", err)
+			return
+		}
+		m.log.Info("chain parent stopped", "chain", chainID, "parent", parentID)
+	}()
 }
 
 // chainCommandDir names the workspace one chain's command runs in, empty

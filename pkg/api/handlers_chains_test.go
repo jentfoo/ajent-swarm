@@ -93,6 +93,18 @@ func TestChainEndpoints(t *testing.T) {
 			http.MethodDelete, "/api/chains/"+withCommand.ID, nil)
 		require.Equal(t, http.StatusNoContent, code)
 
+		// the stop-parent option round-trips through create and an edit clears it
+		code, withStop := post[fleet.Chain](h,
+			"/api/sessions/"+parent.SessionID()+"/chain",
+			map[string]any{"childId": child.SessionID(), "childPrompt": "go", "stopParent": true})
+		require.Equal(t, http.StatusCreated, code)
+		assert.True(t, withStop.StopParent)
+		code, editedStop := callJSON[fleet.Chain](t, h.client, h.server.URL,
+			http.MethodPatch, "/api/chains/"+withStop.ID,
+			map[string]any{"childPrompt": "go"})
+		require.Equal(t, http.StatusOK, code)
+		assert.False(t, editedStop.StopParent)
+
 		// canceled chains answer a second cancel clean, unknown ids 404
 		code, _ = callJSON[struct{}](t, h.client, h.server.URL,
 			http.MethodDelete, "/api/chains/"+created.ID, nil)

@@ -126,6 +126,33 @@ describe('useChainForm', () => {
     expect(JSON.parse(create!.body!).command).toBeUndefined()
   })
 
+  it('sends the stop-parent option when checked', async () => {
+    const { form } = mount({ parentId: PARENT, childId: CHILD })
+    await waitFor(() => {
+      expect(form.result.current.parentName).toBe('source')
+    })
+    act(() => form.result.current.setStopParent(true))
+    expect(form.result.current.dirty).toBe(true)
+    await act(async () => {
+      await form.result.current.submit()
+    })
+    expect(form.result.current.error).toBe('')
+    const create = bodies.find((b) => b.url === `/api/sessions/${PARENT}/chain`)
+    expect(JSON.parse(create!.body!).stopParent).toBe(true)
+  })
+
+  it('omits the stop-parent option when unchecked', async () => {
+    const { form } = mount({ parentId: PARENT, childId: CHILD })
+    await waitFor(() => {
+      expect(form.result.current.parentName).toBe('source')
+    })
+    await act(async () => {
+      await form.result.current.submit()
+    })
+    const create = bodies.find((b) => b.url === `/api/sessions/${PARENT}/chain`)
+    expect(JSON.parse(create!.body!).stopParent).toBeUndefined()
+  })
+
   it('prefills edits from the record', async () => {
     const existing: Chain = {
       id: 'chn_9',
@@ -134,6 +161,7 @@ describe('useChainForm', () => {
       finalPrompt: 'wrap up',
       childPrompt: 'first draft',
       command: 'git status --short',
+      stopParent: true,
       state: 'waiting',
       createdAt: 1,
       updatedAt: 1,
@@ -145,6 +173,7 @@ describe('useChainForm', () => {
     expect(form.result.current.editing).toBe(true)
     expect(form.result.current.dirty).toBe(false)
     expect(form.result.current.command).toBe('git status --short')
+    expect(form.result.current.stopParent).toBe(true)
 
     let done: Promise<void> = Promise.resolve()
     await act(async () => {
@@ -155,6 +184,7 @@ describe('useChainForm', () => {
     const patch = bodies.find((b) => b.url === '/api/chains/chn_9')
     expect(patch?.body).toContain('"childPrompt":"first draft"')
     expect(patch?.body).toContain('"command":"git status --short"')
+    expect(patch?.body).toContain('"stopParent":true')
   })
 
   it('sends the default line when the prompt stays empty', async () => {

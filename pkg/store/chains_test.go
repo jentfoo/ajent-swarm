@@ -17,14 +17,16 @@ func TestChains(t *testing.T) {
 
 		ch := Chain{
 			ID: "chn_1", ParentID: "01P", ChildID: "01C", FinalPrompt: "wrap up",
-			ChildPrompt: "continue", Command: "git status --short", PendingID: "pd1",
-			State: "waiting", Mark: "01B1", FinalAt: 90, CreatedAt: 100, UpdatedAt: 100,
+			ChildPrompt: "continue", Command: "git status --short", StopParent: true,
+			PendingID: "pd1", State: "waiting", Mark: "01B1", FinalAt: 90, CreatedAt: 100,
+			UpdatedAt: 100,
 		}
 		require.NoError(t, st.SaveChain(ctx, ch))
 		ch.State = "failed"
 		ch.Reason = "child exited"
 		ch.Mark = "" // an edit back to waiting clears the bound entry and submit
 		ch.FinalAt = 0
+		ch.StopParent = false
 		ch.UpdatedAt = 200
 		require.NoError(t, st.SaveChain(ctx, ch))
 

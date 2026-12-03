@@ -17,6 +17,7 @@ type chainRequest struct {
 	FinalPrompt string `json:"finalPrompt,omitempty"`
 	ChildPrompt string `json:"childPrompt"`
 	Command     string `json:"command,omitempty"`
+	StopParent  bool   `json:"stopParent,omitempty"`
 	PendingID   string `json:"pendingId,omitempty"`
 }
 
@@ -70,6 +71,7 @@ func (s *apiServer) handleSessionChain(w http.ResponseWriter, r *http.Request) {
 			FinalPrompt: req.FinalPrompt,
 			ChildPrompt: req.ChildPrompt,
 			Command:     req.Command,
+			StopParent:  req.StopParent,
 			PendingID:   mintChainPending(req),
 		})
 	if err != nil {
@@ -92,6 +94,7 @@ func (s *apiServer) handleChainUpdate(w http.ResponseWriter, r *http.Request) {
 		FinalPrompt: req.FinalPrompt,
 		ChildPrompt: req.ChildPrompt,
 		Command:     req.Command,
+		StopParent:  req.StopParent,
 	})
 	if err != nil {
 		writeChainFailure(w, err)

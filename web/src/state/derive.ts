@@ -160,8 +160,8 @@ export const maxRecallPrompts = 1500
 
 // RecallPrompt is one recall candidate beside its commit time, unix
 // milliseconds, so the session and workspace sources interleave under one
-// ordering. ts <= 0 means unknown: the candidate is typed-only upstream and
-// ranks first, the block upstream's recall list leads with.
+// ordering. ts <= 0 means unknown: the candidate is typed-only upstream, the
+// tail behind every recorded row.
 export interface RecallPrompt {
   text: string
   ts: number
@@ -191,15 +191,15 @@ export function recallPrompts(
 
 // mergeRecallSources interleaves the workspace mirror with the session's own
 // committed prompts, deduplicating to each text's newest occurrence and capped
-// like either source alone. Unknown-time (typed-only) candidates lead in
-// source order, recorded ones follow newest first, upstream's recall ranking.
+// like either source alone. Recorded candidates lead newest first, unknown-time
+// (typed-only) ones follow in source order.
 export function mergeRecallSources(
   local: readonly RecallPrompt[],
   workspace: readonly RecallPrompt[],
 ): string[] {
   const seen = new Set<string>()
   const out: string[] = []
-  // stable: ties and the unknown-time block keep source order
+  // stable: ties and the typed-only tail keep source order
   const merged = [...local, ...workspace].sort(recallRank)
   for (const p of merged) {
     if (p.text === '' || seen.has(p.text)) continue
@@ -210,14 +210,14 @@ export function mergeRecallSources(
   return out
 }
 
-// recallRank orders unknown-time (typed-only) candidates ahead of recorded
-// ones, recorded candidates newest first, upstream's typed-first recall.
+// recallRank orders recorded candidates newest first, so the newest prompt is
+// the first result; unknown-time (typed-only) ones trail in source order.
 // Recorded stamps are post-1970, so any ts <= 0 is unknown (a zero Go time
 // parses negative on the wire); unknown ones keep source order.
 function recallRank(a: RecallPrompt, b: RecallPrompt): number {
   const aUnknown = a.ts <= 0
   const bUnknown = b.ts <= 0
-  if (aUnknown !== bUnknown) return aUnknown ? -1 : 1
+  if (aUnknown !== bUnknown) return aUnknown ? 1 : -1
   if (aUnknown) return 0
   return b.ts - a.ts
 }

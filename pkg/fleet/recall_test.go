@@ -423,7 +423,7 @@ func TestRecallLines(t *testing.T) {
 		assert.Equal(t, []string{"cli SEARCH target"}, recallTexts(rows))
 	})
 
-	t.Run("typed_only_survives_the_page_cap", func(t *testing.T) {
+	t.Run("page_cap_truncates_typed_tail", func(t *testing.T) {
 		m, f := recallFleet(t, newFakeRecallStore())
 		// a page of recorded prompts, all newer than any typed-only line
 		batch := make([]string, 0, 250)
@@ -438,18 +438,21 @@ func TestRecallLines(t *testing.T) {
 
 		rows, err := m.RecallLines(t.Context(), f.SessionID(), "", 500)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"cli typed only line"}, recallTexts(rows)[:1])
+		require.Len(t, rows, 500)
+		// recorded rows lead newest first, the typed-only line trails past the cap
+		assert.Equal(t, "recorded prompt 499", recallTexts(rows)[0])
+		assert.NotContains(t, recallTexts(rows), "cli typed only line")
 	})
 
-	t.Run("typed_only_leads_recorded_rows", func(t *testing.T) {
+	t.Run("recorded_leads_typed_only", func(t *testing.T) {
 		m, f := recallFleet(t, newFakeRecallStore())
 		recordPromptTranscript(t, "/repo", "recorded prompt")
 		appendTypedLine(t, "/repo", "typed only line")
 
 		rows, err := m.RecallLines(t.Context(), f.SessionID(), "", 10)
 		require.NoError(t, err)
-		// upstream's recall lists typed lines first, transcript backfill behind
-		assert.Equal(t, []string{"typed only line", "recorded prompt"}, recallTexts(rows))
+		// recorded rows lead newest first so the newest prompt is the first result
+		assert.Equal(t, []string{"recorded prompt", "typed only line"}, recallTexts(rows))
 	})
 }
 

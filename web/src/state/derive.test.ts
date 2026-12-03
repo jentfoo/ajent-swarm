@@ -391,7 +391,7 @@ describe('mergeRecallSources', () => {
     expect(mergeRecallSources(local, workspace)).toEqual(['local', 'mirror'])
   })
 
-  it('typed-only candidates lead in source order', () => {
+  it('recorded candidates lead typed-only', () => {
     // a zero Go time parses negative on the wire, both count as unknown
     const local = [{ text: 'later typed', ts: -62135596800000 }]
     const workspace = [
@@ -399,9 +399,9 @@ describe('mergeRecallSources', () => {
       { text: 'recorded', ts: 900 },
     ]
     expect(mergeRecallSources(local, workspace)).toEqual([
+      'recorded',
       'later typed',
       'earlier typed',
-      'recorded',
     ])
   })
 })

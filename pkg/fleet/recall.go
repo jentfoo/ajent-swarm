@@ -30,9 +30,9 @@ const recallSecretPrefix = "secret:"
 const maxRecallPending = 256
 
 // RecallLine is one row of the workspace recall listing served to clients: a
-// submitted typed prompt with its record time, newest first. Mirror rows carry
-// their store id, ajent-store rows read zero. Withheld rows (an empty text)
-// never surface through a listing.
+// submitted typed prompt with its record time. Mirror rows carry their store
+// id, ajent-store rows read zero. Withheld rows (an empty text) never surface
+// through a listing.
 type RecallLine struct {
 	ID        int64     `json:"id"`
 	Text      string    `json:"text"`
@@ -52,13 +52,12 @@ type RecallStore interface {
 // listing would still rank.
 const recallMirrorPage = 1000
 
-// RecallLines serves a session workspace's recall listing: what an interactive
-// CLI recalls there (ajent's editor history merged with its recorded transcript
-// prompts) beside swarm's own tracked submits, one row per distinct text at its
-// newest record time. Upstream's recall ranking leads with typed-only rows
-// (zero record time, in ajent's own order), recorded rows follow newest first.
-// Query narrows by case-insensitive substring. Both the ajent read and a
-// failed mirror read are best effort: whatever was readable is what serves.
+// RecallLines serves a session workspace's recall listing: every distinct
+// prompt an interactive CLI recalls there (ajent's editor history and recorded
+// transcript prompts) beside swarm's own tracked submits, each at its newest
+// record time. Recorded rows lead newest first, typed-only rows (zero record
+// time) follow in ajent's own order. Query narrows by case-insensitive
+// substring. Both reads are best effort, whatever was readable is what serves.
 // An unknown session refuses.
 func (m *Manager) RecallLines(ctx context.Context, sessionID, query string, limit int) ([]RecallLine, error) {
 	a := m.route(sessionID)
@@ -82,15 +81,15 @@ func (m *Manager) RecallLines(ctx context.Context, sessionID, query string, limi
 	return out, nil
 }
 
-// recallRank leads with typed-only rows (zero record time) in upstream's
-// recall order, recorded rows newest first behind them, so a full page never
-// drops what upstream's Ctrl+R recalls first.
+// recallRank leads with recorded rows newest first, so the newest prompt is
+// the first result; typed-only rows (zero record time) trail in source order.
+// Stable, so ties and the tail keep source order.
 func recallRank(a, b RecallLine) int {
 	if a.CreatedAt.IsZero() != b.CreatedAt.IsZero() {
 		if a.CreatedAt.IsZero() {
-			return -1
+			return 1
 		}
-		return 1
+		return -1
 	}
 	return b.CreatedAt.Compare(a.CreatedAt)
 }

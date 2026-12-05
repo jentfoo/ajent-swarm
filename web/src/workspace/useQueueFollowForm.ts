@@ -15,11 +15,9 @@ import type { QueueDraft } from '../providers/workspace'
 // mobile pushed screen render the same fields and submit path, so chaining a
 // new session behind a running one never drifts between surfaces.
 
-// attachRetryMs paces the create re-asks while the fresh child attaches.
-const attachRetryMs = 100
-// attachRetries bounds them: Launch answers once the child serves, its actor
-// route lands one watch beat later, and that beat can span the two calls.
-const attachRetries = 20
+// attachPacing drives chainAfterLaunch's re-ask cadence while the fresh
+// child attaches; tests shrink it to skip the real 100ms gaps.
+export const attachPacing = { retryMs: 100, retries: 20 }
 
 // chainAfterLaunch posts the chain create, re-asking briefly while the just
 // launched child is still joining the fleet's route table. Every other
@@ -34,8 +32,8 @@ async function chainAfterLaunch(
       return await sessionAPI.chain(parentId, { childId, ...prompts })
     } catch (err) {
       const fresh = err instanceof ApiError && err.code === 'session_not_found'
-      if (!fresh || attempt >= attachRetries) throw err
-      await new Promise((resolve) => setTimeout(resolve, attachRetryMs))
+      if (!fresh || attempt >= attachPacing.retries) throw err
+      await new Promise((resolve) => setTimeout(resolve, attachPacing.retryMs))
     }
   }
 }

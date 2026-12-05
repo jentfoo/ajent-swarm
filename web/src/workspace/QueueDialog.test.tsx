@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { QueueDialog } from './QueueDialog'
+import { attachPacing } from './useQueueFollowForm'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
@@ -16,6 +17,9 @@ import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
 const PARENT = '01PARENTSESSION00000A'
 const CHILD = '01CHILDSESSION00000B'
 const WORKSPACE = '/repo/parent'
+
+// retries still count attempts, only the real 100ms re-ask gaps shrink out
+attachPacing.retryMs = 1
 
 // DraftProbe publishes the workspace setter so a test opens the dialog like
 // the context menu and settings entry do.
@@ -242,12 +246,9 @@ describe('QueueDialog', () => {
 
     await user.type(screen.getByLabelText(/Session start prompt/), 'pick it up')
     await user.click(screen.getByRole('button', { name: 'Chain new session' }))
-    await waitFor(
-      () => {
-        expect(screen.getByText(/no longer running/)).toBeTruthy()
-      },
-      { timeout: 4000 },
-    )
+    await waitFor(() => {
+      expect(screen.getByText(/no longer running/)).toBeTruthy()
+    })
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     // the refusal reads as an alert, not silent small print
     expect(screen.getByRole('alert')).toHaveTextContent(/no longer running/)

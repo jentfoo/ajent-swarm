@@ -284,6 +284,95 @@ describe('Composer @-completion', () => {
   })
 })
 
+describe('Composer Tab re-completion', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('tab_reopens_a_dismissed_menu', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', filesFetch({ ma: [{ path: 'src/main.go' }] }))
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.type(box, 'look at @ma')
+    expect(await screen.findByRole('listbox', { name: 'Path suggestions' })).toBeInTheDocument()
+    await user.type(box, '{Escape}')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+
+    // ajent's Esc-dismissed menu comes back on the next Tab
+    await user.tab()
+    expect(await screen.findByRole('listbox', { name: 'Path suggestions' })).toBeInTheDocument()
+
+    // and a second Tab accepts like any live menu
+    await user.tab()
+    expect(box.value).toBe('look at @src/main.go ')
+  })
+
+  it('tab_reopens_the_command_menu', async () => {
+    const user = userEvent.setup()
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.type(box, '/mo')
+    expect(screen.getByRole('listbox', { name: 'Commands' })).toBeInTheDocument()
+    await user.type(box, '{Escape}')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+
+    // the dismissal lifts on Tab and the candidates list again at once
+    await user.tab()
+    expect(screen.getByRole('listbox', { name: 'Commands' })).toBeInTheDocument()
+  })
+
+  it('tab_skips_the_typing_debounce', async () => {
+    const user = userEvent.setup()
+    const files = vi.fn(async (url: string | URL) => {
+      const q = new URL(String(url), 'http://localhost').searchParams.get('query')
+      return Response.json({ items: q === 'ma' ? [] : [{ path: 'src/main.go' }] })
+    })
+    vi.stubGlobal('fetch', files)
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.type(box, 'look at @ma')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument() // no candidates
+    await waitFor(() => expect(files.mock.calls.length).toBe(1)) // the debounce ran
+
+    // with a token and no live menu, Tab re-queries at once instead of
+    // waiting out another typing debounce (ajent's Tab-driven completion)
+    await user.tab()
+    await waitFor(() => expect(files.mock.calls.length).toBe(2))
+  })
+
+  it('tab_with_no_candidates_stays_in_the_field', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', filesFetch({ zzz: [] }))
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.type(box, '@zzz')
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+
+    // nothing to fill is an acknowledged no-op like the TUI rule flash,
+    // never a focus drop out of mid-typing
+    await user.tab()
+    expect(box).toHaveFocus()
+  })
+
+  it('tab_without_a_token_keeps_the_focus_move', async () => {
+    const user = userEvent.setup()
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.type(box, 'plain words')
+
+    // nothing completable: Tab stays browser navigation out of the composer
+    await user.tab()
+    expect(box).not.toHaveFocus()
+  })
+})
+
 describe('Composer result activation', () => {
   afterEach(() => {
     vi.unstubAllGlobals()

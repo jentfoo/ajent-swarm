@@ -36,11 +36,16 @@ const dialogBindings: [string, string][] = [
 // Composer bindings, shared by both modes: the session composer behaves the
 // same in a focused pane or a tile. The arrows browse the recall list a
 // Ctrl+R accept leaves behind. Alt+Up pops the newest queued prompt back for
-// editing while composing, ajent's editor gesture.
+// editing while composing, ajent's editor gesture. Tab and the kill/yank
+// chords carry the TUI editor keys over (ajent docs/features/tui.md).
 const composerBindings: [string, string][] = [
+  ['Tab', 'complete @paths and /commands'],
   ['Ctrl+R', "search the viewed session's sent prompts"],
   ['↑ / ↓', 'after a search accept, recall older or newer'],
   ['Alt+↑', 'recall the newest queued prompt for editing'],
+  ['Ctrl+K', 'clear from the caret to the line end'],
+  ['Ctrl+U', 'clear from the line start to the caret'],
+  ['Ctrl+Y', 'restore what the last clear removed, one level'],
 ]
 
 // BindingTable renders one shortcut list, the overlay shows the mode's own

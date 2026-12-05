@@ -302,8 +302,9 @@ export function Composer({
 
   // @-path completion: the caret's token drives a debounced files lookup.
   // Tab or an arrow-moved Enter accepts and drops the caret after the token,
-  // a plain Enter sends as typed. The token is derived, so a closed menu never
-  // holds stale state or intercepts keys.
+  // a plain Enter sends as typed, and a Tab with no live menu re-completes
+  // (ajent's Esc-dismissed menu comes back). The token is derived, so a
+  // closed menu never holds stale state or intercepts keys.
   const [caret, setCaret] = useState(0)
   // suggestions tag their rows with the query they answered, so rows fetched
   // for an earlier token never render while the fresh lookup is debounced or
@@ -317,6 +318,10 @@ export function Composer({
   // the one machine without colliding.
   const [pick, setPick] = useState({ key: '', index: 0, moved: false })
   const [dismissed, setDismissed] = useState<string | null>(null) // Escape hides one query
+  // forcedQuery names the @ lookup Tab demanded now: a Tab with no live menu
+  // re-completes at once (ajent's Esc-dismissed menu comes back), skipping the
+  // typing debounce instead of waiting it out.
+  const [forcedQuery, setForcedQuery] = useState<string | null>(null)
   const token = atTokenBefore(value, caret)
   const query = token?.query
   const items = suggestions !== null && suggestions.query === query ? suggestions.items : []
@@ -391,21 +396,25 @@ export function Composer({
     setCapped(el.scrollHeight > capPx)
   }, [shown, rowPx, rowCap, capped])
 
-  // One lookup per token query, debounced, failures stay quiet.
+  // One lookup per token query, debounced while typing. Tab forces its token's
+  // lookup through with no delay; later queries debounce again.
   useEffect(() => {
     if (query === undefined) return
     const controller = new AbortController()
-    const timer = setTimeout(() => {
-      sessionAPI
-        .files(sessionId, query, controller.signal)
-        .then((res) => setSuggestions({ query, items: res.items ?? [] }))
-        .catch(() => {}) // a failed lookup just leaves the menu quiet
-    }, 120)
+    const timer = setTimeout(
+      () => {
+        sessionAPI
+          .files(sessionId, query, controller.signal)
+          .then((res) => setSuggestions({ query, items: res.items ?? [] }))
+          .catch(() => {}) // a failed lookup just leaves the menu quiet
+      },
+      query === forcedQuery ? 0 : 120,
+    )
     return () => {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [sessionId, query])
+  }, [sessionId, query, forcedQuery])
 
   // submitLine lands one draft line through its verb's endpoint: prompts mint
   // the client pendingId that paints an optimistic row, slash and shell lines
@@ -751,6 +760,24 @@ export function Composer({
           setDismissed(menuKey) // the same query stays hidden until it changes
           return
       }
+    }
+    // Tab with a completable token and no live menu brings completion back:
+    // ajent's Esc-dismissed menu reopens on the next Tab (complete.go), so the
+    // dismissal lifts, an @ lookup skips its debounce, and focus stays in the
+    // field. An empty result is an acknowledged no-op like the TUI rule flash;
+    // with nothing completable at all the browser keeps its focus move.
+    if (
+      search === null &&
+      ev.key === 'Tab' &&
+      !ev.shiftKey &&
+      !ev.nativeEvent.isComposing &&
+      (token !== null || slash !== null)
+    ) {
+      ev.preventDefault()
+      setDismissed(null)
+      setPick({ key: '', index: 0, moved: false })
+      if (query !== undefined) setForcedQuery(query)
+      return
     }
     // Ctrl/Cmd+J mirrors Shift+Enter's newline because Chrome, Firefox and
     // Safari deliver the press to the page. Ctrl+Shift+J (DevTools) and AltGr

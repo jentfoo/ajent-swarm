@@ -83,12 +83,17 @@ type digestFacts struct {
 	GroupColor int    `json:"groupColor,omitempty"`
 }
 
-// busyAt reports the session's newest busy moment: now while a turn runs
-// without an open dialog, otherwise the last turn end. A dialog waits on its
-// user instead of working, so it never holds the idle gates. Zero means no
-// known activity.
+// busyAt reports the session's newest busy moment: now while a turn runs,
+// otherwise the last turn end. A dialog pauses its turn mid-flight for an
+// answer, and long waits read as idle once the pause itself ages past the
+// gate window; until then the moment the dialog opened still counts as
+// activity, so brief approvals never make an active provider look quiet.
+// Zero means no known activity.
 func (f digestFacts) busyAt() time.Time {
-	if (f.Running || f.Spinning) && f.OpenInteractions == 0 {
+	if f.Running || f.Spinning {
+		if f.DialogAt > 0 { // a paused turn was demonstrably active when its dialog opened
+			return time.UnixMilli(f.DialogAt)
+		}
 		return time.Now()
 	}
 	if f.LastTurnEnd > 0 {

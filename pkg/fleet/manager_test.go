@@ -899,20 +899,52 @@ func TestProviderBusyAt(t *testing.T) {
 		assert.WithinDuration(t, time.Now(), m.ProviderBusyAt(""), time.Second)
 	})
 
-	t.Run("needs_input_actor_not_busy", func(t *testing.T) {
-		// a dialog waits on its user, so the aged turn end still bounds idle
+	t.Run("briefly_paused_turn_holds", func(t *testing.T) {
+		// a turn paused at a dialog was demonstrably active when the dialog
+		// opened, so brief approvals never make an active provider look quiet;
+		// a first turn with no turn end yet holds too instead of reading zero
 		m := New(Options{Log: testLogger()})
-		live := actor(m, "anthropic/claude", time.Now().Add(-time.Hour).UnixMilli(), true)
+		opened := time.Now().Add(-30 * time.Second)
+		live := actor(m, "anthropic/claude", 0, true)
 		live.status.Store(&Status{
-			digestFacts: digestFacts{SessionID: live.key.sessionID, Running: true, OpenInteractions: 1,
-				LastTurnEnd: time.Now().Add(-time.Hour).UnixMilli()},
+			digestFacts: digestFacts{SessionID: live.key.sessionID, Running: true,
+				OpenInteractions: 1, DialogAt: opened.UnixMilli()},
 			Model:  "anthropic/claude",
 			State:  ChildOnline,
 			served: true,
 		})
-		busy := m.ProviderBusyAt("anthropic")
-		assert.False(t, busy.IsZero())
-		assert.LessOrEqual(t, busy.UnixMilli(), time.Now().Add(-time.Hour).UnixMilli())
+		assert.WithinDuration(t, opened, m.ProviderBusyAt("anthropic"), time.Second)
+	})
+
+	t.Run("long_paused_dialog_ages_idle", func(t *testing.T) {
+		// an open interaction is idle once its own wait ages past the window:
+		// the busy moment pins to when the dialog opened, never to now
+		m := New(Options{Log: testLogger()})
+		opened := time.Now().Add(-time.Hour)
+		live := actor(m, "anthropic/claude", time.Now().Add(-2*time.Hour).UnixMilli(), true)
+		live.status.Store(&Status{
+			digestFacts: digestFacts{SessionID: live.key.sessionID, Running: true,
+				OpenInteractions: 1, DialogAt: opened.UnixMilli()},
+			Model:  "anthropic/claude",
+			State:  ChildOnline,
+			served: true,
+		})
+		assert.WithinDuration(t, opened, m.ProviderBusyAt("anthropic"), time.Second)
+	})
+
+	t.Run("idle_with_open_dialog", func(t *testing.T) {
+		// no turn runs behind the dialog: the aged turn end still bounds idle
+		m := New(Options{Log: testLogger()})
+		ended := time.Now().Add(-time.Hour)
+		live := actor(m, "anthropic/claude", ended.UnixMilli(), false)
+		live.status.Store(&Status{
+			digestFacts: digestFacts{SessionID: live.key.sessionID, OpenInteractions: 1,
+				LastTurnEnd: ended.UnixMilli()},
+			Model:  "anthropic/claude",
+			State:  ChildOnline,
+			served: true,
+		})
+		assert.WithinDuration(t, ended, m.ProviderBusyAt("anthropic"), time.Second)
 	})
 
 	t.Run("exited_actor_never_busy", func(t *testing.T) {

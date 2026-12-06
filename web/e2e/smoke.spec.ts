@@ -232,9 +232,12 @@ test('rail rows drag to group and chains inherit the color', async ({ page }) =>
   await signIn(page)
 
   // two fresh launches join the earlier turn's session, so three rows ride the
-  // rail: the finished one reviews under Needs input, both fresh ones wait
+  // rail: the finished one reviews under Needs input, both fresh ones wait.
+  // Custom path is explicit because known workspaces preselect once sessions
+  // exist, and that reveal races the discovery poll on a slow runner
   for (let i = 0; i < 2; i++) {
     await page.getByRole('button', { name: 'Launch session' }).click()
+    await page.getByLabel('Working directory').selectOption('')
     await page.getByLabel('Directory path').fill(workspace)
     await page.getByRole('button', { name: 'Launch', exact: true }).click()
     await expect(page).toHaveURL(/\/s\//, { timeout: 30_000 })

@@ -45,6 +45,10 @@ export interface AttentionItem {
   deliveringTo?: string // a live chain this session feeds: the child id
   deliveringId?: string // that link's chain id
   chainFailure?: string // fresh failure cause, both endpoints carry it
+  // group facts verbatim from the digest; twin instances share one group
+  groupId?: string
+  groupName?: string
+  groupColor?: number // palette index 1..8
   queuedAt?: number // unix ms the session entered its current queue, client-stamped
 }
 
@@ -68,6 +72,9 @@ export function deriveItem(row: AttentionRow): AttentionItem {
     deliveringTo: row.deliveringTo,
     deliveringId: row.deliveringId,
     chainFailure: row.chainFailure,
+    groupId: row.groupId,
+    groupName: row.groupName,
+    groupColor: row.groupColor,
   }
 }
 
@@ -347,8 +354,9 @@ export function resetQueueEntries(): void {
 // completions together by oldest wait, waiting (new and settled idle agents)
 // and working follow by queue entry so movers append, and Working's queued
 // rows sink below its live rows in park order. Chained sessions anchor
-// directly below the session they wait behind within Working. needsInputCount
-// counts open dialogs only.
+// directly below the session they wait behind within Working, then every queue
+// clusters group members at its earliest-ranked peer. needsInputCount counts
+// open dialogs only.
 export function rankAttention(items: readonly AttentionItem[]): {
   needs: AttentionItem[]
   waiting: AttentionItem[]
@@ -366,6 +374,12 @@ export function rankAttention(items: readonly AttentionItem[]): {
   buckets.waiting.sort(compareAttention)
   buckets.working.sort(compareAttention)
   buckets.working = anchorChained(buckets.working)
+  // the group cluster runs after every other order, Working's chain anchoring
+  // included: chains auto-group their endpoints, so the two passes usually
+  // agree and a chain keeps its parent-child adjacency beside the group
+  buckets.needs = clusterGrouped(buckets.needs)
+  buckets.waiting = clusterGrouped(buckets.waiting)
+  buckets.working = clusterGrouped(buckets.working)
   return { ...buckets, needsInputCount }
 }
 
@@ -400,6 +414,61 @@ export function anchorChained<T extends { sessionId: string; chainedOn?: string 
   for (const row of free) emit(row)
   for (const row of rows) emit(row) // unreachable rows keep their ranked order
   return out
+}
+
+// --- group clustering ---
+
+// GroupStackPos names one row's place in its group's adjacent run within a
+// section: single, or first, middle or last.
+export type GroupStackPos = 'single' | 'first' | 'middle' | 'last'
+
+// clusterGrouped reorders one section so every group sits at its earliest
+// ranked member, pulling later members up in ranked order. Ungrouped rows keep
+// their incoming order. Keyed by instance so twin rows never collapse.
+export function clusterGrouped<T extends { sessionId: string; pid?: number; groupId?: string }>(
+  rows: readonly T[],
+): T[] {
+  const peers = new Map<string, T[]>() // group id -> member rows, incoming order
+  for (const row of rows) {
+    if (!row.groupId) continue
+    const list = peers.get(row.groupId)
+    if (list === undefined) peers.set(row.groupId, [row])
+    else list.push(row)
+  }
+  const emitted = new Set<string>()
+  const out: T[] = []
+  const emit = (row: T) => {
+    const key = instanceKey(row.sessionId, row.pid)
+    if (emitted.has(key)) return
+    emitted.add(key)
+    out.push(row)
+  }
+  for (const row of rows) {
+    emit(row)
+    if (!row.groupId) continue
+    for (const peer of peers.get(row.groupId) ?? []) emit(peer)
+  }
+  return out
+}
+
+// groupPositions names each row's place in its group's adjacent run, keyed by
+// instance: alone single, at a run's head first, inside it middle, at its tail
+// last. Ungrouped rows read undefined.
+export function groupPositions<T extends { sessionId: string; pid?: number; groupId?: string }>(
+  rows: readonly T[],
+): Map<string, GroupStackPos> {
+  const sameGroup = (row: T | undefined, groupId: string) => row?.groupId === groupId
+  const positions = new Map<string, GroupStackPos>()
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    const groupId = row.groupId
+    if (!groupId) continue
+    const leads = !sameGroup(rows[i - 1], groupId)
+    const trails = !sameGroup(rows[i + 1], groupId)
+    const pos: GroupStackPos = leads ? (trails ? 'single' : 'first') : trails ? 'last' : 'middle'
+    positions.set(instanceKey(row.sessionId, row.pid), pos)
+  }
+  return positions
 }
 
 // attentionKindLabels is the human vocabulary for one attention kind: the

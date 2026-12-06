@@ -75,6 +75,12 @@ type digestFacts struct {
 	DeliveringTo string `json:"deliveringTo,omitempty"` // child session id this session feeds
 	DeliveringID string `json:"deliveringId,omitempty"` // that link's chain id
 	ChainFailure string `json:"chainFailure,omitempty"` // fresh failure cause, both endpoints carry it
+
+	// Group facts folded in at read time, never actor state. Color is a palette
+	// index, 1..8, and 0 means no group, which keeps omitempty honest.
+	GroupID    string `json:"groupId,omitempty"`
+	GroupName  string `json:"groupName,omitempty"`
+	GroupColor int    `json:"groupColor,omitempty"`
 }
 
 // busyAt reports the session's newest busy moment: now while a turn runs

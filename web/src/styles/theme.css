@@ -59,6 +59,17 @@
   --focus-ring: #ffffff;
   /* hunk @@ markers get their own hue so a boundary reads as a separator */
   --diff-hunk: #3fc6d9;
+
+  /* session group palette, one hue per wire index; the dot clears 3:1 against
+     bg and surface in this theme (theme.test.ts holds the floor) */
+  --group-1: #5c85f0;
+  --group-2: #2fbfa8;
+  --group-3: #a07cf0;
+  --group-4: #d96cc4;
+  --group-5: #e0708a;
+  --group-6: #d9a03f;
+  --group-7: #a3b34d;
+  --group-8: #8a9bb0;
 }
 
 [data-theme='light'] {
@@ -84,6 +95,17 @@
   /* keyboard ring holds off both fills in every theme */
   --focus-ring: #101216;
   --diff-hunk: #0e7490;
+
+  /* session group palette, one hue per wire index; the dot clears 3:1 against
+     bg and surface in this theme (theme.test.ts holds the floor) */
+  --group-1: #3564e0;
+  --group-2: #0e7f6f;
+  --group-3: #6d3fc7;
+  --group-4: #a3368a;
+  --group-5: #b04a63;
+  --group-6: #8a5a00;
+  --group-7: #5f7020;
+  --group-8: #55637a;
 }
 
 * {
@@ -1246,7 +1268,7 @@ label {
   color: var(--muted);
 }
 /* file drop target: the prompt box lights up while a file payload hovers the
-   composer; the session chain drag keeps its own amber strip */
+   composer */
 .composer.file-drag .composer-box {
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
@@ -1577,7 +1599,7 @@ label {
   font-variant-numeric: tabular-nums;
 }
 
-/* --- desktop workspaces (phase 09) --- */
+/* --- desktop workspaces --- */
 
 .content.workspace-content {
   max-width: none;
@@ -1639,9 +1661,11 @@ label {
   gap: calc(var(--unit) * 4);
 }
 .rail-section {
+  /* the group stack pulls members up by exactly the row gap */
+  --row-gap: calc(var(--unit) * 1);
   display: flex;
   flex-direction: column;
-  gap: calc(var(--unit) * 1);
+  gap: var(--row-gap);
 }
 .rail-section-title {
   font-size: var(--fs-small);
@@ -1659,6 +1683,12 @@ label {
   padding: calc(var(--unit) * 1.5) calc(var(--unit) * 2);
   cursor: pointer;
   background: var(--bg);
+  --group-tint-base: var(--bg);
+}
+/* grouped rows wash in their group's hue; selection and press keep their own
+   fills, the dot still shows the group */
+.rail-row.grouped {
+  background: color-mix(in srgb, var(--group-color) 7%, var(--group-tint-base));
 }
 @media (hover: hover) {
   .rail-row:hover {
@@ -2102,6 +2132,11 @@ label {
   cursor: pointer;
   font-size: var(--fs-small);
   max-width: 15rem;
+  --group-tint-base: var(--surface);
+}
+/* grouped tabs wash in their group's hue; the active tab keeps its surface */
+.tile-tab.grouped {
+  background: color-mix(in srgb, var(--group-color) 7%, var(--group-tint-base));
 }
 .tile-tab.active {
   background: var(--surface);
@@ -2210,7 +2245,7 @@ label {
   gap: calc(var(--unit) * 2);
 }
 
-/* --- scheduler UI (phase 10) --- */
+/* --- scheduler UI --- */
 
 .jobs-table,
 .runs-table {
@@ -2561,7 +2596,7 @@ label {
   }
 }
 
-/* --- phase 11: mobile experience ---
+/* --- mobile experience ---
    One session at a time under the breakpoint: launcher and switcher rows,
    bottom sheets with drag handles, touch-sized dialogs, keyboard-aware
    composer spacing and pushed full-screen panels. */
@@ -2622,9 +2657,11 @@ label {
 
 /* launcher and switcher rows: large targets with status beside the label */
 .switcher-rows {
+  /* the group stack pulls members up by exactly the row gap */
+  --row-gap: calc(var(--unit) * 2);
   display: flex;
   flex-direction: column;
-  gap: calc(var(--unit) * 2);
+  gap: var(--row-gap);
 }
 /* section headings reuse the desktop rail's label style, padded to the rows */
 .switcher-rows .rail-section-title {
@@ -2646,6 +2683,11 @@ label {
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
+  --group-tint-base: var(--surface);
+}
+/* grouped rows wash in their group's hue; press keeps its own fill */
+.switch-row.grouped {
+  background: color-mix(in srgb, var(--group-color) 7%, var(--group-tint-base));
 }
 .switch-row.pressed {
   background: var(--surface-2);
@@ -2655,7 +2697,7 @@ label {
   background: var(--surface-2);
 }
 /* the lifted source row of a held touch drag toward another session */
-.switch-row.chain-source {
+.switch-row.drag-source {
   opacity: 0.55;
 }
 .switch-main {
@@ -2934,7 +2976,7 @@ label {
   border-radius: 999px;
   background: var(--border);
 }
-/* mobile rewind rows: the shared picker row at touch scale — the kind dot
+/* mobile rewind rows: the shared picker row at touch scale, the kind dot
    replaces the tree chrome, single-line cards meet the 44px floor */
 .bottom-sheet .rewind-list {
   grid-template-columns: auto minmax(0, 1fr) max-content;
@@ -3306,7 +3348,7 @@ label {
   }
 }
 
-/* --- phase 14: status bar, tools panel, settings hamburger, barrier rows --- */
+/* --- status bar, tools panel, settings hamburger, barrier rows --- */
 
 /* bottom status bar under the composer: agent state at a glance */
 .status-bar {
@@ -3561,29 +3603,8 @@ label {
   font-size: var(--fs-small);
 }
 
-/* --- session chains, phase 1 --- */
+/* --- session chains --- */
 
-/* an Alt-held drag highlights the whole target tab, a rail row hovered by a
-   foreign drag highlights the whole row, and a switcher row under a held
-   touch drag does the same: all three mark a chain drop target, rail and
-   switcher drops only chain and never reorder */
-.tile-tab.chain-target,
-.rail-row.chain-target,
-.switch-row.chain-target {
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
-  border: 2px dashed var(--warn);
-  border-radius: var(--radius);
-}
-/* the composer's no-modifier chain drop strip, above the prompt */
-.composer-chain-strip {
-  border: 2px dashed var(--warn);
-  border-radius: var(--radius);
-  color: var(--muted);
-  cursor: pointer;
-  margin-bottom: calc(var(--unit) * 1);
-  padding: calc(var(--unit) * 1.5) calc(var(--unit) * 2);
-  text-align: center;
-}
 /* one live chain link beside the queue chips */
 .chain-strip {
   align-items: center;
@@ -3643,7 +3664,7 @@ label {
   overflow-wrap: anywhere;
 }
 
-/* --- session chains, phase 2 --- */
+/* --- session chain editor --- */
 
 /* the shared target picker's rows, rendered inside the settings modal and
    the mobile pushed screen alike */
@@ -3662,7 +3683,7 @@ label {
 .chain-target-row .mono {
   font-size: var(--fs-small);
 }
-/* the chain entry point at the foot of the agent settings menu */
+/* the chain and group entries at the foot of the agent settings menu */
 .settings-chain-entry {
   border-top: 1px solid var(--border);
   margin-top: calc(var(--unit) * 2);
@@ -3674,4 +3695,179 @@ label {
 }
 .settings-chain-entry button + button {
   margin-top: calc(var(--unit) * 1);
+}
+
+/* --- session groups --- */
+
+/* each host names its own --group-tint-base, so the wash replaces nothing, and
+   each grouped fill sits beside its component's own rules, where source order
+   keeps selection, active and press winning over the tint; the grid card has
+   no state fill to protect, so its tint lives here */
+.session-card.grouped {
+  --group-tint-base: var(--surface);
+  background: color-mix(in srgb, var(--group-color) 7%, var(--group-tint-base));
+}
+
+/* the group dot leads the name on every surface; the row carries
+   --group-color from its palette index, so one rule covers all eight hues */
+.group-dot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, var(--group-color) 65%, var(--text));
+  border-radius: 50%;
+  background: var(--group-color);
+}
+/* the dot is a button, so the generic hover and press washes stand down to
+   keep the hue reading, and its hit area reaches the touch floor through an
+   invisible ::after without touching layout */
+button.group-dot {
+  position: relative;
+  padding: 0;
+}
+button.group-dot:not(:disabled):hover,
+button.group-dot:not(:disabled):active {
+  background: var(--group-color);
+}
+button.group-dot::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+/* phones reach the touch floor on every side but the right, where the hit
+   area stops at the 6px gap so a tap on the name's first letters still opens
+   the session, not the editor */
+@media (max-width: 48rem) {
+  button.group-dot::after {
+    inset: -17px -6px -17px -17px;
+  }
+}
+
+/* adjacent members form one stack: no gap and no doubled border where they
+   meet, rounded only at the run's ends. The host names its spacing through
+   --row-gap, so a member pulls up exactly onto its neighbor */
+:is(.rail-row, .switch-row)[data-group-pos='middle'],
+:is(.rail-row, .switch-row)[data-group-pos='last'] {
+  margin-top: calc(var(--row-gap) * -1);
+  border-top: 0;
+}
+:is(.rail-row, .switch-row)[data-group-pos='first'] {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+:is(.rail-row, .switch-row)[data-group-pos='middle'] {
+  border-radius: 0;
+}
+:is(.rail-row, .switch-row)[data-group-pos='last'] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+/* a foreign drag highlights the whole drop target on rail rows, switcher
+   rows, tile tabs, session cards and the focused view's open session alike:
+   all of those drops group and never reorder. An outline paints outside the
+   box, so the row keeps its size and a stacked member keeps the border the
+   group stack rules took away */
+.tile-tab.group-target,
+.rail-row.group-target,
+.switch-row.group-target,
+.session-card.group-target,
+.workspace-main.group-target {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  outline: 2px dashed var(--warn);
+  outline-offset: -2px;
+}
+
+/* --- session group editor --- */
+
+/* the named group's header chip; the hue rides --group-color from the palette
+   index like every grouped row, and the label ellipsizes before a phone's
+   one-line header can overflow */
+.group-chip {
+  min-width: 0;
+  max-width: 18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--group-color) 55%, var(--border));
+  border-radius: 999px;
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 2);
+  background: color-mix(in srgb, var(--group-color) 10%, var(--bg));
+}
+
+/* the shared editor body, modal and sheet hosts alike */
+.group-fields {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 3);
+}
+/* the sheet adds no card padding of its own, so the body pads itself and
+   scrolls once its roster outgrows the sheet */
+.bottom-sheet .group-fields {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 calc(var(--unit) * 3) calc(var(--unit) * 4);
+}
+.group-fields > label {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  margin-bottom: 0; /* the column's gap spaces it like every other row */
+}
+/* swatch radios read as paint chips, not form controls; the checked ring
+   carries selection beside the hue, never by it */
+.group-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--unit) * 2);
+}
+.group-swatch {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--group-color);
+  border: 1px solid color-mix(in srgb, var(--group-color) 65%, var(--text));
+  cursor: pointer;
+}
+.group-swatch:checked {
+  box-shadow:
+    inset 0 0 0 2px var(--surface),
+    inset 0 0 0 4px var(--text);
+}
+/* member and picker rows run one per line, the group name trailing */
+.group-rows {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  margin: 0;
+  padding: 0;
+}
+.group-row {
+  text-align: left;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: calc(var(--unit) * 2);
+}
+/* remove and dissolve stack full width, the armed step reads like stop */
+.group-actions button {
+  display: block;
+  width: 100%;
+}
+.group-actions button + button {
+  margin-top: calc(var(--unit) * 1);
+}
+/* phones keep the shared touch floor on every editor control */
+@media (max-width: 48rem) {
+  .group-fields button {
+    min-height: 44px;
+  }
+  .group-swatch {
+    width: 32px;
+    height: 32px;
+  }
 }

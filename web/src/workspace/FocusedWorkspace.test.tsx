@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import FocusedWorkspace from './FocusedWorkspace'
 import { ChainDialog } from './ChainDialog'
+import { GroupDialog } from './GroupDialog'
 import { QueueDialog } from './QueueDialog'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
@@ -169,6 +170,7 @@ describe('FocusedWorkspace', () => {
                 <Route path="/tile" element={<div>tile</div>} />
               </Routes>
               <ChainDialog />
+              <GroupDialog />
               <QueueDialog />
             </WorkspaceProvider>
           </SwarmProvider>
@@ -572,8 +574,9 @@ describe('FocusedWorkspace', () => {
     await waitFor(() => expect(window.location.search).toBe(''))
   })
 
-  // dragStub is jsdom's dataTransfer stand-in for the HTML5 gestures.
-  const dragStub = { setData: () => {}, effectAllowed: '' }
+  // dragStub is jsdom's dataTransfer stand-in for the HTML5 gestures; a
+  // session drag carries text, never files
+  const dragStub = { setData: () => {}, effectAllowed: '', types: ['text/plain'] }
 
   // dragEvent builds one drag-phase event jsdom cannot: DragEvent is missing
   // there, so dataTransfer rides a plain event through defineProperty.
@@ -583,13 +586,27 @@ describe('FocusedWorkspace', () => {
     return ev
   }
 
-  it('chains one row onto another by drag and drop', async () => {
+  it('groups one row with another by drag and drop', async () => {
+    const groups: { path: string; body: unknown }[] = []
+    routes.set('/api/sessions/01AAAAAAAAAAAAAA/group', (init?: RequestInit) => {
+      groups.push({
+        path: '/api/sessions/01AAAAAAAAAAAAAA/group',
+        body: JSON.parse(String(init?.body ?? '{}')),
+      })
+      return Response.json({ id: 'grp_1', color: 3, members: [DIALOG, REVIEW] })
+    })
+    let sessionsReads = 0
+    const listing = routes.get('/api/sessions')!
+    routes.set('/api/sessions', (init?: RequestInit) => {
+      if (!init?.method || init.method === 'GET') sessionsReads += 1
+      return listing(init)
+    })
     renderFocused()
     await openSocket()
 
     const rows = railRows()
-    const source = rows[0] // review session
-    const target = rows[1] // dialog session
+    const source = rows[0] // review session, the dragged row
+    const target = rows[1] // dialog session, the dropped-on anchor
 
     act(() => {
       source.dispatchEvent(dragEvent('dragstart'))
@@ -599,18 +616,162 @@ describe('FocusedWorkspace', () => {
     act(() => {
       target.dispatchEvent(dragEvent('dragover'))
     })
-    // the hovered row is the chain target: highlight, never an insert caret
-    expect(target.className).toContain('chain-target')
+    // the hovered row is the group target: highlight, never an insert caret
+    expect(target.className).toContain('group-target')
 
+    const readsBefore = sessionsReads
     act(() => {
       target.dispatchEvent(dragEvent('drop'))
       source.dispatchEvent(new Event('dragend', { bubbles: true }))
     })
-    // the shared chain dialog opens with the dragged session queued after
-    // the dropped-on parent
-    expect(
-      await screen.findByRole('dialog', { name: 'Chain review session after dialog session' }),
-    ).toBeInTheDocument()
+    // the dropped-on row anchors, the dragged row joins its group, and the
+    // write refreshes this device's rows instead of opening any dialog
+    await vi.waitFor(() => {
+      expect(groups).toEqual([
+        { path: '/api/sessions/01AAAAAAAAAAAAAA/group', body: { otherId: REVIEW } },
+      ])
+      expect(sessionsReads).toBeGreaterThan(readsBefore)
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('groups the dragged row with the viewed session on a view drop', async () => {
+    const groups: { path: string; body: unknown }[] = []
+    routes.set('/api/sessions/01AAAAAAAAAAAAAA/group', (init?: RequestInit) => {
+      groups.push({
+        path: '/api/sessions/01AAAAAAAAAAAAAA/group',
+        body: JSON.parse(String(init?.body ?? '{}')),
+      })
+      return Response.json({ id: 'grp_2', color: 5, members: [DIALOG, REVIEW] })
+    })
+    renderFocused()
+    await openSocket()
+
+    // the dialog session opens in the main pane and anchors there
+    fireEvent.click(railRows()[1])
+    expect(mainHeading()).toHaveTextContent('dialog session')
+
+    const rows = railRows()
+    act(() => {
+      rows[0].dispatchEvent(dragEvent('dragstart'))
+    })
+    await act(async () => {})
+    // the composer is where the old chain strip lived: its own handlers pass
+    // a session drag through, so the drop bubbles to the view and groups
+    const composer = document.querySelector('.workspace-main .composer')!
+    act(() => {
+      composer.dispatchEvent(dragEvent('dragover'))
+    })
+    // the open view reads as one group target while a foreign drag flies
+    expect(document.querySelector('.workspace-main')!.className).toContain('group-target')
+
+    act(() => {
+      composer.dispatchEvent(dragEvent('drop'))
+      rows[0].dispatchEvent(new Event('dragend', { bubbles: true }))
+    })
+    // the viewed session anchors, the dragged row joins its group, no dialog
+    await vi.waitFor(() => {
+      expect(groups).toEqual([
+        { path: '/api/sessions/01AAAAAAAAAAAAAA/group', body: { otherId: REVIEW } },
+      ])
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('toasts a refused group drop through the shared stack', async () => {
+    routes.set('/api/sessions/01AAAAAAAAAAAAAA/group', () =>
+      Response.json(
+        { error: 'too_many_groups', message: 'the group registry is full' },
+        { status: 429 },
+      ),
+    )
+    renderFocused()
+    await openSocket()
+
+    const rows = railRows()
+    act(() => {
+      rows[0].dispatchEvent(dragEvent('dragstart'))
+    })
+    await act(async () => {})
+    act(() => {
+      rows[1].dispatchEvent(dragEvent('dragover'))
+      rows[1].dispatchEvent(dragEvent('drop'))
+      rows[0].dispatchEvent(new Event('dragend', { bubbles: true }))
+    })
+
+    // the server's reason reaches the user, nothing opens
+    expect(await screen.findByRole('alert')).toHaveTextContent('the group registry is full')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('stacks clustered group members with shared position data', async () => {
+    // the dialog row sits in review's group: both stay needs rows, the older
+    // wait anchors and the younger member pulls up beside it
+    attention = [
+      { ...attentionRows()[0], groupId: 'grp_1', groupName: 'the task', groupColor: 2 },
+      { ...attentionRows()[1], groupId: 'grp_1', groupName: 'the task', groupColor: 2 },
+      waitingRow(),
+    ]
+    renderFocused()
+    await openSocket()
+
+    const rows = railRows()
+    expect(rows[0].dataset.sessionId).toBe(REVIEW)
+    expect(rows[1].dataset.sessionId).toBe(DIALOG)
+    // the clustered run renders first then last, and every grouped row carries
+    // its dot, tint class and color variable
+    expect(rows[0].getAttribute('data-group-pos')).toBe('first')
+    expect(rows[1].getAttribute('data-group-pos')).toBe('last')
+    for (const row of [rows[0], rows[1]]) {
+      expect(row.className).toContain('grouped')
+      expect(row.style.getPropertyValue('--group-color')).toBe('var(--group-2)')
+      const dot = row.querySelector('.group-dot')!
+      expect(dot).not.toBeNull()
+      // the named group's tooltip carries the name, never just a hue
+      expect(dot.getAttribute('title')).toBe('the task')
+    }
+    // the ungrouped waiting row reads no position and carries no dot
+    expect(rows[2].getAttribute('data-group-pos')).toBeNull()
+    expect(rows[2].querySelector('.group-dot')).toBeNull()
+  })
+
+  it('promotes the dot to a labeled button that opens the editor', async () => {
+    attention = [
+      { ...attentionRows()[0], groupId: 'grp_1', groupName: 'the task', groupColor: 2 },
+      { ...attentionRows()[1], groupId: 'grp_1', groupName: 'the task', groupColor: 2 },
+    ]
+    renderFocused()
+    await openSocket()
+
+    // the dot is a real control with an accessible name, one Tab stop the
+    // keyboard can reach and fire like a click
+    const user = userEvent.setup()
+    const dot = screen.getAllByRole('button', { name: 'the task' })[0]
+    expect(dot.tagName).toBe('BUTTON')
+    dot.focus()
+    await user.keyboard('{Enter}')
+
+    // activating it opens the editor without opening the session underneath
+    expect(await screen.findByRole('dialog', { name: 'Session group' })).toBeInTheDocument()
+    expect(mainHeading()).toBeNull()
+  })
+
+  it('never starts a row drag from its dot', async () => {
+    attention = [
+      { ...attentionRows()[0], groupId: 'grp_1', groupName: 'the task', groupColor: 2 },
+      { ...attentionRows()[1] },
+    ]
+    renderFocused()
+    await openSocket()
+
+    const dot = screen.getAllByRole('button', { name: 'the task' })[0]
+    act(() => {
+      dot.dispatchEvent(dragEvent('dragstart'))
+    })
+    // no drag published, so no row highlights and a stray drop groups nothing
+    await userEvent.setup().click(dot) // the editor opens instead
+    expect(await screen.findByRole('dialog', { name: 'Session group' })).toBeInTheDocument()
+    expect(railRows().every((row) => !row.className.includes('group-target'))).toBe(true)
   })
 
   it('queues a follow-up from a row right-click', async () => {
@@ -679,13 +840,13 @@ describe('FocusedWorkspace', () => {
     act(() => {
       check.dispatchEvent(dragEvent('dragstart'))
     })
-    // no drag published, so no row highlights and a stray drop chains nothing
+    // no drag published, so no row highlights and a stray drop groups nothing
     const rows = railRows()
     act(() => {
       rows[0].dispatchEvent(dragEvent('dragover'))
       rows[0].dispatchEvent(dragEvent('drop'))
     })
-    expect(railRows().every((row) => !row.className.includes('chain-target'))).toBe(true)
+    expect(railRows().every((row) => !row.className.includes('group-target'))).toBe(true)
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 

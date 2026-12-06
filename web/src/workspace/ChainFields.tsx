@@ -87,14 +87,11 @@ export function ChainFields({
           checked={form.stopParent}
           onChange={(ev) => form.setStopParent(ev.target.checked)}
         />
-        <label htmlFor="chain-stop-parent">
-          Stop {form.parentName} once {form.childName} starts
-        </label>
+        <label htmlFor="chain-stop-parent">Stop the parent session once the child starts</label>
       </span>
       {form.stopParent && (
         <p className="muted small-note">
-          {form.parentName} ends right after the handoff lands. Any other chain chained from it
-          breaks with it, and a seat held against swarm keeps it running.
+          The parent stops right after the handoff lands. A held seat keeps it running.
         </p>
       )}
 

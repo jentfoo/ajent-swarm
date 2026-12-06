@@ -211,6 +211,10 @@ export interface SessionStatus {
   deliveringTo?: string // a live chain this session feeds: the child id
   deliveringId?: string // that link's chain id
   chainFailure?: string // fresh failure cause, both endpoints carry it
+  // group facts folded in at read time; a row without a group omits all three
+  groupId?: string
+  groupName?: string
+  groupColor?: number // palette index 1..8
   openInteractions: number
   lastTurnEnd?: number // unix milliseconds
   lastStop?: string // stop reason of the last finished turn
@@ -257,6 +261,11 @@ export interface AttentionRow {
   deliveringTo?: string // a live chain this session feeds: the child id
   deliveringId?: string // that link's chain id
   chainFailure?: string // fresh failure cause, both endpoints carry it
+  // group facts folded in beside the derivation; a row without a group omits
+  // all three
+  groupId?: string
+  groupName?: string
+  groupColor?: number // palette index 1..8
   kind: AttentionKind
   reason?: string // one line: the dialog prompt or the turn's stop summary
   since?: number // unix ms the state started; drives waits and ranking
@@ -374,6 +383,24 @@ export interface ChainRequest {
   command?: string
   stopParent?: boolean
   pendingId?: string
+}
+
+// Group is one colored, optionally named bundle of sessions, at most one per
+// session. Chains inherit their parent's group server-side.
+export interface Group {
+  id: string
+  name?: string // absent for auto-created groups
+  color: number // palette index 1..8
+  members: string[] // session ids
+  createdAt: number // unix milliseconds
+  updatedAt: number // unix milliseconds
+}
+
+// GroupPatch renames or recolors one group, at least one field; an empty
+// name clears it.
+export interface GroupPatch {
+  name?: string
+  color?: number
 }
 
 export type RewindKind = 'user' | 'assistant' | 'compaction'

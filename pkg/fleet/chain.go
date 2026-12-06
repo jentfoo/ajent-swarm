@@ -227,6 +227,10 @@ func (m *Manager) CreateChain(ctx context.Context, parent, child string, p Chain
 	m.startPumpLocked(m.ctx, run)
 	m.mu.Unlock()
 
+	// the chain's link joins or opens a session group; a group write failure
+	// only logs, delivery matters more than the color
+	m.inheritChainGroup(parent, child)
+
 	// the queued child names from its start prompt at once, not at handoff;
 	// the namer itself defers to a stored title
 	//nolint:contextcheck // naming rides the manager context, never the request
@@ -602,23 +606,31 @@ func (m *Manager) reconcileChainCascadeLocked(byID map[string]*Chain, parentID, 
 	}
 }
 
-// watchChainRetention prunes terminal chain records and rows past their
-// retention: once at start, then on a slow interval.
-func (m *Manager) watchChainRetention(ctx context.Context) {
+// watchRetention prunes terminal chain records past their retention and groups
+// with no live member: once at start, then on a slow interval. Groups owe
+// adoption its grace first: discovery and child re-adoption race startup, so
+// a member without a listing row is not yet gone.
+func (m *Manager) watchRetention(ctx context.Context) {
 	defer m.wg.Done()
 	sweep := func() {
 		m.mu.Lock()
 		m.pruneChainsLocked()
+		m.pruneGroupsLocked()
 		m.mu.Unlock()
 	}
 	sweep()
-	t := time.NewTicker(chainSweepEvery)
-	defer t.Stop()
+	grace := time.NewTimer(groupAdoptGrace)
+	defer grace.Stop()
+	tick := time.NewTicker(chainSweepEvery)
+	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-grace.C:
+			m.groupsAdopted.Store(true)
+			sweep()
+		case <-tick.C:
 			sweep()
 		}
 	}
@@ -1083,7 +1095,7 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 			return true
 		}
 		if _, landed := m.chainFindQueueID(ctx, ch.ChildID, ch.PendingID); landed {
-			m.chainLandDone(ctx, snap)
+			m.chainSetState(snap, ChainDone, "")
 			return false
 		}
 		if ch.FinalPrompt == "" {
@@ -1109,20 +1121,9 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 	// the delivered turn is provider activity until its facts land, so the
 	// other idle gates see it
 	m.NoteRelease(m.sessionProvider(ch.ChildID))
-	m.chainLandDone(ctx, snap)
+	m.chainSetState(snap, ChainDone, "")
 	m.log.Info("chain delivered", "chain", ch.ID, "parent", ch.ParentID, "child", ch.ChildID)
 	return false
-}
-
-// chainLandDone lands the chain done, then stops the parent when the record
-// asks for it: the child line landed, the parent's work here is over. The
-// stop runs off the pump's goroutine, since it parks and lands every live
-// chain touching the parent and a pump must never wait on itself.
-func (m *Manager) chainLandDone(ctx context.Context, snap *chainSnap) {
-	m.chainSetState(snap, ChainDone, "")
-	if snap.ch.StopParent {
-		m.stopParentAfterDelivery(ctx, snap.ch.ID, snap.ch.ParentID)
-	}
 }
 
 // stopParentAfterDelivery ends the parent once the child line landed, tracked
@@ -1484,6 +1485,32 @@ func (m *Manager) chainSetState(snap *chainSnap, state, reason string) {
 	snap.ch.Reason = reason
 }
 
+// chainSiblingsLiveLocked reports whether any live chain still feeds from the
+// parent session. mu must be held.
+func (m *Manager) chainSiblingsLiveLocked(parentID string) bool {
+	for _, run := range m.chains {
+		if ch := run.ch; chainLive(ch.State) && ch.ParentID == parentID {
+			return true
+		}
+	}
+	return false
+}
+
+// settlePendingStopLocked fires a delivered stop-parent record once no live
+// chain still feeds from its parent: stopping earlier strands its sibling
+// handoffs behind a dead session. The stop runs off this goroutine, since it
+// parks and lands every live chain touching the parent and a pump must never
+// wait on itself. In memory only: a restart drops an undelivered stop. mu
+// must be held.
+func (m *Manager) settlePendingStopLocked(parentID string) {
+	chainID, ok := m.pendingStops[parentID]
+	if !ok || m.chainSiblingsLiveLocked(parentID) {
+		return
+	}
+	delete(m.pendingStops, parentID)
+	m.stopParentAfterDelivery(m.storeCtx, chainID, parentID)
+}
+
 // landChainLocked moves one live chain onto a terminal state and persists it.
 // A link that dies without delivering breaks the sequence behind it, so the
 // landing cascades: the child session never receives its handoff, and a link
@@ -1505,6 +1532,10 @@ func (m *Manager) landChainLocked(run *chainRun, state, reason string) {
 	if state == ChainFailed || state == ChainCanceled {
 		m.cascadeChainsLocked(run.ch.ChildID, state, chainUpstreamReason(state, reason))
 	}
+	if state == ChainDone && run.ch.StopParent {
+		m.pendingStops[run.ch.ParentID] = run.ch.ID
+	}
+	m.settlePendingStopLocked(run.ch.ParentID)
 }
 
 // cascadeChainsLocked terminates every live chain stacked behind one landing
@@ -1523,6 +1554,9 @@ func (m *Manager) cascadeChainsLocked(parentID, state, reason string) {
 		m.log.Info("chain broken by its upstream link", "chain", run.ch.ID,
 			"parent", run.ch.ParentID, "child", run.ch.ChildID, "reason", reason)
 		m.cascadeChainsLocked(run.ch.ChildID, state, reason)
+		// a flipped link releases a stop its parent deferred to it the same
+		// way a landed one does
+		m.settlePendingStopLocked(run.ch.ParentID)
 	}
 }
 

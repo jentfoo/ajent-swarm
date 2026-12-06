@@ -228,6 +228,131 @@ test('the phone session fits its width through a waiting dialog', async ({ brows
   }
 })
 
+test('rail rows drag to group and chains inherit the color', async ({ page }) => {
+  await signIn(page)
+
+  // two fresh launches join the earlier turn's session, so three rows ride the
+  // rail: the finished one reviews under Needs input, both fresh ones wait
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole('button', { name: 'Launch session' }).click()
+    await page.getByLabel('Directory path').fill(workspace)
+    await page.getByRole('button', { name: 'Launch', exact: true }).click()
+    await expect(page).toHaveURL(/\/s\//, { timeout: 30_000 })
+    await page.getByRole('link', { name: 'Sessions' }).click()
+  }
+
+  await page.goto(`${url}/focused`)
+  const rows = page.locator('.rail-row[data-session-id]')
+  await expect(rows).toHaveCount(3, { timeout: 30_000 })
+
+  // HTML5 drags need synthesized events; the last two rows are both Waiting,
+  // so a drop groups them inside one section and the stack can form. The
+  // dragstart runs in its own evaluate: its store update flushes before the
+  // dispatch returns, so the drag is live before the hover and drop land, the
+  // way real gestures spread over ticks; neither handler reads the transfer back
+  await page.evaluate(() => {
+    const railRows = [...document.querySelectorAll<HTMLElement>('.rail-row[data-session-id]')]
+    const source = railRows[railRows.length - 1]!
+    source.dispatchEvent(
+      new DragEvent('dragstart', {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: new DataTransfer(),
+      }),
+    )
+  })
+  await page.evaluate(() => {
+    const railRows = [...document.querySelectorAll<HTMLElement>('.rail-row[data-session-id]')]
+    const source = railRows[railRows.length - 1]!
+    const target = railRows[railRows.length - 2]!
+    const drag = (el: Element, type: string) =>
+      el.dispatchEvent(
+        new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }),
+      )
+    drag(target, 'dragover')
+    drag(target, 'drop')
+    drag(source, 'dragend')
+  })
+
+  // both members show the dot and cluster into one connected stack
+  await expect(page.locator('.rail-row .group-dot')).toHaveCount(2, { timeout: 30_000 })
+  await expect(rows.last()).toHaveAttribute('data-group-pos', /first|last/)
+  const positions = await rows.evaluateAll((els) =>
+    els.map((el) => el.getAttribute('data-group-pos')).filter(Boolean),
+  )
+  expect(positions).toEqual(expect.arrayContaining(['first', 'last']))
+
+  // chain a fresh session behind the group: the menu entry launches a child,
+  // and chain inheritance colors it with the group's hue end to end
+  const grouped = page.locator('.rail-row[data-group-pos="first"]')
+  await grouped.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Chain new session…' }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.getByLabel('Session start prompt (required)').fill('Carry the group task forward.')
+  await page.getByRole('button', { name: 'Chain new session' }).click()
+
+  // every member row reads one shared color through its own dot
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => {
+          const dots = [...document.querySelectorAll('.rail-row[data-session-id] .group-dot')]
+          const hues = new Set(
+            dots.map((d) =>
+              d.closest<HTMLElement>('[data-session-id]')!.style.getPropertyValue('--group-color'),
+            ),
+          )
+          return `${dots.length} dot(s), ${hues.size} hue(s)`
+        }),
+      { timeout: 30_000 },
+    )
+    .toBe('3 dot(s), 1 hue(s)')
+})
+
+test("the dot's editor renames, recolors and dissolves a group", async ({ page }) => {
+  await signIn(page)
+
+  // one of the grouped rows from the previous test opens the shared editor
+  await page.goto(`${url}/focused`)
+  const rows = page.locator('.rail-row[data-session-id]')
+  await expect(rows.first()).toBeVisible({ timeout: 30_000 })
+  await page.locator('.rail-row .group-dot').first().click()
+  const dialog = page.getByRole('dialog', { name: 'Session group' })
+  await expect(dialog).toBeVisible()
+
+  // the rename commits on Enter; the recolor clicks through even though the
+  // controlled swatch only reads checked once the listing refreshes back, the
+  // row tint below is what proves the write landed
+  const name = dialog.getByLabel('Name')
+  await name.fill('The smoke group')
+  await name.press('Enter')
+  await dialog.getByRole('radio', { name: 'Color 5' }).click()
+
+  // this device's rows settle first, so both writes have landed server-side
+  await expect(page.locator('.rail-row[style*="--group-5"]')).not.toHaveCount(0, {
+    timeout: 30_000,
+  })
+  await page.reload()
+  await expect(rows.first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.locator('.rail-row[data-session-id] .group-dot')).not.toHaveCount(0)
+  const hue = await page.locator('.rail-row[data-session-id][style*="--group-5"]').count()
+  expect(hue).toBeGreaterThan(0)
+  await page.locator('.rail-row .group-dot').first().click()
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByLabel('Name')).toHaveValue('The smoke group')
+  await expect(dialog.getByRole('radio', { name: 'Color 5' })).toBeChecked()
+
+  // dissolution arms first, a single stray activation never destroys anything
+  await dialog.getByRole('button', { name: 'Dissolve group' }).click()
+  await expect(dialog.getByRole('button', { name: 'Dissolve?' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Dissolve?' }).click()
+
+  // every member loses its dot and tint without a reload
+  await expect(page.locator('.rail-row[data-session-id] .group-dot')).toHaveCount(0, {
+    timeout: 30_000,
+  })
+})
+
 test('a toast stacks clear of the composer', async ({ page }) => {
   // jsdom lays nothing out, so the top-anchored stack is pinned against the
   // real composer at the desktop viewport

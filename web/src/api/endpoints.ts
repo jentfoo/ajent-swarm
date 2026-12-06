@@ -11,6 +11,8 @@ import type {
   EntriesPage,
   FilesReply,
   GlobalSettings,
+  Group,
+  GroupPatch,
   Job,
   LaunchRequest,
   LaunchResult,
@@ -106,6 +108,9 @@ export const sessions = {
   // answer rides the child's line, the child itself starts once the parent is
   // free of running turns and open dialogs
   chain: (id: string, req: ChainRequest) => post<Chain>(withID(id, '/chain'), req),
+  // group joins or merges this session with another one; the path session is
+  // the anchor, so its name and color win a merge unless it is unnamed
+  group: (id: string, otherId: string) => post<Group>(withID(id, '/group'), { otherId }),
   interrupt: (id: string) => post<{ stopped?: string }>(withID(id, '/interrupt')),
   // mode jumps straight to a named level, upstream's cycle stays server-side
   setMode: (id: string, mode: string) => post<ModeReply>(withID(id, '/mode'), { mode }),
@@ -189,4 +194,13 @@ export const chainsApi = {
     req: Pick<ChainRequest, 'finalPrompt' | 'childPrompt' | 'command' | 'stopParent'>,
   ) => patch<Chain>(`/api/chains/${encodeURIComponent(id)}`, req),
   cancel: (id: string) => del<void>(`/api/chains/${encodeURIComponent(id)}`),
+}
+
+// Session groups: the patch renames or recolors (an empty name clears), one
+// session's membership delete is idempotent, dissolve removes every row.
+export const groupsApi = {
+  update: (id: string, req: GroupPatch) =>
+    patch<Group>(`/api/groups/${encodeURIComponent(id)}`, req),
+  removeMember: (sessionId: string) => del<void>(withID(sessionId, '/group')),
+  dissolve: (id: string) => del<void>(`/api/groups/${encodeURIComponent(id)}`),
 }

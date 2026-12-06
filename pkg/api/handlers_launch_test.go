@@ -22,7 +22,7 @@ import (
 	"github.com/jentfoo/ajent/pkg/session"
 )
 
-// newLaunchAPI serves the phase 04 endpoints over a temp ajent home,
+// newLaunchAPI serves the launch endpoints over a temp ajent home,
 // returning the server, an authenticated client and the home for fixtures.
 func newLaunchAPI(t *testing.T) (*httptest.Server, *http.Client, string) {
 	t.Helper()

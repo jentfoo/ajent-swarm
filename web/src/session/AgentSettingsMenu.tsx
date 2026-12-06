@@ -53,17 +53,18 @@ export function HamburgerDialog({
 
 // AgentSettingsMenu is the settings affordance a session's own chrome
 // carries: the shared settings.get/settings.set menu over that session's
-// control socket, plus the keyboard routes into chaining. "Chain new
-// session" lands a
-// fresh-session draft with this session as the parent, "Chain after this
-// session" swaps the modal into a target picker, picking one hands the draft
-// to the shared chain dialog with this session as the parent. Both entries
-// stand down once the session ends: nothing runs to hand off from. It lives
-// in the chat header and on session cards, so a session is always the
-// context for its agent settings, never a picker elsewhere.
+// control socket, plus the keyboard routes into chaining and grouping. "Chain
+// new session" lands a fresh-session draft with this session as the parent,
+// "Chain after this session" swaps the modal into a target picker, picking
+// one hands the draft to the shared chain dialog with this session as the
+// parent. Both entries stand down once the session ends: nothing runs to
+// hand off from. "Group…" opens the shared group editor, grouped or not, and
+// stays for an ended session. It lives in the chat header and on session
+// cards, so a session is always the context for its agent settings, never a
+// picker elsewhere.
 export function AgentSettingsMenu({ sessionId }: { sessionId: string }): ReactElement {
   const { sessions } = useSwarm()
-  const { setChainDraft, setQueueDraft } = useWorkspace()
+  const { setChainDraft, setQueueDraft, setGroupDraft } = useWorkspace()
   const [picking, setPicking] = useState(false)
   // the listing is the state of record, a session missing from it reads live
   // until proven otherwise
@@ -85,16 +86,24 @@ export function AgentSettingsMenu({ sessionId }: { sessionId: string }): ReactEl
       ) : (
         <>
           <SettingsMenu sessionId={sessionId} />
-          {!ended && (
-            <div className="settings-chain-entry">
-              <button type="button" onClick={() => setQueueDraft({ parentId: sessionId })}>
-                Chain new session…
-              </button>
-              <button type="button" onClick={() => setPicking(true)}>
-                Chain after this session…
-              </button>
-            </div>
-          )}
+          {/* chain entries stand down once the session ends, nothing runs to
+              hand off from; grouping works for ended rows too, so its entry
+              stays, and an ungrouped session lands on the picker */}
+          <div className="settings-chain-entry">
+            {!ended && (
+              <>
+                <button type="button" onClick={() => setQueueDraft({ parentId: sessionId })}>
+                  Chain new session…
+                </button>
+                <button type="button" onClick={() => setPicking(true)}>
+                  Chain after this session…
+                </button>
+              </>
+            )}
+            <button type="button" onClick={() => setGroupDraft({ sessionId })}>
+              Group…
+            </button>
+          </div>
         </>
       )}
     </HamburgerDialog>

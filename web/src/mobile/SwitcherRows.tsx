@@ -5,14 +5,19 @@ import { RenameEditorModal } from '../session/RenameControl'
 import { tildePath } from '../session/names'
 import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMenu'
 import { CheckIcon, MoreHorizontalIcon } from '../ui/icons'
+import { GroupDot } from '../ui/GroupDot'
+import { groupColorStyle, groupMemberCounts } from '../ui/groups'
 import { StatusBadge } from '../session/StatusBadge'
 import { useSessionNamer } from '../session/useSessionLabel'
 import { useResume } from '../hooks/useResume'
 import { useStop } from '../hooks/useStop'
 import { useArmedConfirm } from '../hooks/useArmedConfirm'
+import { Toasts } from '../hooks/Toasts'
+import { useGroupWrites } from '../hooks/useGroupWrites'
 import { useAuth } from '../providers/auth'
 import { useWorkspace } from '../providers/workspace'
-import { chainNoticeOf, instanceKey, isActionable } from '../workspace/attention'
+import { chainNoticeOf, groupPositions, instanceKey, isActionable } from '../workspace/attention'
+import type { GroupStackPos } from '../workspace/attention'
 import { SettingsScreen } from './SettingsScreen'
 import { ChainPickerScreen } from './ChainScreens'
 import { useLongPress } from './useLongPress'
@@ -31,7 +36,7 @@ import type { SwitcherRow } from './switcher'
 // screen reader users and reveals itself on keyboard focus. Stopping is
 // common enough to sit on the row: live rows carry an armed inline Stop like
 // ended rows keep an inline Resume, the menu has neither and it is the
-// primary action there. A held drag lifts its row and chains it onto the row
+// primary action there. A held drag lifts its row and groups it with the row
 // released under the finger, the same drop the desktop rail takes; rename
 // edits the stored swarm title rather than ajent's own session names, and
 // platform back peels the editor alone, leaving the rows beneath intact.
@@ -49,10 +54,14 @@ export function SwitcherRows({
   const [chainParent, setChainParent] = useState<SwitcherRow | null>(null)
   // the live held drag across rows: its source row and the row under the
   // finger, lifted state so every row can highlight itself as the target
-  const [drag, setDrag] = useState<{ childId: string; target: string | null } | null>(null)
+  const [drag, setDrag] = useState<{ sourceId: string; target: string | null } | null>(null)
   const { setChainDraft, setQueueDraft } = useWorkspace()
-  // only alive rows chain, the same reachable set the desktop picker offers
-  const chainableIds = useMemo(
+  // grouping writes report through their own stack like the desktop rail's drops
+  const { group: groupWrite, toasts } = useGroupWrites()
+  // the rows feed the member counts unnamed dots report
+  const groupCounts = useMemo(() => groupMemberCounts(rows), [rows])
+  // only alive rows take a drop, the same reachable set the desktop picker offers
+  const droppableIds = useMemo(
     () => new Set(rows.filter((r) => r.status !== 'ended').map((r) => r.sessionId)),
     [rows],
   )
@@ -62,33 +71,45 @@ export function SwitcherRows({
   }
   const sections = groupSwitcherRows(rows)
   return (
-    <div className="switcher-rows" role="list">
-      {sections.map((group) => (
-        <Fragment key={group.section}>
-          <div className="rail-section-title">
-            {group.title} <span className="muted">({group.rows.length})</span>
-          </div>
-          {group.rows.map((row) => (
-            <SwitchRow
-              key={instanceKey(row.sessionId, row.pid)}
-              row={row}
-              drag={drag}
-              chainableIds={chainableIds}
-              onOpen={onOpen}
-              onRename={() => setRenaming(row)}
-              onSettings={() => setSettingsId(row.sessionId)}
-              onChain={() => setChainParent(row)}
-              onDragStart={() => setDrag({ childId: row.sessionId, target: null })}
-              onDragTarget={(target) => setDrag((cur) => (cur === null ? cur : { ...cur, target }))}
-              onDragEnd={() => setDrag(null)}
-              onDrop={(parentId) => {
-                setDrag(null)
-                setChainDraft({ parentId, childId: row.sessionId })
-              }}
-            />
-          ))}
-        </Fragment>
-      ))}
+    <>
+      <div className="switcher-rows" role="list">
+        {sections.map((group) => {
+          // stack positions ride adjacency within the rendered section, so a
+          // pinned or capped section still reads its own ends
+          const positions = groupPositions(group.rows)
+          return (
+            <Fragment key={group.section}>
+              <div className="rail-section-title">
+                {group.title} <span className="muted">({group.rows.length})</span>
+              </div>
+              {group.rows.map((row) => (
+                <SwitchRow
+                  key={instanceKey(row.sessionId, row.pid)}
+                  row={row}
+                  pos={positions.get(instanceKey(row.sessionId, row.pid))}
+                  groupCounts={groupCounts}
+                  drag={drag}
+                  droppableIds={droppableIds}
+                  onOpen={onOpen}
+                  onRename={() => setRenaming(row)}
+                  onSettings={() => setSettingsId(row.sessionId)}
+                  onChain={() => setChainParent(row)}
+                  onDragStart={() => setDrag({ sourceId: row.sessionId, target: null })}
+                  onDragTarget={(target) =>
+                    setDrag((cur) => (cur === null ? cur : { ...cur, target }))
+                  }
+                  onDragEnd={() => setDrag(null)}
+                  onDrop={(anchorId) => {
+                    setDrag(null)
+                    // the dropped-on row anchors, the dragged session joins it
+                    groupWrite(anchorId, row.sessionId)
+                  }}
+                />
+              ))}
+            </Fragment>
+          )
+        })}
+      </div>
       {/* the shared rename editor (session/RenameControl) rides above the
           rows as a modal, like every other surface, and as its own history
           layer on phones */}
@@ -114,7 +135,9 @@ export function SwitcherRows({
           }}
         />
       )}
-    </div>
+      {/* the stack sits outside the list role, its rows are no list items */}
+      <Toasts {...toasts} />
+    </>
   )
 }
 
@@ -127,14 +150,17 @@ function RenameLayer({ row, onDone }: { row: SwitcherRow; onDone: () => void }):
 }
 
 // SwitchRow renders one launcher row: a shrinking text column (name, badges,
-// path, reason with its check-off) beside the trailing action edge. The row
+// path, reason with its check-off) beside the trailing action edge. The group
+// dot leads the name line and the row washes in its group's hue. The row
 // itself opens on tap while the Open control inside gives keyboard users the
 // same activation, and the ⋯ trigger opens the shared session menu at the
 // button, carrying the row's agent settings, rename and chain entries.
 function SwitchRow({
   row,
+  pos,
+  groupCounts,
   drag,
-  chainableIds,
+  droppableIds,
   onOpen,
   onRename,
   onSettings,
@@ -145,8 +171,10 @@ function SwitchRow({
   onDrop,
 }: {
   row: SwitcherRow
-  drag: { childId: string; target: string | null } | null
-  chainableIds: ReadonlySet<string>
+  pos: GroupStackPos | undefined
+  groupCounts: ReadonlyMap<string, number> // unnamed dots' member counts
+  drag: { sourceId: string; target: string | null } | null
+  droppableIds: ReadonlySet<string>
   onOpen: (row: SwitcherRow) => void
   onRename: () => void
   onSettings: () => void
@@ -154,22 +182,22 @@ function SwitchRow({
   onDragStart: () => void
   onDragTarget: (sessionId: string | null) => void
   onDragEnd: () => void
-  onDrop: (parentId: string) => void
+  onDrop: (anchorId: string) => void
 }) {
-  const { itemFor, acknowledgeItem } = useWorkspace()
+  const { itemFor, acknowledgeItem, setGroupDraft } = useWorkspace()
   const auth = useAuth()
   const nameFor = useSessionNamer()
   const { menu, openSessionMenuAt, closeSessionMenu } = useSessionMenu()
   const ended = row.status === 'ended'
   // pressed styles the row, the handlers spread without it; the hold opens
   // the shared session menu at the press point, and on live rows the same
-  // held press converts into a chain drag once it moves
+  // held press converts into a group drag once it moves
   const { pressed, dragging, ...pressProps } = useLongPress(
     (x, y) => openSessionMenuAt(x, y, row.sessionId),
     ended
       ? undefined
       : {
-          canDrop: (id) => id !== row.sessionId && chainableIds.has(id),
+          canDrop: (id) => id !== row.sessionId && droppableIds.has(id),
           // the drag takes over the held press, its menu closes and the
           // launcher learns the live drag it highlights targets under
           onDragStart: () => {
@@ -199,14 +227,25 @@ function SwitchRow({
     <div
       role="listitem"
       className={`switch-row ${pressed ? 'pressed' : ''} status-${row.status} ${
-        dragging ? 'chain-source' : ''
-      } ${drag?.target === row.sessionId ? 'chain-target' : ''}`}
+        dragging ? 'drag-source' : ''
+      } ${drag?.target === row.sessionId ? 'group-target' : ''} ${
+        row.groupId !== undefined ? 'grouped' : ''
+      }`}
+      style={groupColorStyle(row.groupId, row.groupColor)}
+      data-group-pos={pos}
       data-session-id={row.sessionId}
       onClick={() => onOpen(row)}
       {...pressProps}
     >
       <span className="switch-main">
         <span className="switch-top">
+          {row.groupId !== undefined && (
+            <GroupDot
+              name={row.groupName}
+              members={groupCounts.get(row.groupId) ?? 1}
+              onOpen={() => setGroupDraft({ sessionId: row.sessionId })}
+            />
+          )}
           <span className="switch-name">{row.label}</span>
           <StatusBadge status={row.status} />
           {row.queued > 0 && <span className="badge">{row.queued} queued</span>}

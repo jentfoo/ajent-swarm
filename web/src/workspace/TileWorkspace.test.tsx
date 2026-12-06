@@ -8,7 +8,7 @@ import TileWorkspace from './TileWorkspace'
 import { QueueDialog } from './QueueDialog'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
-import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
+import { WorkspaceProvider } from '../providers/workspace'
 import { MockWebSocket } from '../test/mockWebSocket'
 import { ctlSnapshot } from '../test/ctlSnapshot'
 import type { AttentionRow } from '../api/types'
@@ -36,6 +36,17 @@ const stackedTree = {
   id: 'p1',
   tabs: [LEFT, RIGHT],
   active: RIGHT,
+}
+
+// ListingRow is one listing row as the tile tests shape it: identity, state
+// and the optional group fold.
+interface ListingRow {
+  sessionId: string
+  name: string
+  state: string
+  spawnedBy: string
+  groupId?: string
+  groupColor?: number
 }
 
 // TileAgain mimics the shell's Tile switcher: tiling is a verb carried by a
@@ -144,6 +155,8 @@ function flushFrame() {
 describe('TileWorkspace', () => {
   let sockets: MockWebSocket[]
   let attention: AttentionRow[]
+  let listing: ListingRow[]
+  let writes: { path: string; body: unknown }[]
 
   beforeEach(() => {
     localStorage.clear()
@@ -173,22 +186,26 @@ describe('TileWorkspace', () => {
       },
     )
     sockets = []
+    listing = [
+      { sessionId: LEFT, name: 'left', state: 'online', spawnedBy: 'external' },
+      { sessionId: RIGHT, name: 'right', state: 'online', spawnedBy: 'external' },
+    ]
+    writes = []
     vi.stubGlobal(
       'fetch',
-      vi.fn((url: string | URL | Request) => {
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
         const path = String(url)
           .replace(/^https?:\/\/[^/]+/, '')
           .split('?')[0]
+        if (init?.method === 'POST') {
+          writes.push({ path, body: JSON.parse(String(init.body ?? '{}')) })
+        }
         if (path === '/api/me') {
           return Promise.resolve(Response.json({ username: 'you', via: 'cookie' }))
         }
-        if (path === '/api/sessions') {
-          return Promise.resolve(
-            Response.json([
-              { sessionId: LEFT, name: 'left', state: 'online', spawnedBy: 'external' },
-              { sessionId: RIGHT, name: 'right', state: 'online', spawnedBy: 'external' },
-            ]),
-          )
+        if (path === '/api/sessions') return Promise.resolve(Response.json(listing))
+        if (path.endsWith('/group')) {
+          return Promise.resolve(Response.json({ id: 'grp_1', color: 3, members: [LEFT, RIGHT] }))
         }
         if (path === '/api/attention') return Promise.resolve(Response.json(attention))
         if (path === '/api/saved-sessions') return Promise.resolve(Response.json([]))
@@ -1008,67 +1025,106 @@ describe('TileWorkspace', () => {
     expect(storedProfile().tile.tree.kind).toBe('pane')
   })
 
-  // chainDropStub is jsdom's dataTransfer stand-in for the HTML5 gestures.
-  const chainDropStub = { setData: () => {}, effectAllowed: '' }
+  // dataTransferStub is jsdom's dataTransfer stand-in for the HTML5 gestures.
+  const dataTransferStub = { setData: () => {}, effectAllowed: '' }
 
   // dropEvent builds a drop jsdom cannot: DragEvent is missing there, so the
   // modifier and dataTransfer ride a plain event through defineProperty.
   function dropEvent(name: string, opts: { altKey?: boolean } = {}): Event {
     const ev = new Event(name, { bubbles: true, cancelable: true })
-    Object.defineProperty(ev, 'dataTransfer', { value: chainDropStub })
+    Object.defineProperty(ev, 'dataTransfer', { value: dataTransferStub })
     Object.defineProperty(ev, 'altKey', { value: opts.altKey === true })
     return ev
   }
 
-  // dragBetween drags one pane's tab and drops it over the other pane's strip.
-  async function dragBetween(from: string, ontoPane: string, opts: { altKey?: boolean } = {}) {
-    await screen.findByRole('tab', { name: new RegExp(from) })
-    const pane = document.querySelector(`[data-pane-id="${ontoPane}"]`)!
-    const source = [...document.querySelectorAll('[role="tab"]')].find((el) =>
-      el.textContent?.includes(from),
+  // tabNamed finds one tab by its name, the strips hold one tab per session.
+  function tabNamed(name: string): HTMLElement {
+    return [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) =>
+      el.textContent?.includes(name),
     )!
+  }
+
+  // dragOnto drags one tab and drops it over any element: a tab, a strip or
+  // an edge zone.
+  async function dragOnto(from: string, onto: Element, opts: { altKey?: boolean } = {}) {
+    await screen.findByRole('tab', { name: new RegExp(from) })
+    const source = tabNamed(from)
     act(() => {
       source.dispatchEvent(dropEvent('dragstart'))
-      pane.querySelector('.tile-tabs')!.dispatchEvent(dropEvent('dragover', opts))
-      pane.querySelector('.tile-tabs')!.dispatchEvent(dropEvent('drop', opts))
+      onto.dispatchEvent(dropEvent('dragover', opts))
+      onto.dispatchEvent(dropEvent('drop', opts))
       source.dispatchEvent(new Event('dragend', { bubbles: true }))
     })
   }
 
-  it('an Alt drop chains instead of moving', async () => {
-    const seen: { draft: { parentId: string; childId: string } | null } = { draft: null }
-    function ChainProbe() {
-      const { chainDraft } = useWorkspace()
-      useEffect(() => {
-        seen.draft = chainDraft
-      }, [chainDraft])
-      return null
-    }
-    localStorage.setItem(
-      'swarm.workspace.v1',
-      JSON.stringify({ mode: 'tile', focused: {}, tile: { tree, focusedPaneId: 'p1' } }),
-    )
-    render(
-      <MemoryRouter initialEntries={['/tile']}>
-        <AuthProvider>
-          <SwarmProvider>
-            <WorkspaceProvider>
-              <ChainProbe />
-              <Routes>
-                <Route path="/tile" element={<TileWorkspace />} />
-              </Routes>
-            </WorkspaceProvider>
-          </SwarmProvider>
-        </AuthProvider>
-      </MemoryRouter>,
-    )
+  // dragBetween drags one pane's tab and drops it over the other pane's strip.
+  function dragBetween(from: string, ontoPane: string, opts: { altKey?: boolean } = {}) {
+    return dragOnto(from, document.querySelector(`[data-pane-id="${ontoPane}"] .tile-tabs`)!, opts)
+  }
 
-    // the drop opens the dialog draft, the tree stays as arranged
-    await dragBetween('left', 'p2', { altKey: true })
-    // the dropped-on tab is the parent, the dragged tab queues after it
-    expect(seen.draft).toEqual({ parentId: RIGHT, childId: LEFT })
+  it('an Alt drop on a tab groups instead of moving', async () => {
+    renderTile()
+    const target = await screen.findByRole('tab', { name: /right/ })
+    const source = screen.getByRole('tab', { name: /left/ })
+    act(() => {
+      source.dispatchEvent(dropEvent('dragstart'))
+      target.dispatchEvent(dropEvent('dragover', { altKey: true }))
+    })
+    // the hovered tab highlights whole as a group target, never as a move caret
+    await waitFor(() => expect(target).toHaveClass('group-target'))
+    expect(target).not.toHaveClass('drop-before')
+    act(() => {
+      target.dispatchEvent(dropEvent('drop', { altKey: true }))
+      source.dispatchEvent(new Event('dragend', { bubbles: true }))
+    })
+
+    // the dropped-on tab anchors, the dragged session joins its group; the
+    // tree stays as arranged and nothing else writes
+    await waitFor(() => {
+      expect(writes).toEqual([{ path: `/api/sessions/${RIGHT}/group`, body: { otherId: LEFT } }])
+    })
     expect(domPaneIds()).toHaveLength(2)
     expect(storedProfile().tile.tree).toEqual(tree)
+  })
+
+  it('an Alt drop on the strip groups into the active tab', async () => {
+    renderTile()
+    // the strip zone resolves to the pane's active tab, right here
+    await dragBetween('left', 'p2', { altKey: true })
+    await waitFor(() => {
+      expect(writes).toEqual([{ path: `/api/sessions/${RIGHT}/group`, body: { otherId: LEFT } }])
+    })
+  })
+
+  it('an Alt drop onto an ended tab groups nothing', async () => {
+    // listed and grouped, so the exited tab keeps its dot, yet an ended
+    // session never anchors a drop
+    listing = [
+      { sessionId: LEFT, name: 'left', state: 'online', spawnedBy: 'external' },
+      {
+        sessionId: RIGHT,
+        name: 'right',
+        state: 'exited',
+        spawnedBy: 'external',
+        groupId: 'grp_1',
+        groupColor: 3,
+      },
+    ]
+    renderTile()
+    const target = await screen.findByRole('tab', { name: /right/ })
+    await waitFor(() => expect(target.querySelector('.group-dot')).not.toBeNull())
+    const source = screen.getByRole('tab', { name: /left/ })
+    act(() => {
+      source.dispatchEvent(dropEvent('dragstart'))
+      target.dispatchEvent(dropEvent('dragover', { altKey: true }))
+    })
+    expect(target).not.toHaveClass('group-target')
+    act(() => {
+      target.dispatchEvent(dropEvent('drop', { altKey: true }))
+      source.dispatchEvent(new Event('dragend', { bubbles: true }))
+    })
+    expect(writes).toEqual([])
+    expect(domPaneIds()).toHaveLength(2)
   })
 
   it('a plain drop onto the strip still moves the tab', async () => {

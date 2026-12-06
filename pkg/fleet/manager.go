@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-analyze/bulk"
@@ -99,6 +100,10 @@ type Options struct {
 	// ChainStore persists the chain registry, so chains survive service
 	// restarts and re-arm their pumps. nil keeps chains ephemeral.
 	ChainStore ChainStore
+
+	// GroupStore persists the session group registry, so groups survive
+	// service restarts. nil keeps groups ephemeral.
+	GroupStore GroupStore
 }
 
 // Manager tracks every live ajent instance and owns its actors' lifecycles.
@@ -127,6 +132,7 @@ type Manager struct {
 	recallStore  RecallStore
 	ackStore     AckStore
 	chainStore   ChainStore
+	groupStore   GroupStore
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -145,6 +151,10 @@ type Manager struct {
 	childBySession map[string]*childProc
 	chains         map[string]*chainRun      // by chain id, pumps tick off-actor
 	chainSeq       uint64                    // registry insertion counter
+	pendingStops   map[string]string         // parent id -> delivered stop-parent chain, fires once its siblings land
+	groups         map[string]*groupRun      // by group id
+	groupOf        map[string]string         // session id -> group id
+	groupsAdopted  atomic.Bool               // set after the adoption grace
 	externals      map[int]ChildRecord       // retained external session rows, by pid
 	named          map[string]struct{}       // sessions whose auto-name already ran
 	titles         map[string]string         // cached display titles, mirrored from TitleStore
@@ -183,6 +193,7 @@ func New(opts Options) *Manager {
 		recallStore:     opts.RecallStore,
 		ackStore:        opts.AckStore,
 		chainStore:      opts.ChainStore,
+		groupStore:      opts.GroupStore,
 		actors:          make(map[actorKey]*sessionActor),
 		subs:            make(map[int64]*subscription),
 		bySession:       make(map[string]map[int64]*subscription),
@@ -190,6 +201,9 @@ func New(opts Options) *Manager {
 		children:        make(map[int]*childProc),
 		childBySession:  make(map[string]*childProc),
 		chains:          make(map[string]*chainRun),
+		pendingStops:    make(map[string]string),
+		groups:          make(map[string]*groupRun),
+		groupOf:         make(map[string]string),
 		externals:       make(map[int]ChildRecord),
 		named:           make(map[string]struct{}),
 		titles:          make(map[string]string),
@@ -238,12 +252,15 @@ func (m *Manager) Start(ctx context.Context) {
 	if m.ackStore != nil {
 		m.loadAcks(ctx)
 	}
+	if m.groupStore != nil {
+		m.loadGroups(ctx) // before adopt, like titles
+	}
 	m.adopt(ctx)
 	if m.chainStore != nil {
 		m.restoreChains(ctx)
-		m.wg.Add(1)
-		go m.watchChainRetention(m.ctx) //nolint:contextcheck // bound to the manager lifecycle, like watch
 	}
+	m.wg.Add(1)
+	go m.watchRetention(m.ctx) //nolint:contextcheck // bound to the manager lifecycle, like watch
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -257,6 +274,7 @@ func (m *Manager) Stop() {
 	m.stopOnce.Do(func() {
 		m.cancel() // chain pumps ride the manager context, they wind down here
 		m.wg.Wait()
+		m.groupsAdopted.Store(false) // a restarted manager re-earns the adoption grace
 
 		m.mu.Lock()
 		subs := bulk.MapValuesSlice(m.subs)
@@ -742,6 +760,13 @@ func (m *Manager) Sessions() []Status {
 			}
 		}
 	}
+	// folds key by session, so every row pays one lookup
+	groupFolds := m.groupFolds()
+	for i := range out {
+		if fold, ok := groupFolds[out[i].SessionID]; ok {
+			foldGroupFacts(&out[i].digestFacts, fold)
+		}
+	}
 	return out
 }
 
@@ -801,6 +826,7 @@ func (m *Manager) Attention() []Attention {
 	statuses := m.servingStatuses()
 	facts := m.ackFactsFor(statuses)
 	folds := m.chainFolds()
+	groupFolds := m.groupFolds()
 
 	out := make([]Attention, 0, len(statuses))
 	for i, st := range statuses {
@@ -809,6 +835,9 @@ func (m *Manager) Attention() []Attention {
 			if fold.sessionID == st.SessionID {
 				foldChainFacts(&row.digestFacts, fold)
 			}
+		}
+		if fold, ok := groupFolds[st.SessionID]; ok {
+			foldGroupFacts(&row.digestFacts, fold)
 		}
 		out = append(out, row)
 	}

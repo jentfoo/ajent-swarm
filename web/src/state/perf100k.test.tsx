@@ -6,7 +6,7 @@ import { TranscriptView } from '../session/TranscriptView'
 import { initFrame, testState } from './testFixtures'
 import type { Entry } from '../api/types'
 
-// Phase 12 scale guard: one hundred thousand committed entries flow through
+// Scale guard: one hundred thousand committed entries flow through
 // the applier in one init, a burst of streamed deltas applies on top, and an
 // older-history prepend re-roots the chain. A pathological slowdown still
 // fails via vitest's per-test timeout, the rendering side stays bounded by

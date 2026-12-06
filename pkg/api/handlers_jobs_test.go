@@ -150,7 +150,7 @@ type schedEnv struct {
 	dir    string
 }
 
-// newSchedEnv builds the phase 06 endpoints with tight timings and an
+// newSchedEnv builds the scheduler endpoints with tight timings and an
 // authenticated client.
 func newSchedEnv(t *testing.T) (*schedEnv, *http.Client) {
 	t.Helper()

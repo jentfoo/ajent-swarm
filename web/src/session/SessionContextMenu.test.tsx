@@ -291,8 +291,9 @@ describe('SessionContextMenu', () => {
 
     fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
     const items = screen.getAllByRole('menuitem').map((el) => el.textContent)
-    // the entry sits before rename, the row's own inline order
-    expect(items.indexOf('Agent settings…')).toBe(items.indexOf('Rename…') - 1)
+    // the entry sits before group and rename, the row's own inline order
+    expect(items.indexOf('Agent settings…')).toBe(items.indexOf('Group…') - 1)
+    expect(items.indexOf('Group…')).toBe(items.indexOf('Rename…') - 1)
     await user.click(screen.getByRole('menuitem', { name: 'Agent settings…' }))
 
     // the entry reports back and the menu closes behind it

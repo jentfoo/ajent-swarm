@@ -2226,7 +2226,7 @@ describe('Composer attachments', () => {
     await act(async () => {})
     act(() => sessionDrag.end())
 
-    // the chain strip owns that drag, no file attaches under it
+    // a live session drag owns that drop, no file attaches under it
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(onChange).not.toHaveBeenCalled()
   })

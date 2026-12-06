@@ -12,12 +12,23 @@ import { relativeTime } from '../session/rewind'
 import { useSessionNamer } from '../session/useSessionLabel'
 import { sessionDrag, useSessionDrag } from '../ui/dndContext'
 import { CheckIcon } from '../ui/icons'
+import { GroupDot } from '../ui/GroupDot'
+import { groupColorStyle, groupMemberCounts } from '../ui/groups'
+import { Toasts } from '../hooks/Toasts'
+import { useGroupWrites } from '../hooks/useGroupWrites'
 import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMenu'
 import { useWorkspaceKeys } from './keys'
 import { ShortcutOverlay } from './ShortcutOverlay'
 import { StatusBadge } from '../session/StatusBadge'
-import { attentionSectionTitles, chainNoticeOf, isActionable, sessionBadgeOf } from './attention'
-import type { AttentionItem } from './attention'
+import {
+  attentionSectionTitles,
+  chainNoticeOf,
+  instanceKey,
+  isActionable,
+  groupPositions,
+  sessionBadgeOf,
+} from './attention'
+import type { AttentionItem, GroupStackPos } from './attention'
 
 // FocusedWorkspace answers "what needs me right now": a ranked rail split
 // in three queues (states wanting a human answer above, idle agents
@@ -25,12 +36,10 @@ import type { AttentionItem } from './attention'
 // Pinned sessions top the rail under their own Pinned section, in pin order
 // whatever their live state. Rows are tabbable buttons with an inline
 // check-off on actionable ones, matching the j/k shortcuts and mobile's
-// switcher rows. Dragging one row
-// onto another chains them: the dragged row queues after the target and
-// receives its handoff, the rail never reorders. The selected session
-// persists in the layout
-// profile, recently viewed sessions stay warm in the store, so swapping
-// rows is instant.
+// switcher rows. Dragging one row onto another groups them: the dropped-on
+// row anchors the join or merge, and the rail never reorders beyond the
+// shared clustering. The selected session persists in the layout profile,
+// recently viewed sessions stay warm in the store, so swapping rows is instant.
 export default function FocusedWorkspace() {
   const { sessions, sessionsLoaded } = useSwarm()
   const auth = useAuth()
@@ -41,8 +50,8 @@ export default function FocusedWorkspace() {
     acknowledgeItem,
     profile,
     selectFocusedSession,
-    setChainDraft,
     pinnedSessionIds,
+    setGroupDraft,
   } = useWorkspace()
   const { dragging } = useSessionDrag()
 
@@ -74,6 +83,10 @@ export default function FocusedWorkspace() {
   }, [needs, waiting, working, pinnedSessionIds])
   const nameFor = useSessionNamer()
 
+  // the unnamed groups' dots report member counts over the listing, the
+  // roster every group write refreshes first
+  const groupCounts = useMemo(() => groupMemberCounts(sessions), [sessions])
+
   // rows is the flat list the keyboard machine reads: cursor
   // fallback, j/k movement, digits and check-off all bind to what renders.
   const rows = useMemo(
@@ -94,9 +107,15 @@ export default function FocusedWorkspace() {
   const railRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
   const [showShortcuts, setShowShortcuts] = useState(false)
-  const [chainOver, setChainOver] = useState<string | null>(null)
+  const [groupOver, setGroupOver] = useState<string | null>(null)
+  // the open view takes a foreign drop like a rail row: the viewed session is
+  // the anchor, so grouping never needs a second stop in the rail
+  const [mainOver, setMainOver] = useState(false)
+  const mainDroppable = dragging !== null && selected !== undefined && dragging !== selected
   const { menu, openSessionMenu, closeSessionMenu } = useSessionMenu()
   const now = useNow(15_000)
+  // grouping writes report through their own stack
+  const { group: groupWrite, toasts } = useGroupWrites()
 
   // focusOpenSession hands the caret to the viewed session: its docked
   // dialog's first answer control when one is up, else the prompt textarea.
@@ -202,22 +221,25 @@ export default function FocusedWorkspace() {
     ] as const
   ).filter((section) => section.rows.length > 0)
 
-  const renderRow = (item: AttentionItem) => {
+  const renderRow = (item: AttentionItem, pos: GroupStackPos | undefined) => {
     const isCursor = item.sessionId === cursor
     const isSelected = item.sessionId === selected
     // the stored swarm title leads, its workspace path sits below in small
     // muted text so long titles keep the whole line
     const row = sessions.find((s) => s.sessionId === item.sessionId)
     const label = nameFor(item.sessionId)
-    const chainable = dragging !== null && dragging !== item.sessionId
+    // a drag never marks its own row as the target: self-drops cannot happen
+    const droppable = dragging !== null && dragging !== item.sessionId
     return (
       <div
         key={`${item.sessionId}:${item.pid}`}
         role="button"
         tabIndex={0}
         className={`rail-row kind-${item.kind} ${isSelected ? 'selected' : ''} ${
-          chainOver === item.sessionId ? 'chain-target' : ''
-        }`}
+          item.groupId !== undefined ? 'grouped' : ''
+        } ${groupOver === item.sessionId ? 'group-target' : ''}`}
+        style={groupColorStyle(item.groupId, item.groupColor)}
+        data-group-pos={pos}
         data-cursor={isCursor || undefined}
         data-session-id={item.sessionId}
         draggable
@@ -230,30 +252,30 @@ export default function FocusedWorkspace() {
           sessionDrag.begin(item.sessionId)
         }}
         onDragEnd={() => {
-          setChainOver(null)
+          setGroupOver(null)
+          setMainOver(false)
           sessionDrag.end()
         }}
         onDragOver={(ev) => {
-          // rail drops only chain, they never reorder, so every foreign row
+          // rail drops only group, they never reorder, so every foreign row
           // highlights as a target while a drag flies
-          if (!chainable) return
+          if (!droppable) return
           ev.preventDefault()
           ev.dataTransfer.dropEffect = 'link'
-          setChainOver(item.sessionId)
+          setGroupOver(item.sessionId)
         }}
         onDragLeave={(ev) => {
           // leaving for a child control is not leaving the row, the highlight
           // holds while the pointer crosses inner buttons
           if (ev.currentTarget.contains(ev.relatedTarget as Node)) return
-          if (chainOver === item.sessionId) setChainOver(null)
+          if (groupOver === item.sessionId) setGroupOver(null)
         }}
         onDrop={(ev) => {
-          if (!chainable) return
+          if (!droppable) return
           ev.preventDefault()
-          // the dropped-on row is the parent that hands off, the dragged row
-          // queues after it
-          setChainDraft({ parentId: item.sessionId, childId: dragging })
-          setChainOver(null)
+          // the dropped-on row anchors, the dragged session joins its group
+          groupWrite(item.sessionId, dragging)
+          setGroupOver(null)
           sessionDrag.end()
         }}
         onClick={() => open(item.sessionId)}
@@ -269,6 +291,13 @@ export default function FocusedWorkspace() {
         }}
       >
         <span className="rail-top">
+          {item.groupId !== undefined && (
+            <GroupDot
+              name={item.groupName}
+              members={groupCounts.get(item.groupId) ?? 1}
+              onOpen={() => setGroupDraft({ sessionId: item.sessionId })}
+            />
+          )}
           <span className="rail-name">{label}</span>
           <RenameControl sessionId={item.sessionId} label={label} />
           <span className="rail-meta">
@@ -326,18 +355,46 @@ export default function FocusedWorkspace() {
             <p className="muted">No sessions running</p>
           )
         ) : (
-          railSections.map((section) => (
-            <div className="rail-section" key={section.id}>
-              <div className="rail-section-title">
-                {section.title} <span className="muted">({section.rows.length})</span>
+          railSections.map((section) => {
+            // stack positions are a function of adjacency within the rendered
+            // section, computed after the pinned split so pulling a member out
+            // re-reads who is first and last for the rows that remain
+            const positions = groupPositions(section.rows)
+            return (
+              <div className="rail-section" key={section.id}>
+                <div className="rail-section-title">
+                  {section.title} <span className="muted">({section.rows.length})</span>
+                </div>
+                {section.rows.map((item) =>
+                  renderRow(item, positions.get(instanceKey(item.sessionId, item.pid))),
+                )}
               </div>
-              {section.rows.map((item) => renderRow(item))}
-            </div>
-          ))
+            )
+          })
         )}
       </div>
 
-      <div className="workspace-main" ref={mainRef}>
+      <div
+        className={`workspace-main ${mainOver ? 'group-target' : ''}`}
+        ref={mainRef}
+        onDragOver={(ev) => {
+          if (!mainDroppable) return
+          ev.preventDefault()
+          ev.dataTransfer.dropEffect = 'link'
+          setMainOver(true)
+        }}
+        onDragLeave={(ev) => {
+          if (mainOver && !ev.currentTarget.contains(ev.relatedTarget as Node)) setMainOver(false)
+        }}
+        onDrop={(ev) => {
+          if (!mainDroppable || dragging === null || selected === undefined) return
+          ev.preventDefault()
+          // the viewed session anchors, the dragged row joins its group
+          groupWrite(selected, dragging)
+          setMainOver(false)
+          sessionDrag.end()
+        }}
+      >
         {selected ? (
           <SessionView sessionId={selected} />
         ) : (
@@ -350,6 +407,7 @@ export default function FocusedWorkspace() {
 
       {showShortcuts && <ShortcutOverlay mode="focused" onClose={() => setShowShortcuts(false)} />}
       <SessionContextMenu menu={menu} onClose={closeSessionMenu} />
+      <Toasts {...toasts} />
     </div>
   )
 }

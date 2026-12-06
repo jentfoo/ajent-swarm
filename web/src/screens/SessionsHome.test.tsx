@@ -43,6 +43,7 @@ function attentionRow(overrides: Partial<AttentionRow> & { sessionId: string }):
 let sessionsReply: SessionStatus[]
 let attentionReply: AttentionRow[]
 let fetchSpy: ReturnType<typeof vi.fn>
+let groupPosts: { path: string; body: unknown }[]
 
 // TileProbe shows the open list the workspace request carried, so tests can
 // assert what a grid selection tiles without mounting the real workspace.
@@ -56,6 +57,7 @@ describe('SessionsHome', () => {
     localStorage.clear()
     sessionsReply = [session()]
     attentionReply = []
+    groupPosts = []
     fetchSpy = vi.fn((url: string | URL | Request, init?: RequestInit) => {
       const base = String(url)
         .replace(/^https?:\/\/[^/]+/, '')
@@ -70,6 +72,13 @@ describe('SessionsHome', () => {
       }
       if (base === '/api/sessions/01A/stop') {
         return Promise.resolve(new Response(null, { status: 204 }))
+      }
+      // a grouping write records itself and settles with one group record
+      if (init?.method === 'POST' && /^\/api\/sessions\/[^/]+\/group$/.test(base)) {
+        groupPosts.push({ path: base, body: JSON.parse(String(init.body)) })
+        return Promise.resolve(
+          Response.json({ id: 'grp_1', color: 2, members: ['01A'], createdAt: 0, updatedAt: 0 }),
+        )
       }
       if (base === '/api/models/options' || base === '/api/tools/options') {
         return Promise.resolve(Response.json([]))
@@ -265,6 +274,88 @@ describe('SessionsHome', () => {
     expect(await screen.findByText('ended on its own')).toBeInTheDocument()
   })
 
+  // dragStub is jsdom's dataTransfer stand-in for the HTML5 gestures.
+  const dragStub = { setData: () => {}, effectAllowed: '' }
+
+  // dragEvent builds one drag-phase event jsdom cannot: DragEvent is missing
+  // there, so dataTransfer rides a plain event through defineProperty.
+  function dragEvent(name: string): Event {
+    const ev = new Event(name, { bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'dataTransfer', { value: dragStub })
+    return ev
+  }
+
+  function sessionCards(): HTMLElement[] {
+    return [...document.querySelectorAll<HTMLElement>('.card.session-card')]
+  }
+
+  it('groups two cards by drag and drop', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', name: 'alpha' }),
+      session({ sessionId: '01B', name: 'bravo' }),
+    ]
+    renderHome()
+
+    const cards = await vi.waitFor(() => {
+      const found = sessionCards()
+      expect(found).toHaveLength(2)
+      return found
+    })
+    const source = cards[1] // bravo, the dragged card
+    const target = cards[0] // alpha, the dropped-on anchor
+
+    act(() => {
+      source.dispatchEvent(dragEvent('dragstart'))
+    })
+    await act(async () => {})
+    act(() => {
+      target.dispatchEvent(dragEvent('dragover'))
+    })
+    // the hovered card is the group target: highlight, never a move caret
+    expect(target.className).toContain('group-target')
+
+    act(() => {
+      target.dispatchEvent(dragEvent('drop'))
+      source.dispatchEvent(new Event('dragend', { bubbles: true }))
+    })
+    // the dropped-on card anchors, the dragged session joins its group, and
+    // the write refreshes this device's listing instead of opening any dialog
+    await vi.waitFor(() => {
+      expect(groupPosts).toEqual([{ path: '/api/sessions/01A/group', body: { otherId: '01B' } }])
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('never takes a group drop on an ended card', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A' }),
+      session({ sessionId: '01B', state: ChildState.Exited, detail: 'ended on its own' }),
+    ]
+    renderHome()
+
+    const cards = await vi.waitFor(() => {
+      const found = sessionCards()
+      expect(found).toHaveLength(2)
+      return found
+    })
+    act(() => {
+      cards[0].dispatchEvent(dragEvent('dragstart'))
+    })
+    await act(async () => {})
+    act(() => {
+      cards[1].dispatchEvent(dragEvent('dragover'))
+    })
+    // an ended card neither highlights nor accepts the drop, so a finished
+    // session never anchors a group and nothing writes behind the user's back
+    expect(cards[1].className).not.toContain('group-target')
+    act(() => {
+      cards[1].dispatchEvent(dragEvent('drop'))
+      cards[0].dispatchEvent(new Event('dragend', { bubbles: true }))
+    })
+    await act(async () => {})
+    expect(groupPosts).toEqual([])
+  })
+
   it('renders only what the fact line knows', async () => {
     sessionsReply = [
       session({ sessionId: '01A' }),
@@ -414,6 +505,33 @@ describe('SessionsHome', () => {
     expect(screen.getByRole('checkbox', { name: 'Select 01A for tiling' })).toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Select 01B for tiling' })).toBeInTheDocument()
     expect(screen.queryByText(/No sessions match/)).not.toBeInTheDocument()
+  })
+
+  it('matches a group name beside the other facts', async () => {
+    sessionsReply = [
+      session({
+        sessionId: '01AAA',
+        title: 'alpha',
+        groupId: 'grp_1',
+        groupName: 'migration task',
+      }),
+      session({ sessionId: '01BBB', title: 'beta' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    // the group's name reaches rows a member id or title never matches
+    await user.type(screen.getByRole('searchbox', { name: 'Filter sessions' }), 'migration')
+    await screen.findByText('1 of 2 sessions')
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('checkbox', { name: 'Select beta for tiling' }),
+    ).not.toBeInTheDocument()
+
+    // the grouped card carries its dot and hue variable beside the filter hit
+    const dot = document.querySelector('.session-card .group-dot')!
+    expect(dot).toHaveAttribute('title', 'migration task')
   })
 
   it('names the query in the no-match state with a clear action', async () => {

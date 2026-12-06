@@ -984,7 +984,7 @@ func TestLauncher(t *testing.T) {
 }
 
 // integrationBin names the env var holding a built ajent binary for the
-// phase 04 integration tests, unit runs stay hermetic without it.
+// launcher integration tests, unit runs stay hermetic without it.
 const integrationBin = "AJENT_SWARM_TEST_AJENT"
 
 // integrationModels seeds a minimal provider so ajent serve starts without

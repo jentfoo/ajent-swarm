@@ -8,7 +8,7 @@ import { useSessionChannel } from '../hooks/useSessionChannel'
 import { useWorkspace } from '../providers/workspace'
 import { sessionBusy } from '../state/eventApplier'
 import { submitTurnEnd } from '../workspace/attention'
-import { useSessionLabel, useSessionNamer } from '../session/useSessionLabel'
+import { useSessionLabel } from '../session/useSessionLabel'
 import { Composer } from '../session/Composer'
 import { ChainStrip } from '../session/ChainStrip'
 import { endedBanner, PhaseBanner } from '../session/phases'
@@ -58,8 +58,7 @@ export default function SessionView({
 // session swap a remount, so local state never outlives its session.
 function SessionSurface({ sessionId, focused }: { sessionId: string; focused: boolean }) {
   const { state, phase, loadOlder, dispatch } = useSessionChannel(sessionId)
-  const { acknowledgeDialog, acknowledgeTurn, itemFor, setChainDraft } = useWorkspace()
-  const nameFor = useSessionNamer()
+  const { acknowledgeDialog, acknowledgeTurn, itemFor } = useWorkspace()
   const snap = state.snapshot
 
   const {
@@ -191,10 +190,6 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
         onQueueFailed={(pendingId) => dispatch({ type: 'pendingFailed', pendingId })}
         recall={recall}
         stop={working ? { onClick: interrupt, busy: stopBusy } : undefined}
-        chainInto={{
-          nameFor,
-          open: (childId) => setChainDraft({ parentId: sessionId, childId }),
-        }}
       />
 
       <StatusBar snap={snap} live={state.live} />

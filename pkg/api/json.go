@@ -26,6 +26,11 @@ const (
 	codeChainNotFound   = "chain_not_found"
 	codeTooManyChains   = "too_many_chains"
 
+	// group codes, clients branch on them for the editor's error copy
+	codeGroupInvalid  = "group_invalid"
+	codeGroupNotFound = "group_not_found"
+	codeTooManyGroups = "too_many_groups"
+
 	// codeFrameBadRequest is the stream frame counterpart of invalid_request.
 	codeFrameBadRequest = "bad_request"
 )

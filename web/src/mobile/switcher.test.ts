@@ -402,6 +402,58 @@ describe('buildSwitcherRows', () => {
     // waiting work cannot outlive the run
     expect(rows.find((r) => r.sessionId === '02-ended')!.queued).toBe(0)
   })
+
+  it('carries group facts from the listing, digest as fallback', () => {
+    const rows = buildSwitcherRows(
+      [
+        // the listing leads: its values win even when the digest disagrees
+        session({ sessionId: '01-listed', groupId: 'grp_1', groupName: 'the task', groupColor: 2 }),
+        // a row the listing has not reached yet falls back to its digest fold
+        session({ sessionId: '02-lagging' }),
+      ],
+      labelFor,
+      [
+        { ...item('working'), sessionId: '01-listed', groupId: 'grp_stale', groupColor: 7 },
+        {
+          ...item('awaiting'),
+          sessionId: '02-lagging',
+          groupId: 'grp_2',
+          groupName: 'digest named',
+          groupColor: 5,
+        },
+      ],
+    )
+    const listed = rows.find((r) => r.sessionId === '01-listed')!
+    expect(listed.groupId).toBe('grp_1')
+    expect(listed.groupName).toBe('the task')
+    expect(listed.groupColor).toBe(2)
+
+    const lagging = rows.find((r) => r.sessionId === '02-lagging')!
+    expect(lagging.groupId).toBe('grp_2')
+    expect(lagging.groupName).toBe('digest named')
+    expect(lagging.groupColor).toBe(5)
+  })
+
+  it('keeps a partially ended group colored on its exited rows', () => {
+    const rows = buildSwitcherRows(
+      [
+        session({ sessionId: '01-live', groupId: 'grp_1', groupColor: 4 }),
+        session({
+          sessionId: '02-ended',
+          state: ChildState.Exited,
+          exitedAt: Date.now(),
+          groupId: 'grp_1',
+          groupName: 'the task',
+          groupColor: 4,
+        }),
+      ],
+      labelFor,
+    )
+    // the exited row keeps its dot until the whole group is ended
+    const ended = rows.find((r) => r.sessionId === '02-ended')!
+    expect(ended.groupId).toBe('grp_1')
+    expect(ended.groupColor).toBe(4)
+  })
 })
 
 describe('switcherRoute', () => {
@@ -447,5 +499,68 @@ describe('groupSwitcherRows', () => {
     const groups = groupSwitcherRows([row(), ...exited])
     expect(groups.map((g) => g.section)).toEqual(['working', 'ended'])
     expect(groups[1]!.rows).toHaveLength(4)
+  })
+
+  it('clusters Needs, Waiting and Working inside each section', () => {
+    const groups = groupSwitcherRows([
+      row({ sessionId: 'a-lead', section: 'needs' }),
+      row({ sessionId: 'b-split', groupId: 'g1', section: 'needs' }),
+      // the mate ranks behind an ungrouped row and pulls up beside its peer
+      row({ sessionId: 'c-blocker', section: 'needs' }),
+      row({ sessionId: 'd-mate', groupId: 'g1', section: 'needs' }),
+      row({ sessionId: 'e-wait', section: 'waiting' }),
+      row({ sessionId: 'f-split', groupId: 'g2', section: 'working' }),
+      row({ sessionId: 'g-blocker', section: 'working' }),
+      row({ sessionId: 'h-mate', groupId: 'g2', section: 'working' }),
+    ])
+    expect(groups.map((g) => g.rows.map((r) => r.sessionId))).toEqual([
+      ['a-lead', 'b-split', 'd-mate', 'c-blocker'],
+      ['e-wait'],
+      ['f-split', 'h-mate', 'g-blocker'],
+    ])
+  })
+
+  it('keeps Pinned in pin order, dot and tint only', () => {
+    const groups = groupSwitcherRows([
+      row({ sessionId: 'pin-1', section: 'pinned' }),
+      row({ sessionId: 'pin-mate', groupId: 'g1', section: 'pinned' }),
+      // pin order is explicit intent: the mate stays where the user put it
+      row({ sessionId: 'pin-3', groupId: 'g1', section: 'pinned' }),
+    ])
+    expect(groups[0]!.rows.map((r) => r.sessionId)).toEqual(['pin-1', 'pin-mate', 'pin-3'])
+  })
+
+  it('caps Recent before clustering so the window decides reachability', () => {
+    const stale = Date.now() - 3 * 60 * 60 * 1000
+    // four grouped pairs: one mate inside the cap, its partner beyond it,
+    // clustering must not rescue the row the cap dropped
+    const exited = [
+      ...Array.from({ length: 4 }, (_, i) =>
+        row({
+          sessionId: `keep-${i}`,
+          status: 'ended' as const,
+          section: 'ended' as const,
+          groupId: 'g1',
+          exitedAt: Date.now() - i * 60_000,
+        }),
+      ),
+      row({
+        sessionId: 'dropped-mate',
+        status: 'ended',
+        section: 'ended',
+        groupId: 'g1',
+        exitedAt: stale, // outside the window and past the pinned minimum
+      }),
+    ]
+    const groups = groupSwitcherRows(exited)
+    // rows arrive most-recent-first, so the cap keeps the head whole and the
+    // dropped mate stays out even though clustering would pull it beside its
+    // groupmates inside the window
+    expect(groups[0]!.rows.map((r) => r.sessionId)).toEqual([
+      'keep-0',
+      'keep-1',
+      'keep-2',
+      'keep-3',
+    ])
   })
 })

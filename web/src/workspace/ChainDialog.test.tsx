@@ -166,12 +166,12 @@ describe('ChainDialog', () => {
     renderDialog()
     await open()
 
-    const box = screen.getByLabelText(/Stop left once right starts/)
+    const box = screen.getByLabelText(/Stop the parent session once the child starts/)
     expect(box).not.toBeChecked()
     await user.click(box)
     expect(box).toBeChecked()
     // checking it names what the option does while it stays checked
-    expect(screen.getByText(/ends right after the handoff lands/)).toBeTruthy()
+    expect(screen.getByText(/right after the handoff lands/)).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Chain sessions' }))
 
     await waitFor(() => {

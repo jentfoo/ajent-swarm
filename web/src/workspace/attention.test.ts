@@ -6,10 +6,12 @@ import {
   anchorChained,
   attendBadgePath,
   chainNoticeOf,
+  clusterGrouped,
   compareAttention,
   deriveItem,
   describeStop,
   failedChainOf,
+  groupPositions,
   headerBadgeOf,
   noticeDwellMs,
   noticeEligible,
@@ -32,6 +34,12 @@ function row(overrides: Partial<AttentionRow> & { sessionId: string }): Attentio
     reason: 'waiting for a prompt',
     ...overrides,
   }
+}
+
+// bare builds one row the clustering helpers read: a session id, an optional
+// instance and an optional group.
+function bare(sessionId: string, over: { pid?: number; groupId?: string } = {}) {
+  return { sessionId, ...over }
 }
 
 beforeEach(() => {
@@ -224,6 +232,124 @@ describe('attention ranking', () => {
       { sessionId: 'free' },
     ])
     expect(mixed.map((r) => r.sessionId)).toEqual(['child', 'free'])
+  })
+
+  it('clusters group members after the chain anchoring in every queue', () => {
+    const working = (sessionId: string, groupId?: string) =>
+      deriveItem(
+        row({
+          sessionId,
+          running: true,
+          idle: false,
+          kind: 'working',
+          reason: 'busy',
+          ...(groupId !== undefined ? { groupId } : {}),
+        }),
+      )
+
+    // ranked name order splits the group around an ungrouped row, while the
+    // chained child ranks last; the anchor pass runs first and keeps parent
+    // and child adjacent, then the cluster pulls the mate up beside its peer
+    const ranked = rankAttention([
+      working('00-parent'),
+      deriveItem(
+        row({
+          sessionId: 'zz-child',
+          kind: 'working',
+          reason: 'chained',
+          chainedOn: '00-parent',
+          chainedOnId: 'chn_1',
+        }),
+      ),
+      working('a-lead'),
+      working('b-second', 'g1'),
+      working('c-blocker'),
+      working('d-mate', 'g1'),
+      // needs ranks by oldest wait, so the group's lead ranks first and its
+      // mate lands behind the ungrouped blocker until clustering pulls it up
+      deriveItem(row({ sessionId: 'n-lead', kind: 'needs-review', since: 1_000, groupId: 'g2' })),
+      deriveItem(row({ sessionId: 'n-blocker', kind: 'needs-input', since: 2_000 })),
+      deriveItem(row({ sessionId: 'n-mate', kind: 'needs-review', since: 3_000, groupId: 'g2' })),
+    ])
+    expect(ranked.working.map((i) => i.sessionId)).toEqual([
+      '00-parent',
+      'zz-child',
+      'a-lead',
+      'b-second',
+      'd-mate',
+      'c-blocker',
+    ])
+    expect(ranked.needs.map((i) => i.sessionId)).toEqual(['n-lead', 'n-mate', 'n-blocker'])
+  })
+})
+
+describe('clusterGrouped', () => {
+  it('anchors every group at its earliest ranked member', () => {
+    const rows = [
+      bare('a'),
+      bare('x-mate', { groupId: 'g1' }),
+      bare('b'),
+      bare('g-anchor', { groupId: 'g1' }),
+      bare('c'),
+    ]
+    // the group's later member pulls up beside its earliest-ranked peer
+    expect(clusterGrouped(rows).map((r) => r.sessionId)).toEqual([
+      'a',
+      'x-mate',
+      'g-anchor',
+      'b',
+      'c',
+    ])
+  })
+
+  it('keeps ungrouped order and twin rows', () => {
+    const rows = [
+      bare('twin'),
+      bare('z-late', { groupId: 'g1' }),
+      bare('twin', { pid: 2 }),
+      bare('a-mate', { groupId: 'g1', pid: 9 }),
+    ]
+    // twin instances share a group through their session id and both survive;
+    // the group's earliest member anchors, its mate pulls up beside it
+    expect(clusterGrouped(rows).map((r) => [r.sessionId, r.pid])).toEqual([
+      ['twin', undefined],
+      ['z-late', undefined],
+      ['a-mate', 9],
+      ['twin', 2],
+    ])
+  })
+
+  it('leaves an empty list and ungrouped rows untouched', () => {
+    expect(clusterGrouped([])).toEqual([])
+    const rows = [bare('b'), bare('a')]
+    expect(clusterGrouped(rows).map((r) => r.sessionId)).toEqual(['b', 'a'])
+  })
+})
+
+describe('groupPositions', () => {
+  it('names stack positions from adjacency within one section', () => {
+    const rows = [
+      bare('solo-run', { groupId: 'g3' }),
+      bare('head', { groupId: 'g1' }),
+      bare('mid', { groupId: 'g1' }),
+      bare('tail', { groupId: 'g1' }),
+      bare('loose'),
+    ]
+    expect(Object.fromEntries(groupPositions(rows))).toEqual({
+      'solo-run:0': 'single',
+      'head:0': 'first',
+      'mid:0': 'middle',
+      'tail:0': 'last',
+    })
+  })
+
+  it('keys positions by instance and skips ungrouped rows', () => {
+    const rows = [bare('twin', { groupId: 'g1' }), bare('twin', { pid: 2, groupId: 'g1' })]
+    expect(Object.fromEntries(groupPositions(rows))).toEqual({
+      'twin:0': 'first',
+      'twin:2': 'last',
+    })
+    expect(groupPositions([bare('plain')]).size).toBe(0)
   })
 })
 

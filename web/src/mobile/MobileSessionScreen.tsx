@@ -23,7 +23,8 @@ import { TurnEndAnnouncement } from '../session/TurnEndAnnouncement'
 import { useAgentJobs } from '../session/useAgentJobs'
 import { useInterruptStream } from '../session/useInterruptStream'
 import { useSessionCompose } from '../session/useSessionCompose'
-import { useSessionLabel, useSessionNamer } from '../session/useSessionLabel'
+import { useSessionLabel } from '../session/useSessionLabel'
+import { GroupChip } from '../session/GroupChip'
 import { Toasts } from '../hooks/Toasts'
 import { useCanGoBack } from '../hooks/useCanGoBack'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
@@ -61,9 +62,7 @@ export default function MobileSessionScreen(): ReactElement {
 function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElement {
   const navigate = useNavigate()
   const { state, phase, loadOlder, dispatch } = useSessionChannel(sessionId)
-  const { acknowledgeDialog, acknowledgeTurn, itemFor, needs, needsInputCount, setChainDraft } =
-    useWorkspace()
-  const nameFor = useSessionNamer()
+  const { acknowledgeDialog, acknowledgeTurn, itemFor, needs, needsInputCount } = useWorkspace()
   const snap = state.snapshot
 
   const {
@@ -129,6 +128,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         <span className="session-title">{label}</span>
         {/* the same badge desktop's header renders, off the same derivation */}
         <StatusBadge status={headerBadgeOf(working, itemFor(sessionId))} />
+        <GroupChip sessionId={sessionId} />
         <ModelMenu sessionId={sessionId} snap={snap} onToast={pushToast} />
         <ModeMenu sessionId={sessionId} mode={snap.permission} onToast={pushToast} />
         {isTransientPhase(phase) && (
@@ -223,10 +223,6 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
           onQueueFailed={(pendingId) => dispatch({ type: 'pendingFailed', pendingId })}
           recall={recall}
           stop={working ? { onClick: interrupt, busy: stopBusy } : undefined}
-          chainInto={{
-            nameFor,
-            open: (childId) => setChainDraft({ parentId: sessionId, childId }),
-          }}
         />
       )}
       {!dialogWaiting && <StatusBar snap={snap} live={state.live} />}

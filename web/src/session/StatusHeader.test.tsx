@@ -180,3 +180,55 @@ describe('StatusHeader badge', () => {
     expect(screen.queryByText('running')).not.toBeInTheDocument()
   })
 })
+
+describe('StatusHeader group chip', () => {
+  const ID = '01GROUPCHIP0000001'
+
+  // one listing row for the header's session, titled so the roster's landing
+  // is observable
+  function row(overrides: Partial<SessionStatus> = {}): SessionStatus {
+    return {
+      sessionId: ID,
+      state: 'online',
+      seatHeld: false,
+      seatOurs: false,
+      running: false,
+      idle: true,
+      queued: 0,
+      openInteractions: 0,
+      spawnedBy: 'swarm',
+      ...overrides,
+    }
+  }
+
+  function renderChip(listing: SessionStatus[]) {
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      if (String(url).endsWith('/api/sessions')) return Response.json(listing)
+      return Response.json([])
+    })
+    return render(headerTree(snapFor({ session: { id: ID } })))
+  }
+
+  it('chips a named group after the status badge', async () => {
+    const { container } = renderChip([
+      row({ title: 'nightly sweep', groupId: 'grp_1', groupName: 'the task', groupColor: 3 }),
+    ])
+
+    // the chip rides the listing, so it lands once the roster does
+    const chip = await screen.findByRole('button', { name: 'the task' })
+    expect(chip).toHaveClass('group-chip')
+    // after the badge in the header's own order, before the mode menu
+    const badges = container.querySelector('.session-header')!.children
+    const names = [...badges].map((el) => el.className)
+    expect(names.findIndex((c) => c.includes('badge'))).toBeLessThan(
+      names.findIndex((c) => c.includes('group-chip')),
+    )
+  })
+
+  it('leaves an unnamed group unchipped', async () => {
+    renderChip([row({ title: 'nightly sweep', groupId: 'grp_1' })])
+
+    await screen.findByText('nightly sweep')
+    expect(document.querySelector('.group-chip')).not.toBeInTheDocument()
+  })
+})

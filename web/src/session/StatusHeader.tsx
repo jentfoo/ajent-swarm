@@ -6,6 +6,7 @@ import { headerBadgeOf } from '../workspace/attention'
 import { useWorkspace } from '../providers/workspace'
 import { ModeMenu } from '../ui/ModeMenu'
 import { ModelMenu } from '../ui/ModelMenu'
+import { GroupChip } from './GroupChip'
 import { shortID } from './names'
 import { useSessionLabel } from './useSessionLabel'
 import { AgentSettingsMenu } from './AgentSettingsMenu'
@@ -46,6 +47,7 @@ export function StatusHeader({
         {label !== short && <span className="muted mono header-session-id">{short}</span>}
       </h1>
       <StatusBadge status={headerBadgeOf(working, itemFor(sessionId))} />
+      <GroupChip sessionId={sessionId} />
       <ModeMenu sessionId={sessionId} mode={snap.permission} onToast={onToast} />
       <ToolsPanel sessionId={sessionId} snap={snap} onToast={onToast} />
       <ModelMenu sessionId={sessionId} snap={snap} onToast={onToast} />

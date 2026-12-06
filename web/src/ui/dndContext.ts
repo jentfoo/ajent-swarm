@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from 'react'
 
 // One module-level drag store for cross-surface session drags: the tile
-// workspace and the focus rail publish into it, the composer strip reads it.
-// No state library, no DOM globals, no provider: a module singleton survives
-// module-boundary quirks and every drag ends through end() so no surface
-// holds a stale session id.
+// workspace, the focus rail and the sessions grid publish into it, every
+// surface highlights its group targets from it and the composer keeps file
+// attaches quiet while one flies. No state library, no DOM globals, no
+// provider: a module singleton survives module-boundary quirks and every drag
+// ends through end() so no surface holds a stale session id.
 let dragging: string | null = null
 const listeners = new Set<() => void>()
 

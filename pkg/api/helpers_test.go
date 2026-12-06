@@ -204,6 +204,40 @@ func (a ackStore) TurnAcks(ctx context.Context) (map[string]int64, error) {
 	return a.st.TurnAcks(ctx)
 }
 
+// groupStore adapts the SQLite store to fleet's GroupStore interface,
+// mirroring pkg/app's production adapter.
+type groupStore struct{ st *store.Store }
+
+func (a groupStore) SaveGroup(ctx context.Context, g fleet.Group) error {
+	return a.st.SaveGroup(ctx, store.Group{
+		ID: g.ID, Name: g.Name, Color: g.Color,
+		CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt,
+	})
+}
+
+func (a groupStore) AssignSessions(ctx context.Context, groupID string, sessionIDs []string) error {
+	return a.st.AssignSessions(ctx, groupID, sessionIDs)
+}
+
+func (a groupStore) DeleteGroup(ctx context.Context, id string) error {
+	return a.st.DeleteGroup(ctx, id)
+}
+
+func (a groupStore) LoadGroups(ctx context.Context) ([]fleet.Group, error) {
+	rows, err := a.st.LoadGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]fleet.Group, len(rows))
+	for i, g := range rows {
+		out[i] = fleet.Group{
+			ID: g.ID, Name: g.Name, Color: g.Color, Members: g.Members,
+			CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt,
+		}
+	}
+	return out, nil
+}
+
 // bootstrapAndLogin brings a fresh service past bootstrap and signs in.
 func bootstrapAndLogin(t *testing.T, client *http.Client, baseURL string) {
 	t.Helper()
@@ -261,7 +295,7 @@ func entryOf(id, parent string) session.Entry {
 	return session.Entry{ID: id, ParentID: parent, Type: session.TypeMessage, Data: data}
 }
 
-// sessionHarness serves the phase 05 endpoints over a temp ajent home whose
+// sessionHarness serves the session endpoints over a temp ajent home whose
 // fleet discovers real stub sessions and persists titles to its own store.
 type sessionHarness struct {
 	t      *testing.T
@@ -294,6 +328,7 @@ func newSessionAPI(t *testing.T) *sessionHarness {
 		SettingStore: settingsStore{st: st},
 		RecallStore:  recallStore{st: st},
 		AckStore:     ackStore{st: st},
+		GroupStore:   groupStore{st: st},
 	})
 	mgr.Start(t.Context())
 	t.Cleanup(mgr.Stop)
@@ -335,6 +370,19 @@ func (h *sessionHarness) awaitOnline(f *fleettest.Stub) {
 	}, 2*time.Second, 5*time.Millisecond)
 }
 
+// awaitSessionState blocks until one listed session reads the wanted state.
+func awaitSessionState(h *sessionHarness, id, state string) {
+	h.t.Helper()
+	require.Eventually(h.t, func() bool {
+		for _, st := range h.mgr.Sessions() {
+			if st.SessionID == id && st.State == state {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second, 5*time.Millisecond)
+}
+
 // addSession registers one stub session and waits for the fleet to attach.
 func (h *sessionHarness) addSession(id string, opts fleettest.Options) *fleettest.Stub {
 	h.t.Helper()
@@ -359,6 +407,18 @@ func post[T any](h *sessionHarness, path string, body any) (int, T) {
 func put[T any](h *sessionHarness, path string, body any) (int, T) {
 	h.t.Helper()
 	return callJSON[T](h.t, h.client, h.server.URL, http.MethodPut, path, body)
+}
+
+// patch issues one authenticated PATCH with a JSON body and decodes into T.
+func patch[T any](h *sessionHarness, path string, body any) (int, T) {
+	h.t.Helper()
+	return callJSON[T](h.t, h.client, h.server.URL, http.MethodPatch, path, body)
+}
+
+// drop issues one authenticated DELETE and decodes the response into T.
+func drop[T any](h *sessionHarness, path string) (int, T) {
+	h.t.Helper()
+	return callJSON[T](h.t, h.client, h.server.URL, http.MethodDelete, path, nil)
 }
 
 // requireCoded asserts one refusal reached the browser with its code intact.

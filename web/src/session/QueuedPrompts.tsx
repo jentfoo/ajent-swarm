@@ -26,7 +26,7 @@ const droppedTtlMs = 8_000
 // older rows collapsing into one "+N more" line. The wire's recall pops its
 // newest row into the composer, so only that chip offers it, and the newest
 // prompt parked for the next idle point offers the same through swarm's own
-// recall — a park this client does not hold optimistically counts too.
+// recall, a park this client does not hold optimistically counts too.
 // Refused submits expire refusedTtlMs after their refusal, dropped rows
 // droppedTtlMs after leaving, so recalled prompts never linger as chips.
 // Fresh refusals also announce through one sr-only polite region, so a failed

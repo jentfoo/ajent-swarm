@@ -13,7 +13,7 @@ import { resetDrafts } from '../session/draftStore'
 // The backend round trip runs against fetch mocks shaped exactly like the Go
 // handlers answer, the stream rides a mock WebSocket through the real client.
 // This exercises provider, channel hook, applier and the composed view end to
-// end, including the echo-fidelity and pending-row contracts of phase 08.
+// end, including the echo-fidelity and pending-row contracts.
 
 const VIEW = '01VIEWTEST00000'
 const SWAP_A = '01SWAPAAAA000001'

@@ -57,7 +57,8 @@ export function useSessionMenu(): {
 // the shared form shells, an optional chain entry (mobile rows) opens the
 // pushed target picker; both chain entries show only while the session runs,
 // an optional agent settings entry (mobile rows) opens that session's
-// settings surface, an optional rename entry covers surfaces without an
+// settings surface, a Group… entry lands the shared group editor or picker
+// through its draft, an optional rename entry covers surfaces without an
 // inline pencil (mobile rows), and the armed stop is the same guard the
 // cards' stop buttons carry. Surfaces that keep their own stop button pass
 // stop={false} to drop the entry (mobile rows).
@@ -106,7 +107,7 @@ function MenuBody({
   stop?: boolean
 }): ReactElement {
   const { sessions, refreshSessions } = useSwarm()
-  const { pinnedSessionIds, togglePinnedSession, setQueueDraft } = useWorkspace()
+  const { pinnedSessionIds, togglePinnedSession, setQueueDraft, setGroupDraft } = useWorkspace()
   const anchorRef = useRef<HTMLSpanElement>(null)
   const [stopping, setStopping] = useState(false)
   const [error, setError] = useState('')
@@ -201,6 +202,19 @@ function MenuBody({
             Agent settings…
           </button>
         )}
+        {/* grouping works for ended rows too, the listing still folds their
+            group facts; an ungrouped session lands on the picker */}
+        <button
+          type="button"
+          role="menuitem"
+          onClick={(ev) => {
+            ev.stopPropagation()
+            setGroupDraft({ sessionId: menu.sessionId })
+            onClose()
+          }}
+        >
+          Group…
+        </button>
         {onRename && (
           <button
             type="button"

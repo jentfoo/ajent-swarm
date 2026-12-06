@@ -6,7 +6,7 @@ import { sessions as sessionAPI } from '../api/endpoints'
 import type { FileSuggestion } from '../api/types'
 import { MenuPopover } from '../ui/MenuPopover'
 import { AttachIcon, CheckIcon, CircleXIcon, CloseIcon, SearchIcon } from '../ui/icons'
-import { sessionDrag, useSessionDrag } from '../ui/dndContext'
+import { useSessionDrag } from '../ui/dndContext'
 import {
   currentMatch,
   matchOffset,
@@ -166,11 +166,6 @@ export interface ComposerProps {
   // prompt recall: the Ctrl+R history search and the arrows that browse its
   // list after an accept
   recall: ComposerRecall
-  // chainInto wires the composer's chain drop strip: another session's drag
-  // drops here to open the chain dialog with the dragged session queued
-  // after this one; nameFor labels the dragged session. Absent leaves no
-  // strip rendered.
-  chainInto?: { nameFor: (sessionId: string) => string; open: (childId: string) => void }
 }
 
 // Composer is the prompt line: autosize textarea, Enter sends on fine
@@ -196,7 +191,6 @@ export function Composer({
   onQueueFailed,
   stop,
   recall,
-  chainInto,
 }: ComposerProps) {
   // submitError and attachError stay apart: a refused submit marks the prompt
   // invalid and describes the field, a failed attach names its files and
@@ -956,10 +950,10 @@ export function Composer({
   }
 
   // File drops ride the picker's attach path. Only a payload carrying files
-  // claims a drop: a session drag keeps the chain strip's, a text drag keeps
-  // the textarea's own insertion. A file drop is always cancelled whatever the
-  // composer's state, or the browser would open the file in the tab, and only
-  // attaches while dropReady holds.
+  // claims a drop: a session drag belongs to its session surface's group drop,
+  // a text drag keeps the textarea's own insertion. A file drop is always
+  // cancelled whatever the composer's state, or the browser would open the
+  // file in the tab, and only attaches while dropReady holds.
   const { dragging } = useSessionDrag()
   // dragDepth counts enter and leave pairs, so moving over a child element
   // never flickers the drop target off
@@ -997,9 +991,6 @@ export function Composer({
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      {/* the no-modifier chain path: dropping another session's tab here
-          opens the chain dialog with this session as the child */}
-      {chainInto !== undefined && <ChainDropStrip sessionId={sessionId} chainInto={chainInto} />}
       {submitError !== '' && (
         <p className="error-text" id={submitErrorId} role="alert">
           {submitError}
@@ -1297,48 +1288,4 @@ async function readInline(file: File): Promise<string | null> {
   const text = await file.text()
   if (text.includes('\u0000')) return null
   return `\`${file.name}\`:\n\`\`\`\n${text.replace(/\n$/, '')}\n\`\`\``
-}
-
-// ChainDropStrip renders the composer's chain drop target while another
-// session's drag is live, the no-modifier discovery path for chaining. A drop
-// or an Enter opens the dialog with the dragged session queued after this one.
-function ChainDropStrip({
-  sessionId,
-  chainInto,
-}: {
-  sessionId: string
-  chainInto: NonNullable<ComposerProps['chainInto']>
-}) {
-  const { dragging } = useSessionDrag()
-  if (dragging === null || dragging === sessionId) return null
-  const open = () => {
-    chainInto.open(dragging)
-    sessionDrag.end()
-  }
-  return (
-    <div
-      className="composer-chain-strip"
-      role="button"
-      tabIndex={0}
-      aria-label={`Drop to chain ${chainInto.nameFor(dragging)} after ${chainInto.nameFor(sessionId)}`}
-      onDragOver={(ev) => {
-        ev.preventDefault()
-        ev.stopPropagation()
-        ev.dataTransfer.dropEffect = 'link'
-      }}
-      onDrop={(ev) => {
-        ev.preventDefault()
-        ev.stopPropagation()
-        open()
-      }}
-      onKeyDown={(ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault()
-          open()
-        }
-      }}
-    >
-      Drop to chain <strong>{chainInto.nameFor(dragging)}</strong> after this session
-    </div>
-  )
 }

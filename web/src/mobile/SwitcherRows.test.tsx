@@ -17,7 +17,7 @@ import { WorkspaceProvider } from '../providers/workspace'
 // control gives keyboard users the same activation, the ⋯ trigger opens the
 // shared session menu (agent settings, queue follow-up, chain after, rename)
 // without a long press, a long press opens the same menu and suppresses its
-// release tap, a held drag chains one row onto another, and awaiting rows
+// release tap, a held drag groups one row with another, and awaiting rows
 // never offer a check-off while live needs-input rows offer one backed by the
 // digest. Stopping sits on the row: live rows carry an armed inline Stop, a
 // refusal reports on the row. Ended rows keep Resume inline instead.
@@ -704,8 +704,9 @@ describe('SwitcherRows', () => {
     ).toBeInTheDocument()
   })
 
-  it('chains one row onto another by held drag', async () => {
-    const fetchSpy = vi.fn(async (url: string | URL) => {
+  it('groups one row with another by held drag', async () => {
+    const groups: { path: string; body: unknown }[] = []
+    const fetchSpy = vi.fn(async (url: string | URL, init?: RequestInit) => {
       const path = String(url).split('?')[0]
       if (path === '/api/me')
         return Response.json({ username: 'you', home: '/home/you', via: 'cookie' })
@@ -715,6 +716,10 @@ describe('SwitcherRows', () => {
           { sessionId: '01B', name: 'other', state: 'online' },
         ])
       if (path === '/api/attention') return Response.json(attention)
+      if (path.endsWith('/group')) {
+        groups.push({ path, body: JSON.parse(String(init?.body ?? '{}')) })
+        return Response.json({ id: 'grp_1', color: 3, members: ['01A', '01B'] })
+      }
       if (path.endsWith('/entries')) return Response.json({ entries: [] })
       return Response.json([])
     })
@@ -752,8 +757,8 @@ describe('SwitcherRows', () => {
       )
     })
     expect(screen.queryByRole('menu')).toBeNull()
-    expect(target).toHaveClass('chain-target')
-    expect(source).toHaveClass('chain-source')
+    expect(target).toHaveClass('group-target')
+    expect(source).toHaveClass('drag-source')
 
     vi.useRealTimers()
     act(() => {
@@ -768,10 +773,13 @@ describe('SwitcherRows', () => {
       )
     })
 
-    // the dropped-on row is the parent, the dragged row queues after it, the
-    // same drop the desktop rail takes
-    expect(await screen.findByRole('dialog', { name: 'Chain project after other' }))
-    expect(target).not.toHaveClass('chain-target')
+    // the dropped-on row anchors, the dragged session joins its group; no
+    // chain editor opens on either device's path
+    await vi.waitFor(() => {
+      expect(groups).toEqual([{ path: '/api/sessions/01B/group', body: { otherId: '01A' } }])
+    })
+    expect(target).not.toHaveClass('group-target')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('refuses a held-drag drop onto ended rows', async () => {
@@ -783,9 +791,11 @@ describe('SwitcherRows', () => {
     const ended = document.querySelector('[data-session-id="01C"]')!
     await dragChain(source, ended)
 
-    // the Recent tail never chains: no highlight while over it, no draft after
-    expect(ended).not.toHaveClass('chain-target')
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    // the Recent tail never takes a drop: no highlight while over it, and a
+    // release over it writes nothing
+    expect(ended).not.toHaveClass('group-target')
+    const writes = vi.mocked(fetch).mock.calls.map(([u]) => String(u).split('?')[0])
+    expect(writes.filter((path) => path.endsWith('/group'))).toEqual([])
   })
 
   it('ends the drag when its row leaves the listing', async () => {
@@ -821,12 +831,12 @@ describe('SwitcherRows', () => {
       )
     })
     vi.useRealTimers()
-    expect(target).toHaveClass('chain-target')
+    expect(target).toHaveClass('group-target')
 
     // the dragged session drops off the listing mid-gesture: its unmount
     // ends the drag instead of stranding the target's highlight
     view.rerender(tree([row({ sessionId: '01B', label: 'other' })]))
-    expect(document.querySelector('[data-session-id="01B"]')).not.toHaveClass('chain-target')
+    expect(document.querySelector('[data-session-id="01B"]')).not.toHaveClass('group-target')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 

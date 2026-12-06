@@ -33,6 +33,13 @@ export interface QueueDraft {
   parentId: string
 }
 
+// GroupEditorDraft opens the group editor for the session whose dot, chip or
+// menu entry opened it. The editor reads the group off the listing itself,
+// so an ungrouped session lands on the picker.
+export interface GroupEditorDraft {
+  sessionId: string
+}
+
 interface WorkspaceContextValue {
   profile: LayoutProfile
   setMode: (mode: WorkspaceMode) => void
@@ -50,6 +57,8 @@ interface WorkspaceContextValue {
   setChainDraft: (draft: ChainDraft | null) => void
   queueDraft: QueueDraft | null
   setQueueDraft: (draft: QueueDraft | null) => void
+  groupDraft: GroupEditorDraft | null
+  setGroupDraft: (draft: GroupEditorDraft | null) => void
   rememberChain: (chain: Chain) => void
   chainById: (id: string) => Chain | undefined
   refreshChain: (id: string) => Promise<Chain | undefined>
@@ -91,6 +100,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [permission, setPermission] = useState(bridge.permission())
   const [chainDraft, setChainDraft] = useState<ChainDraft | null>(null)
   const [queueDraft, setQueueDraft] = useState<QueueDraft | null>(null)
+  const [groupDraft, setGroupDraft] = useState<GroupEditorDraft | null>(null)
   const [chainRecords, setChainRecords] = useState<Map<string, Chain>>(new Map())
 
   const rememberChain = useCallback((chain: Chain) => {
@@ -281,6 +291,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setChainDraft,
       queueDraft,
       setQueueDraft,
+      groupDraft,
+      setGroupDraft,
       rememberChain,
       chainById,
       refreshChain,
@@ -306,6 +318,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setChainDraft,
       queueDraft,
       setQueueDraft,
+      groupDraft,
+      setGroupDraft,
       rememberChain,
       chainById,
       refreshChain,

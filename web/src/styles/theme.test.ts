@@ -437,6 +437,30 @@ describe('theme contrast tokens', () => {
   })
 })
 
+describe('theme group palette', () => {
+  it('declares all eight hues in both themes', () => {
+    for (const tokens of [darkTokens, lightTokens]) {
+      for (let hue = 1; hue <= 8; hue++) {
+        expect(resolved(tokens, `group-${hue}`)).toMatch(/^#[0-9a-f]{6}$/)
+      }
+    }
+  })
+
+  it('keeps every dot at 3:1 against both surfaces it sits on', () => {
+    // rows rest on --bg in the rail and on --surface everywhere else, so each
+    // hue must read against both in its own theme
+    for (const tokens of [darkTokens, lightTokens]) {
+      for (let hue = 1; hue <= 8; hue++) {
+        for (const back of ['bg', 'surface']) {
+          expect(
+            contrast(resolved(tokens, `group-${hue}`), resolved(tokens, back)),
+          ).toBeGreaterThanOrEqual(3)
+        }
+      }
+    }
+  })
+})
+
 describe('theme token routing', () => {
   it('fills primary, armed danger, badge and segment from the fill tokens', () => {
     expect(bareCss).toContain(

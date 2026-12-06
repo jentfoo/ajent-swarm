@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { DragEvent, FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { ChildState, childEnded } from '../api/types'
@@ -19,10 +19,15 @@ import { RenameControl } from '../session/RenameControl'
 import { StatusBadge } from '../session/StatusBadge'
 import { displayName, shortID } from '../session/names'
 import { sessionBusy } from '../state/eventApplier'
+import { sessionDrag, useSessionDrag } from '../ui/dndContext'
 import { describeStop, instanceKey, urgencyRank } from '../workspace/attention'
+import { GroupDot } from '../ui/GroupDot'
+import { groupColorStyle, groupMemberCounts } from '../ui/groups'
 import { ListFilter } from '../ui/ListFilter'
 import { matchesQuery, normalizeQuery } from '../ui/textMatch'
 import { ModelSelect, WorkspaceSelect } from '../ui/LaunchFormFields'
+import { Toasts } from '../hooks/Toasts'
+import { useGroupWrites } from '../hooks/useGroupWrites'
 
 type SessionStateFilter = 'all' | 'needs-input' | 'running' | 'ended'
 
@@ -55,6 +60,8 @@ export default function SessionsHome() {
   const [stateFilter, setStateFilter] = useState<SessionStateFilter>('all')
   const [urgencyFirst, setUrgencyFirst] = useState(false)
   const navigate = useNavigate()
+  // grouping writes report through their own stack like the rail's drops
+  const { group: groupWrite, toasts } = useGroupWrites()
 
   // selection keys ride instance identity and read through the live roster:
   // an instance that vanished prunes its key from every read, so it can never
@@ -82,7 +89,10 @@ export default function SessionsHome() {
   const visible = useMemo(() => {
     const itemOf = (s: SessionStatus) => itemsByKey.get(instanceKey(s.sessionId, s.pid))
     const matched = sessions.filter((s) => {
-      if (!matchesQuery(query, displayName(s, home), s.sessionId, s.model, s.workspace)) {
+      // the group name matches beside the row's own facts
+      if (
+        !matchesQuery(query, displayName(s, home), s.sessionId, s.model, s.workspace, s.groupName)
+      ) {
         return false
       }
       const item = itemOf(s)
@@ -123,6 +133,9 @@ export default function SessionsHome() {
     }
     return twins
   }, [sessions])
+
+  // the roster feeds the member counts unnamed dots report
+  const groupCounts = useMemo(() => groupMemberCounts(sessions), [sessions])
 
   const toggleSelected = useCallback((key: string) => {
     setSelected((sel) => (sel.includes(key) ? sel.filter((k) => k !== key) : [...sel, key]))
@@ -228,30 +241,39 @@ export default function SessionsHome() {
               status={s}
               home={home}
               twin={twinIds.has(s.sessionId)}
+              groupCounts={groupCounts}
               selected={selectedKeys.includes(instanceKey(s.sessionId, s.pid))}
               onSelect={() => toggleSelected(instanceKey(s.sessionId, s.pid))}
+              onGroup={groupWrite}
             />
           ))}
         </div>
       )}
+      <Toasts {...toasts} />
     </>
   )
 }
 
 // SessionCard is one grid tile: label with a rename control, badges and the
-// quick actions. Renaming writes swarm's stored display title only.
+// quick actions. Renaming writes swarm's stored display title only. A held
+// drag onto another card groups them, the dropped-on card anchors like every
+// surface's drop; ended cards neither lift nor take a drop.
 function SessionCard({
   status: s,
   home,
   twin,
+  groupCounts,
   selected,
   onSelect,
+  onGroup,
 }: {
   status: SessionStatus
   home?: string
   twin: boolean // another live row serves the same session id
+  groupCounts: ReadonlyMap<string, number> // unnamed dots' member counts
   selected: boolean
   onSelect: () => void
+  onGroup: (anchorId: string, draggedId: string) => void
 }) {
   const stateClass = s.state === ChildState.Online ? 'ok' : childEnded(s.state) ? 'danger' : 'warn'
   const label = displayName(s, home)
@@ -270,10 +292,55 @@ function SessionCard({
   const facts = [s.model, tail].filter(Boolean).join(' · ')
 
   const { menu, openSessionMenu, closeSessionMenu } = useSessionMenu()
+  // the dot opens the shared group editor through the provider's draft
+  const { setGroupDraft } = useWorkspace()
+  // card drops share the rail's gesture: a drag never marks its own card and
+  // an ended card takes no drop, the switcher's canDrop rule again
+  const { dragging } = useSessionDrag()
+  const [groupOver, setGroupOver] = useState(false)
+  const droppable = !ended && dragging !== null && dragging !== s.sessionId
+
+  const onCardDragStart = (ev: DragEvent<HTMLDivElement>) => {
+    // inner controls own their gestures: a checkbox or link press never starts
+    // a card drag
+    if (ev.target !== ev.currentTarget) return
+    ev.dataTransfer.setData('text/plain', s.sessionId) // Firefox drags need data
+    ev.dataTransfer.effectAllowed = 'link'
+    sessionDrag.begin(s.sessionId)
+  }
+
+  const onCardDrop = (ev: DragEvent<HTMLDivElement>) => {
+    if (!droppable || dragging === null) return
+    ev.preventDefault()
+    // the dropped-on card anchors, the dragged session joins its group
+    onGroup(s.sessionId, dragging)
+    setGroupOver(false)
+    sessionDrag.end()
+  }
 
   return (
     <div
-      className={`card session-card ${ended ? 'ended' : ''}`}
+      className={`card session-card ${ended ? 'ended' : ''} ${
+        s.groupId !== undefined ? 'grouped' : ''
+      } ${groupOver ? 'group-target' : ''}`}
+      style={groupColorStyle(s.groupId, s.groupColor)}
+      draggable={!ended}
+      onDragStart={onCardDragStart}
+      onDragEnd={() => {
+        setGroupOver(false)
+        sessionDrag.end()
+      }}
+      onDragOver={(ev) => {
+        if (!droppable) return
+        ev.preventDefault()
+        ev.dataTransfer.dropEffect = 'link'
+        setGroupOver(true)
+      }}
+      onDragLeave={(ev) => {
+        // crossing into a child control is not leaving the card, like the rail
+        if (groupOver && !ev.currentTarget.contains(ev.relatedTarget as Node)) setGroupOver(false)
+      }}
+      onDrop={onCardDrop}
       onContextMenu={(ev) => openSessionMenu(ev, s.sessionId)}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4em' }}>
@@ -283,13 +350,29 @@ function SessionCard({
           checked={selected}
           onChange={onSelect}
         />
+        {/* the group dot sits between the checkbox and the name */}
+        {s.groupId !== undefined && (
+          <GroupDot
+            name={s.groupName}
+            members={groupCounts.get(s.groupId) ?? 1}
+            onOpen={() => setGroupDraft({ sessionId: s.sessionId })}
+          />
+        )}
         {s.name ? (
           <>
-            <Link to={`/s/${encodeURIComponent(s.sessionId)}`}>{label}</Link>{' '}
+            {/* the link stands its native drag down, so a press on the name
+                lifts the card like anywhere else on it */}
+            <Link to={`/s/${encodeURIComponent(s.sessionId)}`} draggable={false}>
+              {label}
+            </Link>{' '}
             <span className="muted mono">{shortID(s.sessionId)}</span>
           </>
         ) : (
-          <Link to={`/s/${encodeURIComponent(s.sessionId)}`} title={s.workspace ?? s.sessionId}>
+          <Link
+            to={`/s/${encodeURIComponent(s.sessionId)}`}
+            title={s.workspace ?? s.sessionId}
+            draggable={false}
+          >
             {label}
           </Link>
         )}

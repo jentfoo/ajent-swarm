@@ -487,7 +487,7 @@ func TestChainPump(t *testing.T) {
 		waitChainState(t, m, second.ID, ChainDone)
 
 		// both lines landed in order: the mid session received the parent's
-		// chain, the third session the mid session's handoff — bare prompts,
+		// chain, the third session the mid session's handoff, bare prompts
 		// since neither link asked for a final prompt
 		midLines := childSubmits(mid)
 		require.Len(t, midLines, 1)
@@ -1919,6 +1919,164 @@ func TestChainStopParentAfterDelivery(t *testing.T) {
 
 		// the child line landed, the parent ends right behind it
 		waitForState(t, m, parent.SessionID(), ChildExited)
+	})
+
+	t.Run("waits_out_sibling_chains", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "old answer"))
+		seq := 0
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			if p.Line == stopLine {
+				parent.Exit("stopped")
+				return
+			}
+			seq++
+			uid := fmt.Sprintf("01U%d", 10+seq)
+			parent.Broadcast(ctl.EventTurnStart, nil)
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: uid, Type: string(session.TypeMessage),
+				TS: 101, Data: mustJSON(session.MessageData{
+					Message:  llm.Text(llm.RoleUser, p.Line),
+					QueueIDs: []string{p.PendingID}}),
+			}})
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: fmt.Sprintf("01A%d", 10+seq), ParentID: uid,
+				Type: string(session.TypeMessage), TS: 102,
+				Data: mustJSON(session.MessageData{
+					Message: llm.Text(llm.RoleAssistant, "answer for "+p.Line)}),
+			}})
+			parent.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		})
+		childA := chainStub(t, m, "01CHILDSESSION00000B")
+		childB := chainStub(t, m, "01THIRDSESSION000000C")
+		childB.Broadcast(ctl.EventTurnStart, nil) // hold the sibling's delivery
+		waitForRunning(t, m, childB, true)
+
+		chA, err := m.CreateChain(t.Context(), parent.SessionID(), childA.SessionID(),
+			ChainParams{FinalPrompt: "first ask", ChildPrompt: "continue", StopParent: true})
+		require.NoError(t, err)
+		chB, err := m.CreateChain(t.Context(), parent.SessionID(), childB.SessionID(),
+			ChainParams{ChildPrompt: "continue"})
+		require.NoError(t, err)
+
+		// the first link lands, but a sibling chain still feeds from the parent:
+		// the stop waits so both chains run normally
+		waitChainState(t, m, chA.ID, ChainDone)
+		require.Len(t, childSubmits(childA), 1)
+		require.Never(t, func() bool {
+			for _, s := range m.Sessions() {
+				if s.SessionID == parent.SessionID() && s.State == ChildExited {
+					return true
+				}
+			}
+			return false
+		}, 5*chainWindow, chainTickEvery)
+
+		childB.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		waitChainState(t, m, chB.ID, ChainDone)
+		require.Len(t, childSubmits(childB), 1)
+
+		// the last sibling landed, the parent ends behind it
+		waitForState(t, m, parent.SessionID(), ChildExited)
+	})
+
+	t.Run("canceled_sibling_releases_the_stop", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "old answer"))
+		seq := 0
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			if p.Line == stopLine {
+				parent.Exit("stopped")
+				return
+			}
+			seq++
+			uid := fmt.Sprintf("01U%d", 10+seq)
+			parent.Broadcast(ctl.EventTurnStart, nil)
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: uid, Type: string(session.TypeMessage),
+				TS: 101, Data: mustJSON(session.MessageData{
+					Message:  llm.Text(llm.RoleUser, p.Line),
+					QueueIDs: []string{p.PendingID}}),
+			}})
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: fmt.Sprintf("01A%d", 10+seq), ParentID: uid,
+				Type: string(session.TypeMessage), TS: 102,
+				Data: mustJSON(session.MessageData{
+					Message: llm.Text(llm.RoleAssistant, "answer for "+p.Line)}),
+			}})
+			parent.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		})
+		childA := chainStub(t, m, "01CHILDSESSION00000B")
+		childB := chainStub(t, m, "01THIRDSESSION000000C")
+		childB.Broadcast(ctl.EventTurnStart, nil) // hold the sibling's delivery
+		waitForRunning(t, m, childB, true)
+
+		chA, err := m.CreateChain(t.Context(), parent.SessionID(), childA.SessionID(),
+			ChainParams{FinalPrompt: "only ask", ChildPrompt: "continue", StopParent: true})
+		require.NoError(t, err)
+		chB, err := m.CreateChain(t.Context(), parent.SessionID(), childB.SessionID(),
+			ChainParams{ChildPrompt: "continue"})
+		require.NoError(t, err)
+
+		waitChainState(t, m, chA.ID, ChainDone)
+		require.Len(t, childSubmits(childA), 1)
+		require.Never(t, func() bool {
+			for _, s := range m.Sessions() {
+				if s.SessionID == parent.SessionID() && s.State == ChildExited {
+					return true
+				}
+			}
+			return false
+		}, 5*chainWindow, chainTickEvery)
+
+		// however the last sibling ends, its landing frees the deferred stop
+		require.NoError(t, m.CancelChain(t.Context(), chB.ID))
+		waitChainState(t, m, chB.ID, ChainCanceled)
+		waitForState(t, m, parent.SessionID(), ChildExited)
+	})
+
+	t.Run("broken_upstream_link_releases_the_stop", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "old answer"))
+		child := chainStub(t, m, "01CHILDSESSION00000B",
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "old answer"))
+		child.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"}) // a review point
+		deep := chainStub(t, m, "01THIRDSESSION000000C")
+		tail := chainStub(t, m, "01FOURTHSESSION00000D")
+		child.OnSubmit(func(p ctl.SubmitParams) {
+			if p.Line == stopLine {
+				child.Exit("stopped")
+			}
+		})
+		tail.Broadcast(ctl.EventTurnStart, nil) // holds the child's tail link
+		waitForRunning(t, m, tail, true)
+
+		// the child delivers one stop-parent link while a sibling link from it
+		// still waits, so the stop defers
+		_, err := m.CreateChain(t.Context(), child.SessionID(), tail.SessionID(),
+			ChainParams{ChildPrompt: "continue"})
+		require.NoError(t, err)
+		chStop, err := m.CreateChain(t.Context(), child.SessionID(), deep.SessionID(),
+			ChainParams{ChildPrompt: "continue", StopParent: true})
+		require.NoError(t, err)
+		waitChainState(t, m, chStop.ID, ChainDone)
+
+		// a busy parent holds the inbound link open until it is canceled
+		parent.Broadcast(ctl.EventTurnStart, nil)
+		waitForRunning(t, m, parent, true)
+		chIn, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "continue"})
+		require.NoError(t, err)
+
+		// the inbound link's cancel cascades onto the waiting sibling: that
+		// flip is what frees the deferred stop, the same as a landing
+		require.NoError(t, m.CancelChain(t.Context(), chIn.ID))
+		waitChainState(t, m, chIn.ID, ChainCanceled)
+		waitForState(t, m, child.SessionID(), ChildExited)
 	})
 
 	t.Run("refused_stop_keeps_the_delivery", func(t *testing.T) {

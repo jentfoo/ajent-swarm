@@ -10,13 +10,17 @@ import { Link, useNavigate, useSearchParams } from 'react-router'
 import { useSwarm } from '../providers/swarm'
 import { useWorkspace } from '../providers/workspace'
 import SessionView from '../screens/SessionView'
-import { ChildState } from '../api/types'
+import { ChildState, childEnded } from '../api/types'
 import type { SessionStatus } from '../api/types'
 import { useSessionNamer } from '../session/useSessionLabel'
 import { MenuPopover } from '../ui/MenuPopover'
 import { CloseIcon } from '../ui/icons'
+import { GroupDot } from '../ui/GroupDot'
+import { groupColorStyle, groupMemberCounts } from '../ui/groups'
 import { ListFilter } from '../ui/ListFilter'
 import { matchesQuery, normalizeQuery } from '../ui/textMatch'
+import { Toasts } from '../hooks/Toasts'
+import { useGroupWrites } from '../hooks/useGroupWrites'
 import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMenu'
 import { sessionDrag } from '../ui/dndContext'
 import { useWorkspaceKeys } from './keys'
@@ -39,12 +43,12 @@ import type { TileNode, TilePane, SplitDirection } from './tileTree'
 
 const resizeStep = 0.05
 
-// DropHint names the hovered drop zone, chain marks an Alt-held hover that
-// chains instead of moving.
+// DropHint names the hovered drop zone, group marks an Alt-held hover that
+// groups instead of moving.
 interface DropHint {
   paneId: string
   zone: string
-  chain: boolean
+  group: boolean
 }
 
 // reachableSession reports whether a pane can stream the session right now:
@@ -52,6 +56,12 @@ interface DropHint {
 // The shell's Tile button tiles exactly this set.
 export function reachableSession(s: SessionStatus): boolean {
   return s.state === ChildState.Online || s.state === ChildState.Reconnecting || s.running
+}
+
+// takesGroup reports whether a session can anchor a group drop: listed and
+// not ended, the switcher's canDrop rule, so an ended tab never takes one.
+function takesGroup(s: SessionStatus | undefined): boolean {
+  return s !== undefined && !childEnded(s.state)
 }
 
 // TileWorkspace treats sessions like windows in a tiling manager: a split
@@ -66,8 +76,10 @@ export function reachableSession(s: SessionStatus): boolean {
 
 export default function TileWorkspace() {
   const { sessions, sessionsLoaded } = useSwarm()
-  const { profile, setTileLayout, itemFor, setChainDraft } = useWorkspace()
+  const { profile, setTileLayout, itemFor } = useWorkspace()
   const { begin, end } = sessionDrag
+  // Alt-drop refusals report through their own stack like the rail's drops
+  const { group: groupWrite, toasts } = useGroupWrites()
   const [searchParams, setSearchParams] = useSearchParams()
   const navigate = useNavigate()
   const { tree, focusedPaneId } = profile.tile
@@ -309,15 +321,19 @@ export default function TileWorkspace() {
   const dropOnPane = (ev: DragEvent, paneId: string, zone: string) => {
     const drag = dragRef.current
     if (!drag || !tree) return endDrag()
-    // Alt over a tab or the strip chains instead of moving: the target is
-    // the parent that hands off, the dragged tab queues after it
+    // Alt over a tab or the strip groups instead of moving: the target
+    // anchors, the dragged session joins its group
     if (ev.altKey && (zone.startsWith('tab:') || zone === 'strip')) {
       const pane = findPane(tree, paneId)
       const target = zone.startsWith('tab:')
         ? pane?.tabs[Number(zone.slice(4))]
         : (pane?.tabs.find((id) => id === pane.active) ?? pane?.tabs[0])
-      if (target !== undefined && target !== drag.sessionId) {
-        setChainDraft({ parentId: target, childId: drag.sessionId })
+      if (
+        target !== undefined &&
+        target !== drag.sessionId &&
+        takesGroup(sessions.find((s) => s.sessionId === target))
+      ) {
+        groupWrite(target, drag.sessionId)
       }
       return endDrag()
     }
@@ -344,9 +360,9 @@ export default function TileWorkspace() {
       ev.dataTransfer.dropEffect = 'link'
     }
     setDropHint((prev) =>
-      prev?.paneId === paneId && prev.zone === zone && prev.chain === ev.altKey
+      prev?.paneId === paneId && prev.zone === zone && prev.group === ev.altKey
         ? prev
-        : { paneId, zone, chain: ev.altKey },
+        : { paneId, zone, group: ev.altKey },
     )
   }
 
@@ -400,6 +416,7 @@ export default function TileWorkspace() {
         />
       )}
       {showShortcuts && <ShortcutOverlay mode="tile" onClose={() => setShowShortcuts(false)} />}
+      <Toasts {...toasts} />
     </div>
   )
 }
@@ -559,8 +576,17 @@ function PaneView({
 }: NodeProps & { pane: TilePane }) {
   const isFocused = pane.id === focused
   const hint = dropHint?.paneId === pane.id ? dropHint.zone : null
-  const chainHint = dropHint?.paneId === pane.id ? dropHint.chain : false
+  // an Alt-held hover marks its target tab as a group drop
+  const groupHint = dropHint?.paneId === pane.id ? dropHint.group : false
+  // a tab's group facts lead from its listing row (every group write refreshes
+  // it first) with the digest standing in while it lags; the same roster feeds
+  // the counts an unnamed dot reports
+  const { sessions } = useSwarm()
+  const listed = useMemo(() => new Map(sessions.map((s) => [s.sessionId, s])), [sessions])
+  const groupCounts = useMemo(() => groupMemberCounts(sessions), [sessions])
   const { menu, openSessionMenu, closeSessionMenu } = useSessionMenu()
+  // the dot opens the shared group editor through the provider's draft
+  const { setGroupDraft } = useWorkspace()
   // ids tie each tab to the pane body it selects, pane ids are unique in the
   // tree, so twin panes holding one session never collide
   const panelId = `tile-panel-${pane.id}`
@@ -638,10 +664,15 @@ function PaneView({
           {pane.tabs.map((sessionId, index) => {
             const badge = badgeFor(sessionId)
             const selected = pane.active === sessionId
-            // a chained hover highlights the whole target tab, the move caret
-            // stands down while Alt holds
-            const chainTarget =
-              chainHint && (hint === `tab:${index}` || (hint === 'strip' && selected))
+            const item = itemFor(sessionId)
+            const listedRow = listed.get(sessionId)
+            const groupId = listedRow?.groupId ?? item?.groupId
+            // a grouped hover highlights the whole target tab and the move caret
+            // stands down while Alt holds; an ended tab takes no group drop
+            const groupTarget =
+              groupHint &&
+              takesGroup(listedRow) &&
+              (hint === `tab:${index}` || (hint === 'strip' && selected))
             return (
               <div
                 key={sessionId}
@@ -650,9 +681,10 @@ function PaneView({
                 aria-selected={selected}
                 aria-controls={panelId}
                 tabIndex={selected ? 0 : -1}
-                className={`tile-tab ${selected ? 'active' : ''} ${
-                  !chainHint && hint === `tab:${index}` ? 'drop-before' : ''
-                } ${chainTarget ? 'chain-target' : ''}`}
+                className={`tile-tab ${selected ? 'active' : ''} ${groupId !== undefined ? 'grouped' : ''} ${
+                  !groupHint && hint === `tab:${index}` ? 'drop-before' : ''
+                } ${groupTarget ? 'group-target' : ''}`}
+                style={groupColorStyle(groupId, listedRow?.groupColor ?? item?.groupColor)}
                 draggable
                 onDragStart={(ev) => onStartDrag(ev, sessionId, pane.id)}
                 onDragEnd={onDragEnd}
@@ -663,6 +695,13 @@ function PaneView({
                 onContextMenu={(ev) => openSessionMenu(ev, sessionId)}
                 title={nameFor(sessionId)}
               >
+                {groupId !== undefined && (
+                  <GroupDot
+                    name={listedRow?.groupName ?? item?.groupName}
+                    members={groupCounts.get(groupId) ?? 1}
+                    onOpen={() => setGroupDraft({ sessionId })}
+                  />
+                )}
                 {badge !== null && (
                   <span className={`tab-badge ${badge}`} aria-label={attentionKindLabels[badge]} />
                 )}

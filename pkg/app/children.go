@@ -201,3 +201,41 @@ func chainRow(ch fleet.Chain) store.Chain {
 		CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt,
 	}
 }
+
+// groupStore adapts the SQLite store to fleet's GroupStore interface.
+type groupStore struct{ st *store.Store }
+
+func (a groupStore) SaveGroup(ctx context.Context, g fleet.Group) error {
+	return a.st.SaveGroup(ctx, groupRow(g))
+}
+
+func (a groupStore) AssignSessions(ctx context.Context, groupID string, sessionIDs []string) error {
+	return a.st.AssignSessions(ctx, groupID, sessionIDs)
+}
+
+func (a groupStore) DeleteGroup(ctx context.Context, id string) error {
+	return a.st.DeleteGroup(ctx, id)
+}
+
+func (a groupStore) LoadGroups(ctx context.Context) ([]fleet.Group, error) {
+	rows, err := a.st.LoadGroups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]fleet.Group, len(rows))
+	for i, g := range rows {
+		out[i] = fleet.Group{
+			ID: g.ID, Name: g.Name, Color: g.Color, Members: g.Members,
+			CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt,
+		}
+	}
+	return out, nil
+}
+
+// groupRow maps fleet's record onto the store row verbatim.
+func groupRow(g fleet.Group) store.Group {
+	return store.Group{
+		ID: g.ID, Name: g.Name, Color: g.Color,
+		CreatedAt: g.CreatedAt, UpdatedAt: g.UpdatedAt,
+	}
+}

@@ -10,6 +10,7 @@ import {
   anchorChained,
   attentionQueue,
   attentionSectionTitles,
+  clusterGrouped,
   compareAttention,
   instanceKey,
   isActionable,
@@ -48,6 +49,11 @@ export interface SwitcherRow {
   workspace?: string // carried from the listing, the resume target directory
   exitedAt?: number // unix milliseconds, ended sessions
   chainedOn?: string // the session this row waits behind, drives Working anchoring
+  // group facts, the listing's first and the digest's while the listing lags;
+  // a row without a group omits all three
+  groupId?: string
+  groupName?: string
+  groupColor?: number // palette index 1..8
 }
 
 // GroupedSwitcherRows is one rendered queue: its id keys and styles the
@@ -91,6 +97,9 @@ export function buildSwitcherRows(
         checkOff: false,
         workspace: s.workspace,
         exitedAt: s.exitedAt,
+        groupId: s.groupId,
+        groupName: s.groupName,
+        groupColor: s.groupColor,
       })
       continue
     }
@@ -119,6 +128,10 @@ export function buildSwitcherRows(
         workspace: s.workspace,
         checkOff: item !== undefined && isActionable(item.kind),
         chainedOn: item?.chainedOn,
+        // the listing leads, the digest stands in while it lags behind
+        groupId: s.groupId ?? item?.groupId,
+        groupName: s.groupName ?? item?.groupName,
+        groupColor: s.groupColor ?? item?.groupColor,
       },
     })
   }
@@ -165,13 +178,12 @@ export function switcherRoute(row: SwitcherRow): string {
   return `${base}${encodeURIComponent(row.sessionId)}`
 }
 
-// groupSwitcherRows slices rows into rail-ordered queues for rendering,
-// keeping each queue's incoming order rather than re-sorting, so mobile and
-// desktop can never disagree. The Working queue anchors chained rows below
-// the session they wait behind, the same shared rule the desktop rail reads.
-// A pinned parent leaving Working leaves its child ranked in place, the
-// cross-queue rule anchorChained already carries. Empty queues drop out and
-// the ended tail keeps its window rule even when a producer skips it.
+// groupSwitcherRows slices rows into rail-ordered queues for rendering without
+// re-sorting, so mobile and desktop can never disagree. Working anchors chained
+// rows below the session they wait behind, then every section but Pinned
+// clusters group members at their earliest-ranked row, the same two passes the
+// desktop rail runs. The ended cap runs first, so clustering never rescues a
+// row the window dropped; Pinned keeps pin order. Empty queues drop out.
 export function groupSwitcherRows(rows: readonly SwitcherRow[]): GroupedSwitcherRows[] {
   return sectionOrder.flatMap((section): GroupedSwitcherRows[] => {
     const matched = rows.filter((r) => r.section === section)
@@ -182,7 +194,8 @@ export function groupSwitcherRows(rows: readonly SwitcherRow[]): GroupedSwitcher
         : section === 'working'
           ? anchorChained(matched)
           : matched
-    if (sectionRows.length === 0) return []
+    const ordered = section === 'pinned' ? sectionRows : clusterGrouped(sectionRows)
+    if (ordered.length === 0) return []
     // only the ended tail is switcher-specific, alive headings read the
     // shared queue titles plus Pinned so the launcher cannot drift from the
     // desktop rail
@@ -192,7 +205,7 @@ export function groupSwitcherRows(rows: readonly SwitcherRow[]): GroupedSwitcher
         : section === 'pinned'
           ? 'Pinned'
           : attentionSectionTitles[section]
-    return [{ section, title, rows: sectionRows }]
+    return [{ section, title, rows: ordered }]
   })
 }
 

@@ -224,6 +224,8 @@ describe('GroupDialog', () => {
 
     // ended candidates never list
     expect(screen.queryByRole('button', { name: /ended/ })).not.toBeInTheDocument()
+    // a session already inside the managed group has nothing to add
+    expect(screen.queryByRole('button', { name: 'mate' })).not.toBeInTheDocument()
     stubReply(`/api/sessions/${SELF}/group`, () =>
       Response.json({ id: 'grp_1', color: 1, members: [SELF, MATE, PEER] }),
     )
@@ -237,6 +239,35 @@ describe('GroupDialog', () => {
       ])
       expect(sessionsReads).toBeGreaterThan(0)
     })
+  })
+
+  it('hides members of the managed group', async () => {
+    renderDialog()
+    const user = await open()
+
+    await user.click(screen.getByRole('button', { name: 'Add sessions…' }))
+    expect(await screen.findByText(/Pick a session to group with/)).toBeInTheDocument()
+
+    // the row beside this one in the same group never lists, a peer in
+    // another group still does
+    const picker = screen.getByRole('list', { name: 'Sessions to join' })
+    expect(picker).not.toHaveTextContent('mate')
+    expect(picker).toHaveTextContent('peer')
+  })
+
+  it('shows the empty copy once the group holds every live session', async () => {
+    // the peer moves into the managed group, so no live session remains
+    roster = roster.map((row) =>
+      row.sessionId === PEER
+        ? { ...row, groupId: 'grp_1', groupName: 'the task', groupColor: 1 }
+        : row,
+    )
+    renderDialog()
+    const user = await open()
+
+    await user.click(screen.getByRole('button', { name: 'Add sessions…' }))
+    expect(await screen.findByText('No other live sessions.')).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Sessions to join' })).not.toBeInTheDocument()
   })
 
   it('removes the session behind its armed confirm', async () => {

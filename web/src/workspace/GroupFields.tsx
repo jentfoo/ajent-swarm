@@ -70,10 +70,18 @@ export function GroupFields({
     rename(groupId, next)
   }
 
-  // every other live session may be picked, ended ones never list
+  // every other live session may be picked, ended ones never list and ones
+  // already inside the managed group have nothing to add. Ungrouped, the
+  // anchor holds no group so every other live session stays a candidate
   const candidates = useMemo(
-    () => sessions.filter((s) => s.sessionId !== sessionId && !childEnded(s.state)),
-    [sessions, sessionId],
+    () =>
+      sessions.filter(
+        (s) =>
+          s.sessionId !== sessionId &&
+          !childEnded(s.state) &&
+          (groupId === undefined || s.groupId !== groupId),
+      ),
+    [sessions, sessionId, groupId],
   )
 
   const pick = (target: SessionStatus) => {

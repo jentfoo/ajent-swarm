@@ -60,7 +60,8 @@ export function useSessionMenu(): {
 // settings surface, a Group… entry lands the shared group editor or picker
 // through its draft, an optional rename entry covers surfaces without an
 // inline pencil (mobile rows), and the armed stop is the same guard the
-// cards' stop buttons carry. Surfaces that keep their own stop button pass
+// cards' stop buttons carry. A one-shot run drops the settings, stop and
+// chain entries. Surfaces that keep their own stop button pass
 // stop={false} to drop the entry (mobile rows).
 export function SessionContextMenu({
   menu,
@@ -112,7 +113,9 @@ function MenuBody({
   const [stopping, setStopping] = useState(false)
   const [error, setError] = useState('')
   // the ended tail keeps resume instead of stop, like the cards and rows do
-  const ended = childEnded(sessions.find((s) => s.sessionId === menu.sessionId)?.state ?? '')
+  const row = sessions.find((s) => s.sessionId === menu.sessionId)
+  const ended = childEnded(row?.state ?? '')
+  const oneshot = row?.oneshot === true
 
   const stop = async () => {
     setStopping(true)
@@ -161,9 +164,10 @@ function MenuBody({
         </button>
         {/* the portal bubbles clicks through the React tree into the row that
             opened the menu, every item stands that leak down */}
-        {/* a stopped session has no next review point to hand off at, so both
-            chain entries stand down for it */}
-        {!ended && (
+        {/* a stopped session has no next review point to hand off at, and a
+            one-shot exits with its turn so the pump would read it as a lost
+            parent: both chain entries stand down for either */}
+        {!ended && !oneshot && (
           <button
             type="button"
             role="menuitem"
@@ -176,7 +180,7 @@ function MenuBody({
             Chain new session…
           </button>
         )}
-        {!ended && onChain && (
+        {!ended && !oneshot && onChain && (
           <button
             type="button"
             role="menuitem"
@@ -189,7 +193,7 @@ function MenuBody({
             Chain after…
           </button>
         )}
-        {onSettings && (
+        {onSettings && !oneshot && (
           <button
             type="button"
             role="menuitem"
@@ -228,7 +232,7 @@ function MenuBody({
             Rename…
           </button>
         )}
-        {!ended && withStop && (
+        {!ended && !oneshot && withStop && (
           <button
             type="button"
             role="menuitem"

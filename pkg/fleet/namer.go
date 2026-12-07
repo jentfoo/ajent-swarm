@@ -45,9 +45,10 @@ func (m *Manager) maybeNameSession(a *sessionActor) {
 
 // maybeNameSessionFrom titles from an explicit start prompt, the path a queued
 // first prompt takes before its run starts. One attempt per session: an
-// existing stored title wins and a rename is never overwritten.
+// existing stored title wins and a rename is never overwritten. A one-shot is
+// never titled.
 func (m *Manager) maybeNameSessionFrom(a *sessionActor, prompt string) {
-	if m.bin == "" || m.noNaming || prompt == "" {
+	if m.bin == "" || m.noNaming || prompt == "" || a.oneshot.Load() {
 		return
 	}
 	m.mu.Lock()
@@ -147,8 +148,9 @@ func runNamer(ctx context.Context, bin, dir, prompt, model string) (string, erro
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	// a five-word label needs no reasoning, only latency: the env layer
-	// overrides any reasoning.level the operator's config or environment sets
-	cmd.Env = append(os.Environ(), "AJENT_REASONING_LEVEL=off")
+	// overrides any reasoning.level the operator's config or environment sets.
+	// control.oneshot stays off so a labeler run never joins the registry.
+	cmd.Env = append(os.Environ(), "AJENT_REASONING_LEVEL=off", "AJENT_CONTROL_ONESHOT=false")
 	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError

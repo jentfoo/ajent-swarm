@@ -163,6 +163,8 @@ export interface ComposerProps {
   onQueueFailed: (pendingId: string) => void
   // stop rides beside Send, the surface decides when a streaming turn shows it
   stop?: { onClick: () => void; busy: boolean }
+  // steering marks a one-shot run: no Queue, Send steers the running turn
+  steering?: boolean
   // prompt recall: the Ctrl+R history search and the arrows that browse its
   // list after an accept
   recall: ComposerRecall
@@ -178,7 +180,7 @@ export interface ComposerProps {
 // affordances (marker, staging hint, Run label) mirroring ajent's dispatch.
 // Queue parks the draft beside Send, holding it in swarm until the
 // session's provider has been idle for the park window before the same
-// submit runs.
+// submit runs. A steering composer (a one-shot run) offers no Queue.
 export function Composer({
   sessionId,
   value,
@@ -190,6 +192,7 @@ export function Composer({
   onQueue,
   onQueueFailed,
   stop,
+  steering = false,
   recall,
 }: ComposerProps) {
   // submitError and attachError stay apart: a refused submit marks the prompt
@@ -1140,8 +1143,8 @@ export function Composer({
                 : shell
                   ? stagedHint
                   : touchKeyboard
-                    ? 'Send a prompt — Enter for newline, Send to submit'
-                    : 'Send a prompt — Enter to send, Shift+Enter for newline'
+                    ? `${steering ? 'Steer the running turn' : 'Send a prompt'} — Enter for newline, Send to submit`
+                    : `${steering ? 'Steer the running turn' : 'Send a prompt'} — Enter to send, Shift+Enter for newline`
           }
           aria-label="Prompt"
           aria-invalid={submitError !== '' ? true : undefined}
@@ -1229,16 +1232,18 @@ export function Composer({
             </button>
           </div>
           {/* Queue parks the draft for the session's next idle point */}
-          <button
-            className="composer-queue"
-            type="button"
-            disabled={sendPress.disabled}
-            onClick={() => void queue(value)}
-            aria-label="Queue prompt for the next idle point"
-            title="Send once this session's provider has been idle for 1 minute"
-          >
-            Queue
-          </button>
+          {!steering && (
+            <button
+              className="composer-queue"
+              type="button"
+              disabled={sendPress.disabled}
+              onClick={() => void queue(value)}
+              aria-label="Queue prompt for the next idle point"
+              title="Send once this session's provider has been idle for 1 minute"
+            >
+              Queue
+            </button>
+          )}
         </div>
       </div>
     </form>

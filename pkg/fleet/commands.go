@@ -134,8 +134,12 @@ func (a *sessionActor) ready() bool { return a.conn != nil && a.view != nil }
 
 // ensureWriteSeat lazily claims the seat before a write when this connection
 // does not hold it, per the external-session policy: a human --attach is never
-// displaced without asking, so a held seat surfaces as its coded refusal.
+// displaced without asking, so a held seat surfaces as its coded refusal. A
+// one-shot grants no seat, so nothing is claimed for it.
 func (a *sessionActor) ensureWriteSeat() error {
+	if a.oneshot.Load() {
+		return nil
+	}
 	if a.view.seat.Yours {
 		return nil
 	}

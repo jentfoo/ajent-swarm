@@ -325,6 +325,26 @@ main.content {
 .badge.accent {
   color: var(--accent-fg);
 }
+/* the one-shot marker: a bolt glyph in an accent chip beside the session name,
+   the glyph alone rides the tight rows (rail meta, switcher rows) */
+.badge.oneshot {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--unit) * 1);
+  color: var(--accent-fg);
+}
+.badge.oneshot svg {
+  flex: none;
+}
+.badge.oneshot.compact {
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 1);
+}
+/* the tile tab carries the bare glyph, no chip fits the narrow strip */
+.tab-oneshot {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent-fg);
+}
 
 button,
 .btn {

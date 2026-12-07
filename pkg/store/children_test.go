@@ -131,6 +131,39 @@ func TestChildren(t *testing.T) {
 		assert.False(t, logPath.Valid)
 	})
 
+	t.Run("oneshot_rides_the_row", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		id, inserted, err := st.CreateChildIfAbsent(ctx, Child{
+			PID: 93, SessionID: "01CLIONESHOT0000001", Workspace: "/repo",
+			StartedAt: time.Unix(1000, 0), Origin: "external", Oneshot: true,
+		})
+		require.NoError(t, err)
+		assert.True(t, inserted)
+
+		_, err = st.CreateChild(ctx, Child{PID: 94, SessionID: "01SERVED0000000001"})
+		require.NoError(t, err)
+
+		rows, err := st.Children(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+		assert.False(t, rows[0].Oneshot) // newest first: the served child
+		assert.Equal(t, id, rows[1].ID)
+		assert.True(t, rows[1].Oneshot)
+
+		// the exit rewrite carries the flag through
+		rows[1].ExitNote = "one-shot run ended"
+		rows[1].ExitedAt = time.Unix(2000, 0)
+		require.NoError(t, st.UpdateChild(ctx, rows[1]))
+
+		rows, err = st.Children(ctx)
+		require.NoError(t, err)
+		assert.False(t, rows[0].Oneshot)
+		assert.True(t, rows[1].Oneshot)
+		assert.Equal(t, "one-shot run ended", rows[1].ExitNote)
+	})
+
 	t.Run("delete_removes_one_row", func(t *testing.T) {
 		st := newTestStore(t)
 		ctx := t.Context()

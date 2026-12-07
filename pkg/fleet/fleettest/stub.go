@@ -37,6 +37,7 @@ type Options struct {
 	Token     string // writer token, a fixed default when empty
 	PID       int    // hello pid override, this process when zero
 	Refuses   bool   // attach with control always refuses, seat-held
+	Oneshot   bool   // a one-shot run: the record marks it, hello is neither interactive nor serve
 	// Transcript names this stub's transcript file inside home, distinct
 	// names keep sibling stubs from truncating each other's recordings.
 	Transcript string
@@ -57,6 +58,7 @@ type Stub struct {
 	token     string
 	protocol  int
 	pid       int
+	oneshot   bool
 
 	mu       sync.Mutex
 	seq      uint64 // one number space per session lifetime
@@ -116,6 +118,7 @@ func New(t *testing.T, home string, opts Options) *Stub {
 		recordTo:     recordTo,
 		conns:        make(map[*stubConn]struct{}),
 		refuse:       opts.Refuses,
+		oneshot:      opts.Oneshot,
 		refuseScript: make(map[string]*ctl.Error),
 		resultScript: make(map[string]any),
 	}
@@ -139,6 +142,7 @@ func (f *Stub) WriteRegistry(t *testing.T, pid int, startedAt time.Time) {
 		PID:         pid,
 		Token:       f.token,
 		Socket:      f.Path(),
+		Oneshot:     f.oneshot,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +310,7 @@ func (f *Stub) serveConn(conn net.Conn) {
 		Session:        ctl.Session{ID: f.sessionID},
 		Workspace:      stubWorkspace,
 		Cwd:            "/repo",
-		Serve:          true,
+		Serve:          !f.oneshot,
 		PID:            f.pid,
 		TranscriptPath: transcript,
 		Token:          f.token,
@@ -362,6 +366,9 @@ func (c *stubConn) dispatch(req ctl.Request) bool {
 	case ctl.MethodAttach:
 		var p ctl.AttachParams
 		_ = json.Unmarshal(req.Params, &p)
+		if p.Control && c.oneshotRefusal(req) { // the seat never grants on a one-shot
+			return true
+		}
 		if !c.attach(p) {
 			c.s.mu.Lock()
 			seq := c.s.seq
@@ -374,7 +381,8 @@ func (c *stubConn) dispatch(req ctl.Request) bool {
 			Result: ctl.EncodeData(ctl.AttachResult{Control: true})})
 
 	case ctl.MethodSubmit:
-		if !c.requireSeat(req) {
+		// a one-shot serves steering submits with no seat to claim, like ajent
+		if !c.s.oneshot && !c.requireSeat(req) {
 			return true
 		}
 		var p ctl.SubmitParams
@@ -387,7 +395,7 @@ func (c *stubConn) dispatch(req ctl.Request) bool {
 	case ctl.MethodInterrupt, ctl.MethodModeCycle,
 		ctl.MethodQueueRecall, ctl.MethodRewind,
 		ctl.MethodResolve:
-		if !c.requireSeat(req) {
+		if c.oneshotRefusal(req) || !c.requireSeat(req) {
 			return true
 		}
 		c.s.mu.Lock()
@@ -396,7 +404,7 @@ func (c *stubConn) dispatch(req ctl.Request) bool {
 		return c.reply(ctl.Reply{ID: req.ID, Seq: seq})
 
 	case ctl.MethodAgentsStop: // stops serialize inside the sub-agent manager
-		if !c.requireSeat(req) {
+		if c.oneshotRefusal(req) || !c.requireSeat(req) {
 			return true
 		}
 		c.s.mu.Lock()
@@ -431,6 +439,20 @@ func (c *stubConn) requireSeat(req ctl.Request) bool {
 	c.reply(ctl.Reply{ID: req.ID, Seq: seq,
 		Error: ctl.Errf(ctl.CodeObserver, "observers cannot write")})
 	return false
+}
+
+// oneshotRefusal answers ajent's one-shot refusal for a seat verb; false when
+// the stub is no one-shot.
+func (c *stubConn) oneshotRefusal(req ctl.Request) bool {
+	if !c.s.oneshot {
+		return false
+	}
+	c.s.mu.Lock()
+	seq := c.s.seq
+	c.s.mu.Unlock()
+	c.reply(ctl.Reply{ID: req.ID, Seq: seq,
+		Error: ctl.Errf(ctl.CodeUnavailable, "one-shot run: only submit steering is served")})
+	return true
 }
 
 // scripted answers a request whose reply the test fixed, recording it first.

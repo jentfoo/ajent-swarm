@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -233,6 +234,102 @@ func TestManager(t *testing.T) {
 			waitForState(t, m, f.SessionID(), ChildOnline)
 			assert.Empty(t, f.SeatHolder()) // a human --attach is never displaced
 		})
+	})
+
+	t.Run("oneshot_run", func(t *testing.T) {
+		const sid = "01CLIONESHOT000000"
+		home := testutil.IsolateHome(t)
+		cs := newFakeChildStore()
+		// owned on purpose: the force claim would refuse, so a spawned one-shot
+		// must attach as an observer. The watch idles, diff runs by hand.
+		m := New(Options{
+			Log:          testLogger(),
+			PollInterval: time.Hour,
+			BackoffBase:  testBackoff,
+			BackoffMax:   testBackoffHi,
+			Owned:        func(inst ctl.Instance) bool { return inst.SessionID == sid },
+			ChildStore:   cs,
+		})
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+		f := fleettest.New(t, home, fleettest.Options{SessionID: sid, Oneshot: true})
+		first, second := stubEntries()
+		f.SetSnapshot(ctl.State{
+			Session:  ctl.Session{ID: sid},
+			Running:  true,
+			Activity: []ctl.ActivityRow{{Key: "tool", Text: "reading main.go", Rank: 0}},
+		})
+		f.WriteTranscript(t, first, second)
+		f.WriteRegistry(t, os.Getpid(), time.Now())
+
+		require.NoError(t, m.diff())
+		rec, ok := cs.byPID(os.Getpid())
+		require.True(t, ok)
+		assert.True(t, rec.Oneshot) // the registry flag lands at first sighting
+
+		_, out := subscribeTest(t, m, sid)
+		waitForState(t, m, sid, ChildOnline)
+		assert.Empty(t, f.SeatHolder())
+
+		init := expectFrame(t, out, FrameInit)
+		var msg InitFrame
+		require.NoError(t, json.Unmarshal(init.raw, &msg))
+		assert.True(t, msg.State.Oneshot)
+
+		st, ok := rowFor(m.Sessions(), sid)
+		require.True(t, ok)
+		assert.True(t, st.Oneshot)
+		assert.Empty(t, st.SeatHolder)
+		snap, err := m.Snapshot(t.Context(), sid)
+		require.NoError(t, err)
+		assert.True(t, snap.Oneshot)
+
+		// a one-shot never awaits a prompt: it works until the run ends
+		var att Attention
+		for _, row := range m.Attention() {
+			if row.SessionID == sid {
+				att = row
+			}
+		}
+		assert.Equal(t, AttentionWorking, att.Kind)
+		assert.Equal(t, "reading main.go", att.Reason)
+		assert.True(t, att.Oneshot)
+
+		// a steering submit claims no seat and travels as is
+		require.NoError(t, m.Submit(t.Context(), sid, ctl.SubmitParams{Line: "check the logs again"}))
+		assert.False(t, slices.ContainsFunc(f.Received(), func(req fleettest.RecordedRequest) bool {
+			return req.Method == ctl.MethodAttach
+		}))
+
+		// other verbs surface ajent's refusal, code and message intact
+		var ce *ctl.Error
+		_, err = m.Interrupt(t.Context(), sid)
+		require.ErrorAs(t, err, &ce)
+		assert.Equal(t, ctl.CodeUnavailable, ce.Code)
+		assert.Equal(t, "one-shot run: only submit steering is served", ce.Message)
+
+		// swarm's own verbs name the shape: no exit verb, no idle point
+		err = m.StopSession(t.Context(), sid)
+		require.ErrorAs(t, err, &ce)
+		assert.Equal(t, ctl.CodeUnavailable, ce.Code)
+		assert.Contains(t, ce.Message, "exits on its own")
+		err = m.QueueSubmit(t.Context(), sid, ctl.SubmitParams{Line: "later"})
+		require.ErrorAs(t, err, &ce)
+		assert.Equal(t, ctl.CodeUnavailable, ce.Code)
+		assert.Contains(t, ce.Message, "nothing waits for an idle point")
+
+		// the run leaves the registry with its turn: the ended row keeps the mark
+		f.Exit("")
+		f.RemoveRegistry()
+		require.NoError(t, m.diff())
+		row, ok := rowFor(m.Sessions(), sid)
+		require.True(t, ok)
+		assert.Equal(t, ChildExited, row.State)
+		assert.True(t, row.Oneshot)
+		assert.Equal(t, "one-shot run ended", row.Detail)
+		rec, _ = cs.byPID(os.Getpid())
+		assert.True(t, rec.Oneshot)
+		assert.Equal(t, "one-shot run ended", rec.ExitNote)
 	})
 
 	t.Run("force_claims_once", func(t *testing.T) {

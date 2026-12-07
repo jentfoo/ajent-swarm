@@ -14,7 +14,8 @@ const OriginSwarm = "swarm"
 // Child is one row of the children table: a tracked ajent process, either
 // swarm-spawned or external by Origin. ExitCode is nil while the process
 // runs, negative when a signal ended it, and stays nil for externals, which
-// swarm never reaps.
+// swarm never reaps. Oneshot marks a cli prompted (-p, piped) run, external
+// rows only.
 type Child struct {
 	ID          int64
 	PID         int
@@ -29,6 +30,7 @@ type Child struct {
 	ExitNote    string
 	LogTail     string
 	Origin      string
+	Oneshot     bool
 }
 
 // CreateChild inserts one child row and returns its id.
@@ -37,11 +39,11 @@ func (s *Store) CreateChild(ctx context.Context, ch Child) (int64, error) {
 		ch.Origin = OriginSwarm
 	}
 	const q = `INSERT INTO children
-        (pid, session_id, session_name, workspace, argv, log_path, started_at, origin)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        (pid, session_id, session_name, workspace, argv, log_path, started_at, origin, oneshot)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	res, err := s.db.ExecContext(ctx, q,
 		ch.PID, ch.SessionID, ch.SessionName, ch.Workspace, nullable(ch.Argv),
-		nullable(ch.LogPath), unixSec(ch.StartedAt), ch.Origin)
+		nullable(ch.LogPath), unixSec(ch.StartedAt), ch.Origin, boolInt(ch.Oneshot))
 	if err != nil {
 		return 0, fmt.Errorf("insert child: %w", err)
 	}
@@ -60,12 +62,12 @@ func (s *Store) CreateChildIfAbsent(ctx context.Context, ch Child) (int64, bool,
 		ch.Origin = OriginSwarm
 	}
 	const q = `INSERT INTO children
-        (pid, session_id, session_name, workspace, argv, log_path, started_at, origin)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?
+        (pid, session_id, session_name, workspace, argv, log_path, started_at, origin, oneshot)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM children WHERE pid = ?)`
 	res, err := s.db.ExecContext(ctx, q,
 		ch.PID, ch.SessionID, ch.SessionName, ch.Workspace, nullable(ch.Argv),
-		nullable(ch.LogPath), unixSec(ch.StartedAt), ch.Origin, ch.PID)
+		nullable(ch.LogPath), unixSec(ch.StartedAt), ch.Origin, boolInt(ch.Oneshot), ch.PID)
 	if err != nil {
 		return 0, false, fmt.Errorf("insert child: %w", err)
 	}
@@ -91,7 +93,8 @@ func (s *Store) CreateChildIfAbsent(ctx context.Context, ch Child) (int64, bool,
 // UpdateChild writes the mutable columns of one child row, by id.
 func (s *Store) UpdateChild(ctx context.Context, ch Child) error {
 	const q = `UPDATE children SET
-        session_id = ?, log_path = ?, exited_at = ?, exit_code = ?, exit_note = ?, log_tail = ?
+        session_id = ?, log_path = ?, exited_at = ?, exit_code = ?, exit_note = ?, log_tail = ?,
+        oneshot = ?
         WHERE id = ?`
 	var code any
 	if ch.ExitCode != nil {
@@ -99,7 +102,7 @@ func (s *Store) UpdateChild(ctx context.Context, ch Child) error {
 	}
 	if _, err := s.db.ExecContext(ctx, q,
 		ch.SessionID, nullable(ch.LogPath), unixSec(ch.ExitedAt), code, ch.ExitNote, ch.LogTail,
-		ch.ID); err != nil {
+		boolInt(ch.Oneshot), ch.ID); err != nil {
 		return fmt.Errorf("update child %d: %w", ch.ID, err)
 	}
 	return nil
@@ -118,7 +121,7 @@ func (s *Store) DeleteChild(ctx context.Context, id int64) error {
 func (s *Store) Children(ctx context.Context) ([]Child, error) {
 	const q = `SELECT id, pid, session_id, session_name, workspace,
         COALESCE(argv, ''), COALESCE(log_path, ''),
-        started_at, exited_at, exit_code, exit_note, log_tail, origin
+        started_at, exited_at, exit_code, exit_note, log_tail, origin, oneshot
         FROM children ORDER BY id DESC`
 	rows, err := s.db.QueryContext(ctx, q)
 	if err != nil {
@@ -147,14 +150,16 @@ func scanChild(row interface{ Scan(...any) error }) (Child, error) {
 		startedAt int64
 		exitedAt  int64
 		exitCode  sql.NullInt64
+		oneshot   int64
 	)
 	if err := row.Scan(&ch.ID, &ch.PID, &ch.SessionID, &ch.SessionName, &ch.Workspace,
 		&ch.Argv, &ch.LogPath, &startedAt, &exitedAt, &exitCode, &ch.ExitNote, &ch.LogTail,
-		&ch.Origin); err != nil {
+		&ch.Origin, &oneshot); err != nil {
 		return Child{}, fmt.Errorf("scan child: %w", err)
 	}
 	ch.StartedAt = fromUnixSec(startedAt)
 	ch.ExitedAt = fromUnixSec(exitedAt)
+	ch.Oneshot = oneshot != 0
 	if exitCode.Valid {
 		code := int(exitCode.Int64)
 		ch.ExitCode = &code

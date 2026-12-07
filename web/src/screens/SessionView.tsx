@@ -80,6 +80,8 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
   const [showRewind, setShowRewind] = useState(false)
 
   const working = sessionBusy(snap)
+  // a one-shot steers and exits: no interrupt, rewind or queue verb
+  const oneshot = snap.oneshot === true
   const ended = endedBanner(phase, state.exitReason)
   // the wire's queuedRows is optional, chips and the recall gate share one read
   const queuedRows = snap.queuedRows ?? []
@@ -90,7 +92,7 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
   // pane binds it. The same guarded fire drives the composer's Stop button.
   const { interrupt, inFlight: stopBusy } = useInterruptStream({
     sessionId,
-    busy: working,
+    busy: working && !oneshot,
     onToast: pushToast,
     enabled: focused,
   })
@@ -101,7 +103,7 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
   // and only the focused pane binds it. A draft never blocks the pair, matching
   // the TUI where idle means no turn rather than an empty editor.
   useRewindGesture({
-    idle: !working && dialogs.length === 0 && phase === 'live',
+    idle: !oneshot && !working && dialogs.length === 0 && phase === 'live',
     onRewind: () => setShowRewind(true),
     enabled: focused,
   })
@@ -119,9 +121,11 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
     <div className="session-screen">
       <StatusHeader sessionId={sessionId} snap={snap} onToast={pushToast}>
         <SeatBadge sessionId={sessionId} seat={snap.seat} onToast={pushToast} />
-        <button type="button" onClick={() => setShowRewind(true)}>
-          Rewind
-        </button>
+        {!oneshot && (
+          <button type="button" onClick={() => setShowRewind(true)}>
+            Rewind
+          </button>
+        )}
       </StatusHeader>
 
       <PhaseBanner phase={phase} />
@@ -189,7 +193,8 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
         }
         onQueueFailed={(pendingId) => dispatch({ type: 'pendingFailed', pendingId })}
         recall={recall}
-        stop={working ? { onClick: interrupt, busy: stopBusy } : undefined}
+        steering={oneshot}
+        stop={working && !oneshot ? { onClick: interrupt, busy: stopBusy } : undefined}
       />
 
       <StatusBar snap={snap} live={state.live} />

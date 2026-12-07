@@ -635,6 +635,22 @@ describe('applierReducer resnapshot poll-only fields', () => {
     expect(s.snapshot.idle).toBe(false) // untouched
     expect(s.snapshot.running).toBe(true) // untouched
   })
+
+  it('carries the one-shot fact from the init and every snapshot', () => {
+    let s = apply(initialSessionState(), {
+      type: 'init',
+      frame: initFrame(snap({ oneshot: true }), []),
+    })
+    expect(s.snapshot.oneshot).toBe(true)
+
+    // a stale-stamped poll still lands it
+    s = apply(s, { type: 'snapshot', state: snap({ seq: 0, oneshot: true }) })
+    expect(s.snapshot.oneshot).toBe(true)
+
+    // absent on another shape reads as false
+    s = apply(s, { type: 'snapshot', state: snap({ seq: 99 }) })
+    expect(s.snapshot.oneshot).toBeUndefined()
+  })
 })
 
 describe('applierReducer seat state', () => {

@@ -9,9 +9,9 @@ import { reachableSession } from './TileWorkspace'
 export const chainPickerIntro = 'Pick the session that runs after this one:'
 
 // ChainTargets lists the sessions a chain may deliver into: every reachable
-// session except the parent itself. Both entry surfaces render it, the
-// desktop settings menu inside its modal and mobile inside a pushed screen,
-// so target picking stays one derivation.
+// session except the parent itself and one-shots.
+// Both entry surfaces render it, the desktop settings menu inside its modal
+// and mobile inside a pushed screen, so target picking stays one derivation.
 export function ChainTargets({
   parentId,
   onPick,
@@ -25,7 +25,9 @@ export function ChainTargets({
   const { sessions } = useSwarm()
   const nameFor = useSessionNamer()
 
-  const targets = sessions.filter((s) => s.sessionId !== parentId && reachableSession(s))
+  const targets = sessions.filter(
+    (s) => s.sessionId !== parentId && s.oneshot !== true && reachableSession(s),
+  )
   if (targets.length === 0) {
     return showEmpty ? <p className="muted">No other live sessions to chain into.</p> : null
   }

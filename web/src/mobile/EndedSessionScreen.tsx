@@ -8,8 +8,10 @@ import { TranscriptPreview } from '../jobs/TranscriptPreview'
 import { useCanGoBack } from '../hooks/useCanGoBack'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useResume } from '../hooks/useResume'
+import { OneshotBadge } from '../session/OneshotBadge'
 import { shortID } from '../session/names'
 import { useSessionLabel } from '../session/useSessionLabel'
+import { useSwarm } from '../providers/swarm'
 
 // EndedSessionScreen is an ended session's read-only transcript with a Resume
 // button that launches headless `--resume target`. The recording rides the
@@ -22,6 +24,9 @@ export default function EndedSessionScreen(): ReactElement {
   // an opaque short id in the browser chrome
   const label = useSessionLabel(sessionId)
   useDocumentTitle(label === shortID(sessionId) ? 'Ended session' : label)
+  // the roster keeps the one-shot fact on ended rows
+  const { sessions } = useSwarm()
+  const oneshot = sessions.some((s) => s.sessionId === sessionId && s.oneshot === true)
 
   const canGoBack = useCanGoBack()
 
@@ -36,6 +41,7 @@ export default function EndedSessionScreen(): ReactElement {
           <Link to="/">← Back</Link>
         )}
         <h2>Ended session</h2>
+        {oneshot && <OneshotBadge />}
         <ResumeButton sessionId={sessionId} />
       </header>
       <TranscriptPreview sessionId={sessionId} />

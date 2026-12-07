@@ -14,7 +14,8 @@ import { ChildState, childEnded } from '../api/types'
 import type { SessionStatus } from '../api/types'
 import { useSessionNamer } from '../session/useSessionLabel'
 import { MenuPopover } from '../ui/MenuPopover'
-import { CloseIcon } from '../ui/icons'
+import { BoltIcon, CloseIcon } from '../ui/icons'
+import { oneshotTitle } from '../session/OneshotBadge'
 import { GroupDot } from '../ui/GroupDot'
 import { groupColorStyle, groupMemberCounts } from '../ui/groups'
 import { ListFilter } from '../ui/ListFilter'
@@ -704,6 +705,17 @@ function PaneView({
                 )}
                 {badge !== null && (
                   <span className={`tab-badge ${badge}`} aria-label={attentionKindLabels[badge]} />
+                )}
+                {/* the glyph alone fits the tab */}
+                {listedRow?.oneshot === true && (
+                  <span
+                    className="tab-oneshot"
+                    role="img"
+                    aria-label="one-shot"
+                    title={oneshotTitle}
+                  >
+                    <BoltIcon size={12} />
+                  </span>
                 )}
                 <span className="tab-name">{nameFor(sessionId)}</span>
                 <button

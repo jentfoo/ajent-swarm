@@ -20,6 +20,7 @@ import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMen
 import { useWorkspaceKeys } from './keys'
 import { ShortcutOverlay } from './ShortcutOverlay'
 import { StatusBadge } from '../session/StatusBadge'
+import { OneshotBadge } from '../session/OneshotBadge'
 import {
   attentionSectionTitles,
   chainNoticeOf,
@@ -304,6 +305,8 @@ export default function FocusedWorkspace() {
             {/* the shared badge derivation: a chained wait outranks plain
                 waiting, so queued follow-up sessions never read as idle */}
             <StatusBadge status={sessionBadgeOf(item.running, item)} />
+            {/* the glyph alone fits the rail row */}
+            {item.oneshot === true && <OneshotBadge compact />}
             {/* since=0 is a row without a wait stamp */}
             {item.since > 0 && (
               <span className="muted rail-wait">

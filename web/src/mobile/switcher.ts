@@ -48,6 +48,7 @@ export interface SwitcherRow {
   checkOff: boolean // a row that may be acknowledged; waiting rows refuse
   workspace?: string // carried from the listing, the resume target directory
   exitedAt?: number // unix milliseconds, ended sessions
+  oneshot?: boolean // a one-shot (cli prompted) run
   chainedOn?: string // the session this row waits behind, drives Working anchoring
   // group facts, the listing's first and the digest's while the listing lags;
   // a row without a group omits all three
@@ -97,6 +98,7 @@ export function buildSwitcherRows(
         checkOff: false,
         workspace: s.workspace,
         exitedAt: s.exitedAt,
+        oneshot: s.oneshot,
         groupId: s.groupId,
         groupName: s.groupName,
         groupColor: s.groupColor,
@@ -126,6 +128,7 @@ export function buildSwitcherRows(
         reason: item?.reason ?? '',
         queued: s.queued,
         workspace: s.workspace,
+        oneshot: s.oneshot ?? item?.oneshot,
         checkOff: item !== undefined && isActionable(item.kind),
         chainedOn: item?.chainedOn,
         // the listing leads, the digest stands in while it lags behind

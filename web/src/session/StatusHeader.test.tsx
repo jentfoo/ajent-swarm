@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { StatusHeader } from './StatusHeader'
+import { oneshotTitle } from './OneshotBadge'
 import type { CtlState, SessionInfo, SessionStatus } from '../api/types'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
@@ -178,6 +179,40 @@ describe('StatusHeader badge', () => {
     const badge = await screen.findByText('needs input')
     expect(badge).toHaveClass('danger')
     expect(screen.queryByText('running')).not.toBeInTheDocument()
+  })
+})
+
+describe('StatusHeader one-shot', () => {
+  const ID = '01HEADERONESHOT0001'
+
+  it('marks a one-shot run right after the status badge', async () => {
+    render(headerTree(snapFor({ session: { id: ID }, running: true, idle: false, oneshot: true })))
+
+    const status = await screen.findByText('running')
+    const mark = screen.getByText('one-shot')
+    expect(mark).toHaveClass('badge', 'oneshot')
+    expect(mark).toHaveAttribute('title', oneshotTitle)
+    // the shape follows the kind, ahead of the mode and model controls
+    expect(mark.previousElementSibling).toBe(status)
+  })
+
+  it('stays quiet on every other run shape', async () => {
+    render(headerTree(snapFor({ session: { id: ID } })))
+
+    expect(await screen.findByText('idle')).toBeInTheDocument()
+    expect(document.querySelector('.oneshot')).not.toBeInTheDocument()
+  })
+
+  it('stands down every control without a verb', async () => {
+    render(headerTree(snapFor({ session: { id: ID }, oneshot: true })))
+
+    // ajent serves steering submits alone on a one-shot, so the mode, tools,
+    // model and settings controls have nothing to act on
+    await screen.findByText('one-shot')
+    expect(screen.queryByTitle('Permission mode')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Toggle tools')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Switch model')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Agent settings' })).not.toBeInTheDocument()
   })
 })
 

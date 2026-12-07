@@ -110,6 +110,32 @@ describe('EndedSessionScreen', () => {
     await vi.waitFor(() => expect(document.title).toBe('nightly sweep · ajent-swarm'))
   })
 
+  it('marks a one-shot run once the roster names one', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const path = String(url).split('?')[0]
+        if (path === '/api/sessions')
+          return Response.json([
+            // the Recent row keeps the fact
+            {
+              sessionId: ENDED,
+              title: 'nightly sweep',
+              state: 'exited',
+              spawnedBy: 'external',
+              oneshot: true,
+            },
+          ])
+        if (path === `/api/saved-sessions/${ENDED}/entries`)
+          return Response.json({ entries: [], cursor: '' })
+        throw new Error(`unexpected fetch ${String(url)}`)
+      }),
+    )
+    withProviders(<ScreenRoutes />, [`/m/read/${ENDED}`])
+
+    expect(await screen.findByText('one-shot')).toHaveClass('badge', 'oneshot')
+  })
+
   it('pops history on warm navigation', async () => {
     withProviders(
       <>

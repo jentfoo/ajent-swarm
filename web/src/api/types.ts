@@ -110,6 +110,7 @@ export interface CtlState {
   status?: { segments?: Segment[] }
   seat: SeatState
   interactions?: InteractionPending[]
+  oneshot?: boolean // a one-shot (cli prompted) run, absent on every other shape
   // Snapshot stamp, present on GET /snapshot replies only (init frames omit
   // it): the actor watermark this state was read under, so events at or below
   // it are already covered by these fields.
@@ -195,6 +196,7 @@ export interface SessionStatus {
   pid?: number
   state: (typeof ChildState)[keyof typeof ChildState]
   detail?: string
+  oneshot?: boolean // a one-shot (cli prompted) run
   seatHeld: boolean
   seatHolder?: string
   seatOurs: boolean
@@ -252,6 +254,7 @@ export interface AttentionRow {
   parked?: number // prompts parked in swarm for the session's next idle point
   parkedPrompt?: string // oldest parked prompt, one line
   parkedAt?: number // unix ms the oldest parked
+  oneshot?: boolean // a one-shot (cli prompted) run
   ackedDialog?: boolean // the oldest open dialog is settled already
   ackedTurn?: number // the session's acknowledged turn end, unix milliseconds
   // chain facts folded in beside the derivation, ids only: clients name the

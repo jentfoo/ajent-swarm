@@ -4,7 +4,7 @@ ajent-swarm is a self-hosted, single-user web service for monitoring and driving
 sessions from a desktop or phone. One Go binary serves a REST API plus one multiplexed
 WebSocket behind unix-user auth, embeds a React frontend, and runs a persistent scheduler
 that launches headless ajent runs on schedule. It supervises `ajent --serve` children and
-consumes the sibling ajent module through exported packages only, never carrying local
+consumes the published ajent module through exported packages only, never carrying local
 ajent patches.
 
 Key characteristics:
@@ -18,8 +18,8 @@ Key characteristics:
 
 ## Commands
 
-Prerequisite: `go.mod` replaces `github.com/jentfoo/ajent => ../ajent`, so a sibling ajent
-checkout is required for any Go build, test or lint.
+Prerequisite: the integration and e2e targets build a sibling ajent checkout at `../ajent`;
+every other target runs against the published module.
 
 ```sh
 make build                  # -> ./bin/ajent-swarm, rebuilding web/ into pkg/web/dist when it
@@ -65,7 +65,10 @@ wiring layer, and the frontend starts at `web/src/main.tsx` → `App.tsx` → pr
   all client state because ajent renumbers seq per instance. Fail-open: an overflowing
   subscriber queue drops the viewer's connection, never the session. Seat policy: swarm only
   signals children it spawned, force-claiming their seat as holder `swarm`, a seat held by
-  anyone else refuses with a code rather than being displaced. Also owns
+  anyone else refuses with a code rather than being displaced. One-shot (cli prompted) runs are
+  recognized from their registry flag and hello, carried as `oneshot` on the listing, the digest
+  and init frames: submits steer, no seat is claimed, stop and queue refuse, never auto-titled.
+  Also owns
   launch/stop, titles/settings with a one-shot auto-namer (never touches ajent's own names),
   the server-side attention ledger and digest kinds, parked prompts (sharing jobs'
   per-provider idle gate), chained handoffs, session groups, transcript browsing, the rewind

@@ -885,8 +885,10 @@ function applyResnapshot(state: AppliedSessionState, snap: CtlState): AppliedSes
     usage: snap.usage,
     seat: snap.seat,
     // Parks change without spending an event number, so the park list is
-    // poll-only too; absent means the server holds none.
+    // poll-only too; absent means the server holds none. The one-shot mark
+    // rides the same merge.
     parkedRows: snap.parkedRows ?? [],
+    oneshot: snap.oneshot,
   }
   if (!fresh) return next
   // An exit is final for turn state: a read that raced it can still carry the

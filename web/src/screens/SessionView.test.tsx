@@ -873,6 +873,44 @@ describe('SessionView', () => {
     await waitFor(() => expect(fetcher.callsTo('/interrupt')).toHaveLength(1))
   })
 
+  it('presents a one-shot run as steering only', async () => {
+    fetcher.on(`/api/sessions/${VIEW}/submit`, () =>
+      Response.json({ pendingId: 'p1' }, { status: 202 }),
+    )
+    renderView()
+    const ws = await openSocket()
+
+    frame(ws, {
+      type: 'init',
+      sessionId: VIEW,
+      state: snapshotFor(VIEW, {
+        running: true,
+        idle: false,
+        oneshot: true,
+        seat: { held: false, yours: false },
+      }),
+      entries: [],
+    })
+
+    // the shape is marked, every control without a verb stands down
+    expect(await screen.findByText('one-shot')).toHaveClass('oneshot')
+    expect(screen.queryByRole('button', { name: 'Rewind' })).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Permission mode')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Toggle tools')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Switch model')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Agent settings' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Queue prompt for the next idle point' }),
+    ).not.toBeInTheDocument()
+
+    // Send still posts the line
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    expect(box.placeholder).toContain('Steer the running turn')
+    await userEvent.setup().type(box, 'check the logs again{Enter}')
+    await waitFor(() => expect(fetcher.callsTo('/submit')).toHaveLength(1))
+  })
+
   it('marks refused submits without losing the draft', async () => {
     fetcher.on(`/api/sessions/${VIEW}/submit`, () =>
       Response.json({ error: 'unavailable', message: 'a dialog holds input' }, { status: 409 }),

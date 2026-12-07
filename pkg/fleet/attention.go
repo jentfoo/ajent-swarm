@@ -155,7 +155,7 @@ func (m *Manager) ackFactsFor(statuses []*Status) []ackFacts {
 // its quiet window, then an idle agent awaits its next prompt, and only busy
 // sessions work. The digest names only the oldest open dialog, so a session
 // with that one acknowledged still shows a generic count while further dialogs
-// wait.
+// wait. A one-shot works until its run ends, it never awaits a prompt.
 func deriveAttention(st *Status, acks ackFacts) Attention {
 	row := Attention{
 		digestFacts: st.digestFacts,
@@ -179,6 +179,12 @@ func deriveAttention(st *Status, acks ackFacts) Attention {
 			}
 			return row
 		}
+	}
+
+	if st.Oneshot {
+		row.Kind = AttentionWorking
+		row.Reason = oneshotActivity(st.Activity)
+		return row
 	}
 
 	busy := st.Running || st.Spinning
@@ -218,6 +224,14 @@ func deriveAttention(st *Status, acks ackFacts) Attention {
 	row.Kind = AttentionWorking
 	row.Reason = st.Activity
 	return row
+}
+
+// oneshotActivity is a one-shot's digest reason: its top activity, else the run.
+func oneshotActivity(activity string) string {
+	if text := strings.TrimSpace(activity); text != "" {
+		return text
+	}
+	return "one-shot run"
 }
 
 // stopReasonText renders one turn end as the digest's one-line reason. Mirrors

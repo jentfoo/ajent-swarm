@@ -89,6 +89,21 @@ func TestNamer(t *testing.T) {
 		}
 	})
 
+	t.Run("oneshot_skips_titling", func(t *testing.T) {
+		store := newTitleMemStore()
+		bin, runs := fakeNamerBin(t)
+		m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
+
+		f := fleettest.New(t, home, fleettest.Options{SessionID: "01CLIONESHOT000000", Oneshot: true})
+		f.WriteTranscript(t, adoptedTranscript(true)...)
+		f.WriteRegistry(t, os.Getpid(), time.Now())
+		waitForState(t, m, f.SessionID(), ChildOnline)
+
+		// no labeler spend, no title
+		require.Never(t, func() bool { return runs() > 0 }, 200*time.Millisecond, testPoll)
+		assert.Empty(t, store.snapshot()[f.SessionID()])
+	})
+
 	t.Run("queued_first_prompt_names", func(t *testing.T) {
 		store := newTitleMemStore()
 		bin, runs := fakeNamerBin(t)
@@ -255,8 +270,10 @@ func TestNamer(t *testing.T) {
 
 	t.Run("namer_runs_reasoning_off", func(t *testing.T) {
 		store := newTitleMemStore()
-		bin, level := reasoningRecordingNamerBin(t)
+		bin, env := envRecordingNamerBin(t)
 		m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
+		// an operator's control.oneshot must never reach a labeler run
+		t.Setenv("AJENT_CONTROL_ONESHOT", "true")
 
 		f := fleettest.New(t, home, fleettest.Options{SessionID: "01NOREASON00000000"})
 		f.WriteTranscript(t, adoptedTranscript(true)...)
@@ -266,7 +283,9 @@ func TestNamer(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return store.snapshot()[f.SessionID()] == "Fix login flow"
 		}, 2*time.Second, testPoll)
-		assert.Equal(t, "off", level()) // a label never earns its reasoning spend
+		// a label never earns its reasoning spend, nor a registry record of its own
+		assert.Equal(t, "off", env()["AJENT_REASONING_LEVEL"])
+		assert.Equal(t, "false", env()["AJENT_CONTROL_ONESHOT"])
 	})
 
 	t.Run("fallback_gets_fresh_budget", func(t *testing.T) {
@@ -323,21 +342,28 @@ func fakeNamerBin(t *testing.T) (string, func() int) {
 	}
 }
 
-// reasoningRecordingNamerBin answers like fakeNamerBin and records the
-// reasoning level its child ran with.
-func reasoningRecordingNamerBin(t *testing.T) (string, func() string) {
+// envRecordingNamerBin answers like fakeNamerBin and records the environment
+// its child ran with, one KEY=value per line.
+func envRecordingNamerBin(t *testing.T) (string, func() map[string]string) {
 	t.Helper()
 	dir := t.TempDir()
-	out := filepath.Join(dir, "reasoning")
+	out := filepath.Join(dir, "env")
 	path := filepath.Join(dir, "ajent-fake")
-	script := "#!/bin/sh\necho \"$AJENT_REASONING_LEVEL\" > " + out + "\necho 'Fix login flow'\n"
+	script := "#!/bin/sh\nenv > " + out + "\necho 'Fix login flow'\n"
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
-	return path, func() string {
+	return path, func() map[string]string {
 		b, err := os.ReadFile(out)
 		if err != nil { // never ran
-			return ""
+			return map[string]string{}
 		}
-		return strings.TrimSpace(string(b))
+		env := make(map[string]string)
+		for _, line := range strings.Split(string(b), "\n") {
+			k, v, ok := strings.Cut(line, "=")
+			if ok {
+				env[k] = v
+			}
+		}
+		return env
 	}
 }
 

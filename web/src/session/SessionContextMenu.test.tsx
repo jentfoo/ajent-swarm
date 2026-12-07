@@ -356,6 +356,43 @@ describe('SessionContextMenu', () => {
     expect(screen.queryByRole('menuitem', { name: 'Stop session' })).toBeNull()
   })
 
+  it('drops stop, settings and chain entries for a one-shot run', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const path = String(url).split('?')[0]
+        if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+        if (path === '/api/sessions')
+          return Response.json([
+            { sessionId: SESSION, name: 'target', state: 'online', oneshot: true },
+          ])
+        return Response.json([])
+      }),
+    )
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SwarmProvider>
+            <WorkspaceProvider>
+              <MenuProbe onChain={vi.fn()} onRename={vi.fn()} onSettings={vi.fn()} />
+            </WorkspaceProvider>
+          </SwarmProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+
+    // none of the three apply to a one-shot
+    fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Chain new session…' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Chain after…' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Stop session' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Agent settings…' })).toBeNull()
+    // the rest stays
+    expect(screen.getByRole('menuitem', { name: 'Group…' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Rename…' })).toBeInTheDocument()
+  })
+
   it('opens at a bare press point and reports the rename entry', async () => {
     stubFetch()
     const onRename = vi.fn()

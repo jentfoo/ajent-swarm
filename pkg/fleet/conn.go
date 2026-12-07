@@ -81,6 +81,9 @@ type digestFacts struct {
 	GroupID    string `json:"groupId,omitempty"`
 	GroupName  string `json:"groupName,omitempty"`
 	GroupColor int    `json:"groupColor,omitempty"`
+
+	// Oneshot marks a one-shot (cli prompted) run.
+	Oneshot bool `json:"oneshot,omitempty"`
 }
 
 // busyAt reports the session's newest busy moment: now while a turn runs,
@@ -194,6 +197,9 @@ type sessionActor struct {
 	// status is read off the actor goroutine; every actor stores a status
 	// before it becomes reachable through the manager.
 	status atomic.Pointer[Status]
+	// oneshot: seeded from the discovery record, confirmed from hello. Atomic
+	// for off-actor readers.
+	oneshot atomic.Bool
 
 	done chan struct{}
 
@@ -234,6 +240,7 @@ func newSessionActor(mgr *Manager, inst ctl.Instance) *sessionActor {
 		state:     ChildReconnecting,
 		backoff:   mgr.dialBackoffBase,
 	}
+	a.oneshot.Store(inst.Oneshot)
 	a.ctx, a.cancel = context.WithCancel(mgr.ctx)
 	a.refreshStatus()
 	return a
@@ -339,8 +346,9 @@ func (a *sessionActor) follow() (ctl.Instance, bool) {
 func (a *sessionActor) prepare(conn *client.Conn, hello ctl.Hello) error {
 	a.inst.PID = hello.PID
 	a.transcript = hello.TranscriptPath
-	// spawned by swarm: force-claim as holder swarm
-	owned := a.mgr.ownedInstance(a.inst)
+	a.oneshot.Store(a.inst.Oneshot || (!hello.Interactive && !hello.Serve))
+	// spawned by swarm: force-claim as holder swarm, never a one-shot
+	owned := a.mgr.ownedInstance(a.inst) && !a.oneshot.Load()
 	if owned {
 		cctx, cancel := a.callWait()
 		defer cancel()
@@ -601,6 +609,10 @@ func (a *sessionActor) handleStop(msg msgStop) {
 		msg.reply <- errors.New("session is not connected")
 		return
 	}
+	if a.oneshot.Load() {
+		msg.reply <- ctl.Errf(ctl.CodeUnavailable, "one-shot run: it exits on its own once its turn ends")
+		return
+	}
 	if err := a.ensureWriteSeat(); err != nil {
 		msg.reply <- err // seat-held names its holder
 		return
@@ -667,7 +679,7 @@ func (a *sessionActor) closeConn() {
 // refreshStatus republishes the listing row from current state.
 func (a *sessionActor) refreshStatus() {
 	st := &Status{
-		digestFacts: digestFacts{SessionID: a.key.sessionID, PID: a.inst.PID},
+		digestFacts: digestFacts{SessionID: a.key.sessionID, PID: a.inst.PID, Oneshot: a.oneshot.Load()},
 		State:       a.state,
 		Detail:      a.detail,
 	}

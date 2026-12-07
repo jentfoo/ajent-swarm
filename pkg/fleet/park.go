@@ -43,10 +43,15 @@ type cmdParkRecall struct {
 type msgParkDue struct{}
 
 // handleParkSubmit parks one prompt line for its provider's next quiet
-// point.
+// point. A one-shot has no idle point, so it refuses.
 func (a *sessionActor) handleParkSubmit(msg msgParkSubmit) {
 	if !a.ready() {
 		msg.reply <- notReady()
+		return
+	}
+	if a.oneshot.Load() {
+		msg.reply <- ctl.Errf(ctl.CodeUnavailable,
+			"one-shot run: prompts steer its running turn, nothing waits for an idle point")
 		return
 	}
 	if len(a.parked) >= maxParked {
@@ -208,10 +213,10 @@ func parkRows(rows []parkedSubmit) []ctl.QueueRow {
 	return out
 }
 
-// serveState pairs the reconciled view with swarm's own park facts, the shape
+// serveState pairs the reconciled view with swarm's own facts, the shape
 // init frames and snapshot polls both carry.
 func (a *sessionActor) serveState() SessionState {
-	st := SessionState{State: a.view.snapshot()}
+	st := SessionState{State: a.view.snapshot(), Oneshot: a.oneshot.Load()}
 	if len(a.parked) > 0 {
 		st.ParkedRows = parkRows(a.parked)
 	}

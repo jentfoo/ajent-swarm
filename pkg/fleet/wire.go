@@ -33,10 +33,12 @@ type ClientFrame struct {
 }
 
 // SessionState is one session's reconciled control state beside swarm-owned
-// facts ajent never announces: the prompts parked for the next idle point.
+// facts ajent never announces: the prompts parked for the next idle point and
+// the one-shot mark.
 type SessionState struct {
 	ctl.State
 	ParkedRows []ctl.QueueRow `json:"parkedRows,omitempty"` // oldest first, secrets redact to empty text
+	Oneshot    bool           `json:"oneshot,omitempty"`    // a cli prompted run, one turn then gone
 }
 
 // InitFrame answers a subscribe or sync: the reconciled snapshot plus a

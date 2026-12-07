@@ -17,6 +17,7 @@ import { AgentSettingsMenu } from '../session/AgentSettingsMenu'
 import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMenu'
 import { RenameControl } from '../session/RenameControl'
 import { StatusBadge } from '../session/StatusBadge'
+import { OneshotBadge } from '../session/OneshotBadge'
 import { displayName, shortID } from '../session/names'
 import { sessionBusy } from '../state/eventApplier'
 import { sessionDrag, useSessionDrag } from '../ui/dndContext'
@@ -382,6 +383,8 @@ function SessionCard({
         <span className={`badge ${stateClass}`}>{s.state}</span>
         {twin && <span className="badge">pid {s.pid ?? 0}</span>}
         {s.spawnedBy === 'swarm' && <span className="badge accent">swarm</span>}
+        {/* ended or alive, the mark stays */}
+        {s.oneshot === true && <OneshotBadge />}
         {/* a held seat means a takeover is needed; the free default stays quiet */}
         {s.seatHeld && (
           <span className={s.seatOurs ? 'badge accent' : 'badge warn'}>
@@ -421,9 +424,11 @@ function SessionCard({
 
 // ActionsBar holds the quick actions: open, agent settings and stop for live
 // cards, resume for ended ones. The settings menu edits this card's session,
-// so no separate picker is needed anywhere.
+// so no separate picker is needed anywhere. A live one-shot keeps Open alone:
+// it exits with its turn and serves no settings verb.
 function ActionsBar({ status: s }: { status: SessionStatus }) {
   const ended = childEnded(s.state)
+  const oneshot = s.oneshot === true
   return (
     <div style={{ display: 'flex', gap: '0.5em', marginTop: '0.4em', flexWrap: 'wrap' }}>
       <Link to={`/focused?session=${encodeURIComponent(s.sessionId)}`} className="btn">
@@ -433,8 +438,8 @@ function ActionsBar({ status: s }: { status: SessionStatus }) {
         <ResumeButton status={s} />
       ) : (
         <>
-          <StopButton sessionId={s.sessionId} />
-          <AgentSettingsMenu sessionId={s.sessionId} />
+          {!oneshot && <StopButton sessionId={s.sessionId} />}
+          {!oneshot && <AgentSettingsMenu sessionId={s.sessionId} />}
         </>
       )}
     </div>

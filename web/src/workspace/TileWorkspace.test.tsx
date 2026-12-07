@@ -45,6 +45,7 @@ interface ListingRow {
   name: string
   state: string
   spawnedBy: string
+  oneshot?: boolean
   groupId?: string
   groupColor?: number
 }
@@ -830,6 +831,21 @@ describe('TileWorkspace', () => {
     const badges = document.querySelectorAll('.tab-badge.needs-review')
     expect(badges).toHaveLength(1)
     expect(badges[0].getAttribute('aria-label')).toBe('needs review')
+  })
+
+  it('marks a one-shot tab with the bare glyph', async () => {
+    listing = [
+      { sessionId: LEFT, name: 'left', state: 'online', spawnedBy: 'external' },
+      { sessionId: RIGHT, name: 'right', state: 'online', spawnedBy: 'external', oneshot: true },
+    ]
+    renderTile()
+    await screen.findAllByText('right')
+
+    // the glyph alone keeps the strip narrow
+    const marks = document.querySelectorAll('.tile-tab .tab-oneshot')
+    expect(marks).toHaveLength(1)
+    expect(marks[0].getAttribute('aria-label')).toBe('one-shot')
+    expect(marks[0].closest('.tile-tab')?.querySelector('.tab-name')?.textContent).toBe('right')
   })
 
   it('shows the empty state when no sessions are live', async () => {

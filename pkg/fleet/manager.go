@@ -441,6 +441,7 @@ func (m *Manager) retainExternal(inst ctl.Instance) {
 		Workspace:   inst.Workspace,
 		StartedAt:   inst.Started(),
 		Origin:      SpawnedByExternal,
+		Oneshot:     inst.Oneshot,
 	}
 	if rec.StartedAt.IsZero() {
 		rec.StartedAt = time.Now()
@@ -484,6 +485,9 @@ func (m *Manager) markExternalGone(a *sessionActor) {
 	}
 	rec.ExitedAt = time.Now()
 	rec.ExitNote = "ended on its own"
+	if rec.Oneshot {
+		rec.ExitNote = "one-shot run ended"
+	}
 	m.mu.Lock()
 	m.externals[rec.PID] = rec
 	m.mu.Unlock()
@@ -930,7 +934,7 @@ func decorateChild(st *Status, rec ChildRecord) {
 // their discovery facts, so an ended one reads as it served.
 func childStatus(rec ChildRecord) Status {
 	st := Status{
-		digestFacts: digestFacts{SessionID: rec.SessionID, PID: rec.PID},
+		digestFacts: digestFacts{SessionID: rec.SessionID, PID: rec.PID, Oneshot: rec.Oneshot},
 		Name:        rec.SessionName,
 		Workspace:   rec.Workspace,
 		State:       ChildReconnecting,

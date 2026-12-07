@@ -434,6 +434,25 @@ describe('buildSwitcherRows', () => {
     expect(lagging.groupColor).toBe(5)
   })
 
+  it('carries the one-shot fact from the listing, digest as fallback', () => {
+    const rows = buildSwitcherRows(
+      [
+        session({ sessionId: '01-live', oneshot: true }),
+        // a row the listing has not reached yet falls back to its digest fold
+        session({ sessionId: '02-lagging' }),
+        session({ sessionId: '03-ended', state: ChildState.Exited, exitedAt: 1, oneshot: true }),
+        session({ sessionId: '04-plain' }),
+      ],
+      labelFor,
+      [{ ...item('working'), sessionId: '02-lagging', oneshot: true }],
+    )
+    expect(rows.find((r) => r.sessionId === '01-live')!.oneshot).toBe(true)
+    expect(rows.find((r) => r.sessionId === '02-lagging')!.oneshot).toBe(true)
+    // the Recent tail keeps the mark: an ended cli prompt still reads as one
+    expect(rows.find((r) => r.sessionId === '03-ended')!.oneshot).toBe(true)
+    expect(rows.find((r) => r.sessionId === '04-plain')!.oneshot).toBeUndefined()
+  })
+
   it('keeps a partially ended group colored on its exited rows', () => {
     const rows = buildSwitcherRows(
       [

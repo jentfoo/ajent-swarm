@@ -11,6 +11,7 @@ import { shortID } from './names'
 import { useSessionLabel } from './useSessionLabel'
 import { AgentSettingsMenu } from './AgentSettingsMenu'
 import { StatusBadge } from './StatusBadge'
+import { OneshotBadge } from './OneshotBadge'
 import { ToolsPanel } from './ToolsPanel'
 
 // StatusHeader is the slim chrome above the transcript: identity (the shared
@@ -39,6 +40,8 @@ export function StatusHeader({
   // with its refresh, and the short id rides beside any real label
   const label = useSessionLabel(sessionId)
   const short = shortID(sessionId)
+  // a one-shot serves steering alone: no mode, tools, model or settings controls
+  const oneshot = snap.oneshot === true
 
   return (
     <div className="session-header">
@@ -47,12 +50,18 @@ export function StatusHeader({
         {label !== short && <span className="muted mono header-session-id">{short}</span>}
       </h1>
       <StatusBadge status={headerBadgeOf(working, itemFor(sessionId))} />
+      {/* the shape rides beside the kind badge */}
+      {oneshot && <OneshotBadge />}
       <GroupChip sessionId={sessionId} />
-      <ModeMenu sessionId={sessionId} mode={snap.permission} onToast={onToast} />
-      <ToolsPanel sessionId={sessionId} snap={snap} onToast={onToast} />
-      <ModelMenu sessionId={sessionId} snap={snap} onToast={onToast} />
+      {!oneshot && (
+        <>
+          <ModeMenu sessionId={sessionId} mode={snap.permission} onToast={onToast} />
+          <ToolsPanel sessionId={sessionId} snap={snap} onToast={onToast} />
+          <ModelMenu sessionId={sessionId} snap={snap} onToast={onToast} />
+        </>
+      )}
       {children}
-      <AgentSettingsMenu sessionId={sessionId} />
+      {!oneshot && <AgentSettingsMenu sessionId={sessionId} />}
     </div>
   )
 }

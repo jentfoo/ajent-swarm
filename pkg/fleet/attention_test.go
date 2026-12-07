@@ -209,6 +209,33 @@ func TestDeriveAttention(t *testing.T) {
 				st:   row(func(st *Status) { st.Activity = " tests green " }),
 				want: Attention{Kind: AttentionAwaiting, Reason: "tests green"},
 			},
+			{
+				name: "one-shot works before its turn starts",
+				st:   row(func(st *Status) { st.Oneshot = true }),
+				want: Attention{Kind: AttentionWorking, Reason: "one-shot run"},
+			},
+			{
+				// a finished turn would read as review, but the run is about to exit
+				name: "one-shot finished turn keeps working",
+				st: row(func(st *Status) {
+					st.Oneshot = true
+					st.LastTurnEnd = 900
+					st.LastStop = "end_turn"
+					st.Activity = "summarizing"
+				}),
+				want: Attention{Kind: AttentionWorking, Reason: "summarizing"},
+			},
+			{
+				name: "open dialog still outranks a one-shot",
+				st: row(func(st *Status) {
+					st.Oneshot = true
+					st.OpenInteractions = 1
+					st.DialogID = 7
+					st.DialogPrompt = "allow write?"
+					st.DialogAt = 1_000
+				}),
+				want: Attention{Kind: AttentionNeedsInput, Reason: "allow write?", Since: 1_000},
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -220,6 +247,7 @@ func TestDeriveAttention(t *testing.T) {
 				assert.Equal(t, tc.want.AckedTurn, got.AckedTurn)
 				assert.Equal(t, tc.st.SessionID, got.SessionID)
 				assert.Equal(t, tc.st.PID, got.PID)
+				assert.Equal(t, tc.st.Oneshot, got.Oneshot)
 			})
 		}
 	})

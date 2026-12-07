@@ -394,6 +394,47 @@ describe('SwitcherRows', () => {
     expect(screen.queryByText('0 queued')).not.toBeInTheDocument()
   })
 
+  it('marks one-shot rows with the glyph, alive and ended alike', async () => {
+    stubFacts()
+    const { container } = renderRows([
+      row({ sessionId: '01A', oneshot: true }),
+      row({ sessionId: '01B', label: 'other' }),
+      endedRow({ sessionId: '01C', label: 'old', oneshot: true }),
+    ])
+    await screen.findByText('project')
+
+    const marked = [...container.querySelectorAll<HTMLElement>('[data-session-id]')].filter(
+      (el) => el.querySelector('.badge.oneshot.compact') !== null,
+    )
+    expect(marked.map((el) => el.dataset.sessionId)).toEqual(['01A', '01C'])
+    // the glyph names itself
+    expect(screen.getAllByRole('img', { name: 'one-shot' })).toHaveLength(2)
+    expect(screen.queryByText('one-shot')).not.toBeInTheDocument()
+  })
+
+  it('offers a live one-shot row neither stop nor settings', async () => {
+    stubFacts()
+    renderRows([
+      row({ sessionId: '01A', oneshot: true }),
+      row({ sessionId: '01B', label: 'other' }),
+    ])
+    await screen.findByText('project')
+
+    // the plain row keeps its armed Stop
+    const stops = screen.getAllByRole('button', { name: 'Stop' })
+    expect(stops).toHaveLength(1)
+    expect(stops[0]!.closest<HTMLElement>('[data-session-id]')!.dataset.sessionId).toBe('01B')
+
+    // its ⋯ menu drops the settings entry
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'More actions for project' }))
+    const menu = await screen.findByRole('menu')
+    expect(
+      within(menu).queryByRole('menuitem', { name: 'Agent settings…' }),
+    ).not.toBeInTheDocument()
+    expect(within(menu).getByRole('menuitem', { name: 'Rename…' })).toBeInTheDocument()
+  })
+
   it('heads each non-empty section with its count', async () => {
     stubFacts()
     const { container } = renderRows([

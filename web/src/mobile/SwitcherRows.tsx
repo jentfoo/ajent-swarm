@@ -8,6 +8,7 @@ import { CheckIcon, MoreHorizontalIcon } from '../ui/icons'
 import { GroupDot } from '../ui/GroupDot'
 import { groupColorStyle, groupMemberCounts } from '../ui/groups'
 import { StatusBadge } from '../session/StatusBadge'
+import { OneshotBadge } from '../session/OneshotBadge'
 import { useSessionNamer } from '../session/useSessionLabel'
 import { useResume } from '../hooks/useResume'
 import { useStop } from '../hooks/useStop'
@@ -248,6 +249,8 @@ function SwitchRow({
           )}
           <span className="switch-name">{row.label}</span>
           <StatusBadge status={row.status} />
+          {/* the glyph alone fits the row, ended or alive */}
+          {row.oneshot === true && <OneshotBadge compact />}
           {row.queued > 0 && <span className="badge">{row.queued} queued</span>}
         </span>
         {/* the path sub-line mirrors the desktop rail row: full tilde-folded
@@ -288,7 +291,7 @@ function SwitchRow({
         onClose={closeSessionMenu}
         onRename={onRename}
         onChain={onChain}
-        onSettings={onSettings}
+        onSettings={row.oneshot === true ? undefined : onSettings}
         stop={false} // the row carries its own armed stop
       />
     </div>
@@ -299,10 +302,11 @@ function SwitchRow({
 // its focus-reveal slot, the state's own verb -- armed Stop on live rows,
 // Resume on ended ones with a recorded workspace (the menu carries neither) --
 // and the ⋯ trigger opening the shared session menu at the button, so agent
-// settings, rename and the chain entries never depend on a held gesture.
-// It swallows clicks and pointer-downs so tapping or holding an action never
-// reads as the row's own open or long-press gestures. A refused resume or stop
-// reports on its own line under the row.
+// settings, rename and the chain entries never depend on a held gesture. A
+// live one-shot carries no Stop, it exits with its turn. It swallows clicks
+// and pointer-downs so tapping or holding an action never reads as the row's
+// own open or long-press gestures. A refused resume or stop reports on its own
+// line under the row.
 function RowActions({
   row,
   onOpen,
@@ -344,7 +348,7 @@ function RowActions({
               {resumingId === row.sessionId ? 'Resuming…' : 'Resume'}
             </button>
           )
-        ) : (
+        ) : row.oneshot === true ? null : (
           <button
             type="button"
             className={`danger${confirm.armed ? ' armed' : ''}`}

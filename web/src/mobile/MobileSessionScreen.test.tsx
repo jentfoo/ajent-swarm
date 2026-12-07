@@ -479,6 +479,42 @@ describe('MobileSessionScreen', () => {
     await vi.waitFor(() => expect(interruptCalls()).toHaveLength(1))
   })
 
+  it('presents a one-shot run as steering only', async () => {
+    renderScreen()
+    const ws = await openSocket()
+    act(() => {
+      ws.message({
+        type: 'init',
+        sessionId: VIEW,
+        state: snapshotFor(VIEW, {
+          running: true,
+          idle: false,
+          oneshot: true,
+          seat: { held: false, yours: false },
+        }),
+        entries: [],
+      })
+    })
+
+    // the glyph marks the shape, every control without a verb stands down
+    expect(await screen.findByRole('img', { name: 'one-shot' })).toBeInTheDocument()
+    expect(screen.queryByTitle('Switch model')).not.toBeInTheDocument()
+    expect(screen.queryByTitle('Permission mode')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Queue prompt for the next idle point' }),
+    ).not.toBeInTheDocument()
+    expect((screen.getByLabelText('Prompt') as HTMLTextAreaElement).placeholder).toContain(
+      'Steer the running turn',
+    )
+
+    // the header menu keeps the global route alone
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Session actions' }))
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(screen.getAllByRole('menuitem').map((el) => el.textContent)).toEqual(['Global settings'])
+  })
+
   it('stops a working turn from beside send rather than the header', async () => {
     fetcher.on(`/api/sessions/${VIEW}/interrupt`, () => Response.json({ stopped: VIEW }))
     renderScreen()

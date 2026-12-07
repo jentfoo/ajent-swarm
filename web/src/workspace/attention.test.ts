@@ -104,6 +104,13 @@ describe('attention derivation', () => {
     )
     expect(worker.kind).toBe('working')
     expect(worker.running).toBe(true) // spinning counts as busy for badges
+
+    // the one-shot fact rides the digest verbatim, absent on every other shape
+    expect(
+      deriveItem(row({ sessionId: 's1', kind: 'working', reason: 'one-shot run', oneshot: true }))
+        .oneshot,
+    ).toBe(true)
+    expect(worker.oneshot).toBeUndefined()
   })
 
   it('falls back for unknown stop codes', () => {

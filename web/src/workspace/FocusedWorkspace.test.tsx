@@ -324,6 +324,23 @@ describe('FocusedWorkspace', () => {
     expect(waits).toEqual(['1m', expect.stringMatching(/^\d+s$/)])
   })
 
+  it('marks a one-shot run with the glyph alone on its row', async () => {
+    attention = attentionRows().map((row) =>
+      row.sessionId === WORKER ? { ...row, oneshot: true } : row,
+    )
+    renderFocused()
+    await openSocket()
+
+    const worker = railRows().find((row) => row.dataset.sessionId === WORKER)!
+    const mark = worker.querySelector<HTMLElement>('.badge.oneshot.compact')
+    expect(mark).toHaveAttribute('role', 'img')
+    expect(mark).toHaveAttribute('aria-label', 'one-shot')
+    // the glyph stands in for the label
+    expect(worker.textContent).not.toContain('one-shot run')
+    // rows of every other shape carry no marker
+    expect(railRows().filter((row) => row.querySelector('.oneshot') !== null)).toHaveLength(1)
+  })
+
   it('hides empty queue sections', async () => {
     attention = []
     renderFocused()

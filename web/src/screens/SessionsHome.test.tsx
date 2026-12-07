@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useSearchParams } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -244,6 +244,41 @@ describe('SessionsHome', () => {
       (el) => el.textContent === 'chained',
     )
     expect(cards).toHaveLength(2)
+  })
+
+  it('marks one-shot runs from the listing, plain cards stay quiet', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A' }),
+      // ended rows keep the mark and name the shape in the exit note
+      session({
+        sessionId: '01B',
+        oneshot: true,
+        state: ChildState.Exited,
+        exitedAt: Date.now(),
+        detail: 'one-shot run ended',
+      }),
+    ]
+    renderHome()
+
+    const mark = await screen.findByText('one-shot')
+    expect(mark).toHaveClass('badge', 'oneshot')
+    expect(screen.getAllByText('one-shot')).toHaveLength(1)
+    expect(screen.getByText('one-shot run ended')).toBeInTheDocument()
+  })
+
+  it('offers a live one-shot card neither stop nor settings', async () => {
+    sessionsReply = [session({ sessionId: '01A' }), session({ sessionId: '01B', oneshot: true })]
+    renderHome()
+
+    // the plain card keeps both verbs, the one-shot keeps Open alone
+    await screen.findAllByRole('link', { name: 'Open' })
+    expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: 'Agent settings' })).toHaveLength(1)
+    const oneshotCard = screen.getByText('one-shot').closest<HTMLElement>('.session-card')!
+    expect(within(oneshotCard).queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    expect(
+      within(oneshotCard).queryByRole('button', { name: 'Agent settings' }),
+    ).not.toBeInTheDocument()
   })
 
   it('summarizes the last stop in shared wording', async () => {

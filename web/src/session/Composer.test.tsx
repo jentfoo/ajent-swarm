@@ -1481,6 +1481,37 @@ describe('Composer submit flow', () => {
     await waitFor(() => expect(screen.getByLabelText('Prompt')).toHaveValue(''))
   })
 
+  it('steers a one-shot run instead of queueing for an idle point', async () => {
+    const user = userEvent.setup()
+    const urls: string[] = []
+    const bodies: { line: string }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        if (init?.body && !(init.body instanceof FormData)) {
+          urls.push(String(url))
+          bodies.push(JSON.parse(String(init.body)))
+          return Response.json({ pendingId: 'p1' }, { status: 202 })
+        }
+        return Response.json({})
+      }),
+    )
+    render(Harness({ steering: true }))
+
+    // the placeholder names the verb, no Queue exists
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    expect(box.placeholder).toBe('Steer the running turn — Enter to send, Shift+Enter for newline')
+    expect(
+      screen.queryByRole('button', { name: 'Queue prompt for the next idle point' }),
+    ).not.toBeInTheDocument()
+
+    // Send still posts the line
+    await user.type(box, 'check the logs again{Enter}')
+    await waitFor(() => expect(urls).toHaveLength(1))
+    expect(urls[0]).toContain('/api/sessions/01S/submit')
+    expect(bodies[0]).toMatchObject({ line: 'check the logs again' })
+  })
+
   it('keeps the draft when parking is refused', async () => {
     const user = userEvent.setup()
     vi.stubGlobal(

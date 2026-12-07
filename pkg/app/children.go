@@ -46,6 +46,7 @@ func childRow(rec fleet.ChildRecord) store.Child {
 		ExitNote:    rec.ExitNote,
 		LogTail:     rec.LogTail,
 		Origin:      rec.Origin,
+		Oneshot:     rec.Oneshot,
 	}
 }
 
@@ -70,6 +71,7 @@ func (a childStore) Children(ctx context.Context) ([]fleet.ChildRecord, error) {
 			ExitNote:    ch.ExitNote,
 			LogTail:     ch.LogTail,
 			Origin:      ch.Origin,
+			Oneshot:     ch.Oneshot,
 		})
 	}
 	return out, nil

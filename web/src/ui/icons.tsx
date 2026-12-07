@@ -190,6 +190,15 @@ export function ExternalLinkIcon(props: IconProps): ReactElement {
   )
 }
 
+// BoltIcon marks a one-shot run beside its name on every listing surface.
+export function BoltIcon(props: IconProps): ReactElement {
+  return (
+    <Icon {...props}>
+      <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+    </Icon>
+  )
+}
+
 // PinIcon is the session menu's pin entry glyph.
 export function PinIcon(props: IconProps): ReactElement {
   return (

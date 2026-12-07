@@ -38,6 +38,7 @@ export interface AttentionItem {
   running: boolean
   parked: boolean // a prompt waits in swarm for the session's next idle point
   parkedAt?: number // unix ms the oldest parked, queue order inside Working
+  oneshot?: boolean // a one-shot (cli prompted) run
   // chain facts verbatim from the digest, ids only: one id per role so a
   // session chained in both directions keeps both links addressable
   chainedOn?: string // a live chain delivers into this session: the parent id
@@ -67,6 +68,7 @@ export function deriveItem(row: AttentionRow): AttentionItem {
     running: sessionBusy(row),
     parked: (row.parked ?? 0) > 0,
     parkedAt: row.parkedAt,
+    oneshot: row.oneshot,
     chainedOn: row.chainedOn,
     chainedOnId: row.chainedOnId,
     deliveringTo: row.deliveringTo,

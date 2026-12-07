@@ -14,6 +14,7 @@ import { Composer } from '../session/Composer'
 import { SeatBadge } from '../session/SeatBadge'
 import { Notices } from '../session/Notices'
 import { StatusBadge } from '../session/StatusBadge'
+import { OneshotBadge } from '../session/OneshotBadge'
 import { endedBanner, isTransientPhase, PhaseBanner } from '../session/phases'
 import { QueuedPrompts } from '../session/QueuedPrompts'
 import { ModeMenu } from '../ui/ModeMenu'
@@ -86,6 +87,8 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
   const [showSettings, setShowSettings] = useState(false)
 
   const working = sessionBusy(snap)
+  // a one-shot steers and exits: no interrupt, rewind, tools or settings controls
+  const oneshot = snap.oneshot === true
   const ended = endedBanner(phase, state.exitReason)
   // A live dialog holding the turn takes the composer's and the status bar's
   // room below. An ended run owes no answer, so it keeps both and its composer
@@ -99,7 +102,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
   // down behind any open layer without naming each one
   const { interrupt, inFlight: stopBusy } = useInterruptStream({
     sessionId,
-    busy: working,
+    busy: working && !oneshot,
     onToast: pushToast,
   })
   // the switcher's own label chain, so a rename follows the user into the view
@@ -128,9 +131,15 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         <span className="session-title">{label}</span>
         {/* the same badge desktop's header renders, off the same derivation */}
         <StatusBadge status={headerBadgeOf(working, itemFor(sessionId))} />
+        {/* the glyph alone fits the one-line header */}
+        {oneshot && <OneshotBadge compact />}
         <GroupChip sessionId={sessionId} />
-        <ModelMenu sessionId={sessionId} snap={snap} onToast={pushToast} />
-        <ModeMenu sessionId={sessionId} mode={snap.permission} onToast={pushToast} />
+        {!oneshot && (
+          <>
+            <ModelMenu sessionId={sessionId} snap={snap} onToast={pushToast} />
+            <ModeMenu sessionId={sessionId} mode={snap.permission} onToast={pushToast} />
+          </>
+        )}
         {isTransientPhase(phase) && (
           <span className={`badge ${phase === 'resyncing' ? 'warn' : ''}`}>{phase}</span>
         )}
@@ -147,6 +156,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
           </Link>
         )}
         <HeaderMenu
+          steering={oneshot}
           onRewind={() => setShowRewind(true)}
           onTools={() => setShowTools(true)}
           onSettings={() => setShowSettings(true)}
@@ -222,7 +232,8 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
           }
           onQueueFailed={(pendingId) => dispatch({ type: 'pendingFailed', pendingId })}
           recall={recall}
-          stop={working ? { onClick: interrupt, busy: stopBusy } : undefined}
+          steering={oneshot}
+          stop={working && !oneshot ? { onClick: interrupt, busy: stopBusy } : undefined}
         />
       )}
       {!dialogWaiting && <StatusBar snap={snap} live={state.live} />}
@@ -262,14 +273,17 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
 // HeaderMenu collapses the header's secondary actions behind one entry point:
 // Rewind, Tools and agent settings open from the menu, the global settings
 // screen is a route, so the sticky row keeps a single line while every target
-// keeps its touch floor. The menu carries the trigger's own name, a popup
-// never inherits it.
+// keeps its touch floor. A one-shot serves none of the three, so its menu
+// keeps the global route alone. The menu carries the trigger's own name, a
+// popup never inherits it.
 function HeaderMenu({
+  steering = false,
   onRewind,
   onTools,
   onSettings,
   onGlobalSettings,
 }: {
+  steering?: boolean
   onRewind: () => void
   onTools: () => void
   onSettings: () => void
@@ -307,9 +321,9 @@ function HeaderMenu({
       </button>
       {open && (
         <OverlayMenu anchorRef={triggerRef} label="Session actions" onClose={() => setOpen(false)}>
-          {item('Rewind', onRewind)}
-          {item('Tools', onTools)}
-          {item('Agent settings', onSettings)}
+          {!steering && item('Rewind', onRewind)}
+          {!steering && item('Tools', onTools)}
+          {!steering && item('Agent settings', onSettings)}
           {item('Global settings', onGlobalSettings)}
         </OverlayMenu>
       )}

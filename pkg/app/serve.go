@@ -126,6 +126,7 @@ func serve(opts Options, stderr io.Writer) int {
 		RecallStore:  recallStore{st: st},
 		AckStore:     ackStore{st: st},
 		ChainStore:   chainStore{st: st},
+		ParkStore:    parkStore{st: st},
 		GroupStore:   groupStore{st: st},
 		KillOnExit:   opts.KillChildren,
 		NoNaming:     opts.NoSessionNaming,

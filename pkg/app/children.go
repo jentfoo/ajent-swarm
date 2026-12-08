@@ -204,6 +204,43 @@ func chainRow(ch fleet.Chain) store.Chain {
 	}
 }
 
+// parkStore adapts the SQLite store to fleet's ParkStore interface.
+type parkStore struct{ st *store.Store }
+
+func (a parkStore) SavePark(ctx context.Context, p fleet.ParkedPrompt) (int64, error) {
+	return a.st.SavePark(ctx, store.Park{
+		SessionID: p.SessionID, Line: p.Line, PendingID: p.PendingID,
+		QueuedAt: p.QueuedAt.UnixMilli(),
+	})
+}
+
+func (a parkStore) DeletePark(ctx context.Context, id int64) error {
+	return a.st.DeletePark(ctx, id)
+}
+
+func (a parkStore) ClearParks(ctx context.Context, sessionID string) error {
+	return a.st.ClearParks(ctx, sessionID)
+}
+
+func (a parkStore) LoadParks(ctx context.Context) ([]fleet.ParkedPrompt, error) {
+	rows, err := a.st.LoadParks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]fleet.ParkedPrompt, len(rows))
+	for i, p := range rows {
+		var queuedAt time.Time
+		if p.QueuedAt != 0 {
+			queuedAt = time.UnixMilli(p.QueuedAt)
+		}
+		out[i] = fleet.ParkedPrompt{
+			ID: p.ID, SessionID: p.SessionID, Line: p.Line,
+			PendingID: p.PendingID, QueuedAt: queuedAt,
+		}
+	}
+	return out, nil
+}
+
 // groupStore adapts the SQLite store to fleet's GroupStore interface.
 type groupStore struct{ st *store.Store }
 

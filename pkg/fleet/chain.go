@@ -559,6 +559,11 @@ func (m *Manager) restoreChains(ctx context.Context) {
 			continue
 		}
 		if chainTerminal(row.State) {
+			if row.State == ChainDone && row.StopParent {
+				// the delivered stop-parent outlives the restart, it fires once
+				// adoption settles and no restored sibling still feeds the parent
+				m.pendingStops[row.ParentID] = row.ID
+			}
 			//nolint:contextcheck // row deletion rides the store context
 			if err := m.chainStore.DeleteChain(m.storeCtx, ch.ID); err != nil {
 				m.log.Warn("chain row not deleted", "chain", ch.ID, "err", err)
@@ -610,7 +615,8 @@ func (m *Manager) reconcileChainCascadeLocked(byID map[string]*Chain, parentID, 
 // watchRetention prunes terminal chain records past their retention and groups
 // with no live member: once at start, then on a slow interval. Groups owe
 // adoption its grace first: discovery and child re-adoption race startup, so
-// a member without a listing row is not yet gone.
+// a member without a listing row is not yet gone. Restored stop-parents wait
+// out the chain's own grace before they fire, for the same reason.
 func (m *Manager) watchRetention(ctx context.Context) {
 	defer m.wg.Done()
 	sweep := func() {
@@ -622,6 +628,8 @@ func (m *Manager) watchRetention(ctx context.Context) {
 	sweep()
 	grace := time.NewTimer(groupAdoptGrace)
 	defer grace.Stop()
+	stops := time.NewTimer(m.chainGrace)
+	defer stops.Stop()
 	tick := time.NewTicker(chainSweepEvery)
 	defer tick.Stop()
 	for {
@@ -631,6 +639,14 @@ func (m *Manager) watchRetention(ctx context.Context) {
 		case <-grace.C:
 			m.groupsAdopted.Store(true)
 			sweep()
+		case <-stops.C:
+			m.mu.Lock()
+			for parentID := range m.pendingStops {
+				// a restored stop whose siblings are still live stays until they
+				// land, their own landing settles it the usual way
+				m.settlePendingStopLocked(parentID)
+			}
+			m.mu.Unlock()
 		case <-tick.C:
 			sweep()
 		}
@@ -1531,7 +1547,8 @@ func (m *Manager) chainSiblingsLiveLocked(parentID string) bool {
 // chain still feeds from its parent: stopping earlier strands its sibling
 // handoffs behind a dead session. The stop runs off this goroutine, since it
 // parks and lands every live chain touching the parent and a pump must never
-// wait on itself. In memory only: a restart drops an undelivered stop. mu
+// wait on itself. Restored records re-arm their stop from the chain row at
+// startup, so only a second restart inside the grace window can drop one. mu
 // must be held.
 func (m *Manager) settlePendingStopLocked(parentID string) {
 	chainID, ok := m.pendingStops[parentID]

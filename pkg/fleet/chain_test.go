@@ -1557,6 +1557,97 @@ func TestChainStopWithRestoredPump(t *testing.T) {
 	}
 }
 
+func TestChainStopParentAcrossRestart(t *testing.T) {
+	t.Run("restored_stop_fires_without_siblings", func(t *testing.T) {
+		home := testutil.IsolateHome(t)
+		store := newMemChainStore()
+		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainPersistStub(t, home, "01CHILDSESSION00000B", "child.jsonl")
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			if p.Line == stopLine {
+				parent.Exit("stopped")
+			}
+		})
+
+		// a delivered stop-parent whose record never settled, exactly what a
+		// restart in the middle of the paced stop leaves behind
+		now := time.Now().UnixMilli()
+		store.putRowOf(Chain{
+			ID: "chn_delivered", ParentID: parent.SessionID(), ChildID: child.SessionID(),
+			ChildPrompt: "continue", StopParent: true, PendingID: "pd1",
+			State: ChainDone, CreatedAt: now, UpdatedAt: now,
+		})
+
+		m := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
+		waitForState(t, m, parent.SessionID(), ChildOnline)
+
+		// the restored record owes adoption its grace, then the stop lands
+		waitForState(t, m, parent.SessionID(), ChildExited)
+	})
+
+	t.Run("delivered_stop_survives_the_restart", func(t *testing.T) {
+		home := testutil.IsolateHome(t)
+		store := newMemChainStore()
+		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "old answer"))
+		seq := 0
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			if p.Line == stopLine {
+				parent.Exit("stopped")
+				return
+			}
+			seq++
+			uid := fmt.Sprintf("01U%d", 10+seq)
+			parent.Broadcast(ctl.EventTurnStart, nil)
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: uid, Type: string(session.TypeMessage),
+				TS: 101, Data: mustJSON(session.MessageData{
+					Message:  llm.Text(llm.RoleUser, p.Line),
+					QueueIDs: []string{p.PendingID}}),
+			}})
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: fmt.Sprintf("01A%d", 10+seq), ParentID: uid,
+				Type: string(session.TypeMessage), TS: 102,
+				Data: mustJSON(session.MessageData{
+					Message: llm.Text(llm.RoleAssistant, "answer for "+p.Line)}),
+			}})
+			parent.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		})
+		childA := chainPersistStub(t, home, "01CHILDSESSION00000B", "childa.jsonl")
+		childB := chainPersistStub(t, home, "01THIRDSESSION000000C", "childb.jsonl")
+		childB.Broadcast(ctl.EventTurnStart, nil) // hold the sibling's delivery
+
+		m1 := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
+		waitForState(t, m1, parent.SessionID(), ChildOnline)
+		waitForState(t, m1, childA.SessionID(), ChildOnline)
+		waitForState(t, m1, childB.SessionID(), ChildOnline)
+
+		chA, err := m1.CreateChain(t.Context(), parent.SessionID(), childA.SessionID(),
+			ChainParams{FinalPrompt: "first ask", ChildPrompt: "continue", StopParent: true})
+		require.NoError(t, err)
+		_, err = m1.CreateChain(t.Context(), parent.SessionID(), childB.SessionID(),
+			ChainParams{ChildPrompt: "continue"})
+		require.NoError(t, err)
+
+		// the first link lands with its stop deferred behind the live sibling,
+		// then the service goes down before anything settles it
+		waitChainState(t, m1, chA.ID, ChainDone)
+		m1.Stop()
+
+		m2 := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
+		waitForState(t, m2, parent.SessionID(), ChildOnline)
+		waitForState(t, m2, childB.SessionID(), ChildOnline)
+
+		// the restart re-armed both facts: the delivered stop and the sibling
+		// still holding the parent. Landing the sibling frees the deferred stop.
+		childB.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		waitForState(t, m2, parent.SessionID(), ChildExited)
+	})
+}
+
 func TestChainFinalPromptGate(t *testing.T) {
 	m, parent := newChainFleet(t,
 		prompt(t, "01U1", "", "first question"),

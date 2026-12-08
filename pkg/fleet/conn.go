@@ -372,6 +372,7 @@ func (a *sessionActor) prepare(conn *client.Conn, hello ctl.Hello) error {
 	// resumed first prompts predate the stream, only backfill ever sees them
 	a.mgr.maybeNameSession(a)
 	a.recallBackfill(snap, branch) // a drop may have overrun a tracked submit's commit
+	a.restoreParks()               // lines queued before the restart rejoin their queue once
 	if len(a.parked) > 0 {
 		// a drop may hide this session's true last turn end: parks wait one
 		// full window past reconnect before they may flush

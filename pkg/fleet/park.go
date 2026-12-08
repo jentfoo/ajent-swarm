@@ -17,9 +17,33 @@ const (
 	maxParked      = 32
 )
 
+// ParkedPrompt is one parked submit as the store sees it.
+type ParkedPrompt struct {
+	ID        int64 // store-assigned row id, zero before the first save
+	SessionID string
+	Line      string
+	PendingID string
+	QueuedAt  time.Time
+}
+
+// ParkStore persists parked prompts per session, so lines queued for an idle
+// point survive service restarts and rejoin the re-adopted session's actor.
+// nil keeps parks ephemeral.
+type ParkStore interface {
+	// SavePark inserts one row and returns its store-assigned id.
+	SavePark(ctx context.Context, p ParkedPrompt) (int64, error)
+	// DeletePark removes one row by id, unknown ids stay clean.
+	DeletePark(ctx context.Context, id int64) error
+	// ClearParks removes every parked prompt of one session.
+	ClearParks(ctx context.Context, sessionID string) error
+	// LoadParks returns every stored row oldest first.
+	LoadParks(ctx context.Context) ([]ParkedPrompt, error)
+}
+
 // parkedSubmit is one prompt line parked until its session's provider quiets
-// down.
+// down. id is the store row once persisted, zero while ephemeral or unsaved.
 type parkedSubmit struct {
+	id       int64
 	params   ctl.SubmitParams
 	queuedAt time.Time
 }
@@ -60,6 +84,7 @@ func (a *sessionActor) handleParkSubmit(msg msgParkSubmit) {
 	}
 	msg.reply <- nil // the park itself cannot fail past this point
 	a.parked = append(a.parked, parkedSubmit{params: msg.params, queuedAt: time.Now()})
+	a.savePark(&a.parked[len(a.parked)-1])
 	a.refreshStatus()
 	a.schedulePark()
 	// a session's first prompt can sit parked for its idle point: name from it
@@ -83,6 +108,7 @@ func (a *sessionActor) handleParkRecall(msg msgParkRecall) {
 	}
 	last := a.parked[len(a.parked)-1]
 	a.parked = a.parked[:len(a.parked)-1]
+	a.dropPark(last)
 	msg.reply <- cmdParkRecall{params: last.params, ok: true}
 	a.refreshStatus()
 	a.schedulePark()
@@ -158,6 +184,7 @@ func (a *sessionActor) handleParkDue() {
 	} else {
 		a.recordRecallSubmit(first.params)
 		a.parked = a.parked[1:]
+		a.dropPark(first) // the line landed, its row must not resubmit after a restart
 		a.refreshStatus()
 	}
 	// a release's turn is not observable yet, so it counts as busy until the
@@ -166,13 +193,68 @@ func (a *sessionActor) handleParkDue() {
 	a.schedulePark()
 }
 
-// clearParked drops every parked prompt and disarms the timer.
+// clearParked drops every parked prompt and disarms the timer, their stored
+// rows go with them: nothing can flush past an exit.
 func (a *sessionActor) clearParked() {
+	if len(a.parked) > 0 && a.mgr.parkStore != nil {
+		if err := a.mgr.parkStore.ClearParks(a.mgr.storeCtx, a.key.sessionID); err != nil {
+			a.log.Warn("parked prompts not cleared", "session", a.key.sessionID, "err", err)
+		}
+	}
 	a.parked = nil
 	if a.parkTimer != nil {
 		a.parkTimer.Stop()
 		a.parkTimer = nil
 	}
+}
+
+// savePark persists one parked line, best effort: a wedged store logs and
+// leaves the in-memory queue authoritative.
+func (a *sessionActor) savePark(row *parkedSubmit) {
+	if a.mgr.parkStore == nil {
+		return
+	}
+	id, err := a.mgr.parkStore.SavePark(a.mgr.storeCtx, ParkedPrompt{
+		SessionID: a.key.sessionID,
+		Line:      row.params.Line,
+		PendingID: row.params.PendingID,
+		QueuedAt:  row.queuedAt,
+	})
+	if err != nil {
+		a.log.Warn("parked prompt not persisted", "session", a.key.sessionID, "err", err)
+		return
+	}
+	row.id = id
+}
+
+// dropPark removes one flushed or recalled line's stored row, so a restart
+// never resubmits it. Best effort: a lost delete resubmits the line once.
+func (a *sessionActor) dropPark(row parkedSubmit) {
+	if a.mgr.parkStore == nil || row.id == 0 {
+		return
+	}
+	if err := a.mgr.parkStore.DeletePark(a.mgr.storeCtx, row.id); err != nil {
+		a.log.Warn("parked prompt not removed", "session", a.key.sessionID, "err", err)
+	}
+}
+
+// restoreParks rejoins the parked lines this session queued before the last
+// restart. One-shot runs refuse parks, so their stored rows drop instead.
+func (a *sessionActor) restoreParks() {
+	rows := a.mgr.takeRestoredParks(a.key.sessionID)
+	if len(rows) == 0 {
+		return
+	}
+	if a.oneshot.Load() {
+		for _, row := range rows {
+			a.dropPark(row)
+		}
+		return
+	}
+	// the restart may hide provider activity the queue never saw, the fresh
+	// busy floor below waits one full window before any of it flushes
+	a.parked = append(a.parked, rows...)
+	a.log.Info("parked prompts restored", "session", a.key.sessionID, "count", len(rows))
 }
 
 // parkPreview returns the oldest parked prompt's display text, secrets
@@ -251,4 +333,33 @@ func (m *Manager) QueueRecall(ctx context.Context, sessionID string) (ctl.Submit
 		return ctl.SubmitParams{}, false, err
 	}
 	return res.params, res.ok, res.err
+}
+
+// loadParks mirrors the parked rows persisted before this manager started,
+// grouped by session so a re-adopted session's actor can pick its queue back
+// up. Best effort: unreadable rows log and stay lost.
+func (m *Manager) loadParks(ctx context.Context) {
+	rows, err := m.parkStore.LoadParks(ctx)
+	if err != nil {
+		m.log.Warn("reading parked prompts failed", "err", err)
+		return
+	}
+	for _, p := range rows {
+		m.restoredParks[p.SessionID] = append(m.restoredParks[p.SessionID], parkedSubmit{
+			id:       p.ID,
+			params:   ctl.SubmitParams{Line: p.Line, PendingID: p.PendingID},
+			queuedAt: p.QueuedAt,
+		})
+	}
+}
+
+// takeRestoredParks hands one session's persisted parks to its actor exactly
+// once, at the first prepare after a restart. Live actors own their queues:
+// nothing reloads while the manager runs.
+func (m *Manager) takeRestoredParks(sessionID string) []parkedSubmit {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows := m.restoredParks[sessionID]
+	delete(m.restoredParks, sessionID)
+	return rows
 }

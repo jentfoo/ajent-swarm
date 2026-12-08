@@ -101,6 +101,11 @@ type Options struct {
 	// restarts and re-arm their pumps. nil keeps chains ephemeral.
 	ChainStore ChainStore
 
+	// ParkStore persists parked prompts per session, so lines queued for an
+	// idle point survive service restarts and rejoin the re-adopted session's
+	// actor. nil keeps parks ephemeral.
+	ParkStore ParkStore
+
 	// GroupStore persists the session group registry, so groups survive
 	// service restarts. nil keeps groups ephemeral.
 	GroupStore GroupStore
@@ -132,6 +137,7 @@ type Manager struct {
 	recallStore  RecallStore
 	ackStore     AckStore
 	chainStore   ChainStore
+	parkStore    ParkStore
 	groupStore   GroupStore
 
 	ctx      context.Context
@@ -152,6 +158,7 @@ type Manager struct {
 	chains          map[string]*chainRun      // by chain id, pumps tick off-actor
 	chainSeq        uint64                    // registry insertion counter
 	pendingStops    map[string]string         // parent id -> delivered stop-parent chain, fires once its siblings land
+	restoredParks   map[string][]parkedSubmit // session id -> parks persisted before Start, drained at first attach
 	groups          map[string]*groupRun      // by group id
 	groupOf         map[string]string         // session id -> group id
 	groupsAdopted   atomic.Bool               // set after the adoption grace
@@ -199,6 +206,7 @@ func New(opts Options) *Manager {
 		recallStore:     opts.RecallStore,
 		ackStore:        opts.AckStore,
 		chainStore:      opts.ChainStore,
+		parkStore:       opts.ParkStore,
 		groupStore:      opts.GroupStore,
 		actors:          make(map[actorKey]*sessionActor),
 		subs:            make(map[int64]*subscription),
@@ -208,6 +216,7 @@ func New(opts Options) *Manager {
 		childBySession:  make(map[string]*childProc),
 		chains:          make(map[string]*chainRun),
 		pendingStops:    make(map[string]string),
+		restoredParks:   make(map[string][]parkedSubmit),
 		groups:          make(map[string]*groupRun),
 		groupOf:         make(map[string]string),
 		externals:       make(map[int]ChildRecord),
@@ -263,6 +272,9 @@ func (m *Manager) Start(ctx context.Context) {
 	}
 	if m.groupStore != nil {
 		m.loadGroups(ctx) // before adopt, like titles
+	}
+	if m.parkStore != nil {
+		m.loadParks(ctx)
 	}
 	m.adopt(ctx)
 	if m.chainStore != nil {

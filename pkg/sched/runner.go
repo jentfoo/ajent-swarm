@@ -104,6 +104,9 @@ func (s *Scheduler) execute(run store.Run, j store.Job) {
 		}
 	}
 
+	// scheduled runs never join a directory group: their workspace repeats
+	// across runs, and one job's directory may host several unrelated jobs
+	var noAutoGroup bool
 	req := fleet.LaunchRequest{
 		Workspace:     j.Workspace,
 		Mode:          fleet.LaunchMode(j.SpawnMode),
@@ -111,6 +114,7 @@ func (s *Scheduler) execute(run store.Run, j store.Job) {
 		Model:         j.Model,
 		Permission:    j.Permission,
 		CommandPrefix: j.CommandPrefix,
+		AutoGroup:     &noAutoGroup,
 	}
 	res, err := s.runner.Launch(ctx, req)
 	if err != nil {

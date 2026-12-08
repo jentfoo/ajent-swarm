@@ -932,6 +932,117 @@ func TestManager(t *testing.T) {
 	})
 }
 
+// A first-sighted external session groups with the live sessions of its
+// workspace, the same way a launch would, so an adopted run joins the
+// directory it was started in.
+func TestExternalWorkspaceGroup(t *testing.T) {
+	home := testutil.IsolateHome(t)
+	dir := t.TempDir()
+	m := New(Options{
+		Log:          testLogger(),
+		PollInterval: testPoll,
+		BackoffBase:  testBackoff,
+		BackoffMax:   testBackoffHi,
+		ChildStore:   newFakeChildStore(),
+		GroupStore:   newMemGroupStore(),
+	})
+	m.Start(t.Context())
+	t.Cleanup(m.Stop)
+
+	mate := chainStubWorkspace(t, m, "01SAMESession000000A", dir)
+
+	ext := ctl.Instance{
+		SessionID: "01EXTGROUP0000001",
+		Workspace: dir,
+		PID:       os.Getppid(),
+		Token:     "exttoken1234",
+		Socket:    "/nonexistent/external.sock",
+		StartedAt: time.Now().UnixMilli(),
+	}
+	rec, err := json.Marshal(ext)
+	require.NoError(t, err)
+	extDir := filepath.Join(home, paths.ControlDirName, ext.SessionID)
+	require.NoError(t, os.MkdirAll(extDir, 0o700))
+	extRec := filepath.Join(extDir, ext.Token+".json")
+	require.NoError(t, os.WriteFile(extRec, rec, 0o600))
+	t.Cleanup(func() { _ = os.Remove(extRec) })
+
+	require.NoError(t, m.diff()) // the first sighting groups the external
+
+	g, ok := groupOfSession(t, m, ext.SessionID)
+	require.True(t, ok)
+	assert.ElementsMatch(t, []string{ext.SessionID, mate.SessionID()}, g.Members)
+	mateGroup, ok := groupOfSession(t, m, mate.SessionID())
+	require.True(t, ok)
+	assert.Equal(t, g.ID, mateGroup.ID)
+}
+
+// An adopted external has no launch response to carry its grouping, so the
+// outcome broadcasts: every open browser hears the created or joined group and
+// can undo it. A sighting that groups nothing stays silent.
+func TestExternalGroupNotice(t *testing.T) {
+	home := testutil.IsolateHome(t)
+	dir := t.TempDir()
+	m := New(Options{
+		Log:          testLogger(),
+		PollInterval: testPoll,
+		BackoffBase:  testBackoff,
+		BackoffMax:   testBackoffHi,
+		ChildStore:   newFakeChildStore(),
+		GroupStore:   newMemGroupStore(),
+	})
+	m.Start(t.Context())
+	t.Cleanup(m.Stop)
+
+	var frames []NoticeFrame
+	cancel := m.OnNotice(func(raw []byte) {
+		var f NoticeFrame
+		if err := json.Unmarshal(raw, &f); err == nil && f.Kind == "group" {
+			frames = append(frames, f)
+		}
+	})
+	t.Cleanup(cancel)
+
+	// adoptExt writes one external registry record and runs a discovery pass.
+	adoptExt := func(t *testing.T, id string) {
+		t.Helper()
+		ext := ctl.Instance{
+			SessionID: id,
+			Workspace: dir,
+			PID:       os.Getppid(),
+			Token:     "tok" + id[len(id)-4:],
+			Socket:    "/nonexistent/external.sock",
+			StartedAt: time.Now().UnixMilli(),
+		}
+		rec, err := json.Marshal(ext)
+		require.NoError(t, err)
+		extDir := filepath.Join(home, paths.ControlDirName, ext.SessionID)
+		require.NoError(t, os.MkdirAll(extDir, 0o700))
+		extRec := filepath.Join(extDir, ext.Token+".json")
+		require.NoError(t, os.WriteFile(extRec, rec, 0o600))
+		t.Cleanup(func() { _ = os.Remove(extRec) })
+		require.NoError(t, m.diff())
+	}
+
+	chainStubWorkspace(t, m, "01NOTICEMATE00000A", dir)
+
+	// the first sighting opens a group and broadcasts it
+	adoptExt(t, "01NOTICEEXT000001")
+	require.Len(t, frames, 1)
+	assert.Equal(t, "01NOTICEEXT000001", frames[0].SessionID)
+	assert.Equal(t, filepath.Clean(dir), frames[0].Workspace)
+	require.NotNil(t, frames[0].Group)
+	assert.Equal(t, launchGroupCreated, frames[0].Group.Action)
+	assert.Equal(t, 2, frames[0].Group.Members)
+
+	// a sighting that groups nothing stays silent: no mates in its directory
+	other := t.TempDir()
+	frames = nil
+	adoptExt(t, "01NOTICEALONE00002")
+	_ = other
+	assert.Empty(t, frames)
+}
+
 // Exited swarm children stay listed for one-click resume: the four most
 // recent pin under the alive rows, most-recent-first, and older ones age out.
 func exitedRec(id string, pid int, at time.Time) ChildRecord {

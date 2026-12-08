@@ -46,6 +46,7 @@ const (
 	chainDefaultPoll  = time.Second
 	chainLineHeader   = "Prior session last message:"
 	chainLineSep      = "\n\n----\n\n"
+	chainStopAttempts = 6 // first stop plus paced retries before giving up
 )
 
 // Chain lifecycle policies. A restored chain owes its endpoints the
@@ -1127,21 +1128,51 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 }
 
 // stopParentAfterDelivery ends the parent once the child line landed, tracked
-// on the manager's wait group and detached from the pump's context so a
-// cancel or a shutdown never leaves the stop half-done. A refused or failed
-// stop only logs: the handoff already landed and cannot be un-delivered, and
-// a held seat is never displaced.
+// on the manager's wait group and detached from the pump's context so a cancel
+// or a shutdown never leaves the stop half-done. Transient refusals pace
+// retries behind the same window the pump's submits use; a held seat is never
+// displaced and the attempts bound ends them.
 func (m *Manager) stopParentAfterDelivery(ctx context.Context, chainID, parentID string) {
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		detached := context.WithoutCancel(ctx) //nolint:contextcheck // the stop outlives its pump
-		if err := m.StopSession(detached, parentID); err != nil {
-			m.log.Warn("chain parent not stopped", "chain", chainID, "parent", parentID, "err", err)
-			return
+		for attempt := 1; ; attempt++ {
+			err := m.StopSession(detached, parentID)
+			if err == nil || errors.Is(err, ErrUnknownSession) {
+				m.log.Info("chain parent stopped", "chain", chainID, "parent", parentID)
+				return
+			}
+			if attempt >= chainStopAttempts || !chainStopRetryable(err) {
+				m.log.Warn("chain parent not stopped", "chain", chainID, "parent", parentID,
+					"attempt", attempt, "err", err)
+				return
+			}
+			m.log.Debug("chain stop retry scheduled", "chain", chainID, "parent", parentID,
+				"attempt", attempt, "err", err)
+			select {
+			case <-m.ctx.Done(): // a stopping manager ends the paced retries
+				return
+			case <-time.After(m.parkWindow):
+			}
 		}
-		m.log.Info("chain parent stopped", "chain", chainID, "parent", parentID)
 	}()
+}
+
+// chainStopRetryable reports whether a failed stop-parent attempt deserves a
+// paced retry: refusals that clear on their own do, and anything uncoded does
+// (a reconnecting session reads as not ready). The seat codes stand for the
+// displacement policy and are never retried.
+func chainStopRetryable(err error) bool {
+	var ce *ctl.Error
+	if !errors.As(err, &ce) {
+		return true
+	}
+	switch ce.Code {
+	case ctl.CodeUnavailable, ctl.CodeBusy:
+		return true
+	}
+	return false
 }
 
 // chainCommandDir names the workspace one chain's command runs in, empty

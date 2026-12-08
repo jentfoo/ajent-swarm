@@ -197,6 +197,7 @@ describe('QueueDialog', () => {
     expect(chainBody.finalPrompt).toBe('wrap it up')
     expect(chainBody.childPrompt).toBe('pick it up')
     expect(chainBody.command).toBe('git status --short')
+    expect(chainBody.stopParent).toBeUndefined()
     // launch lands first, the chain create names its session id
     expect(bodies.indexOf(launch!)).toBeLessThan(bodies.indexOf(create!))
   })
@@ -221,6 +222,23 @@ describe('QueueDialog', () => {
     // launch hands back the id, the name lands before the chain create
     expect(bodies.indexOf(launch)).toBeLessThan(bodies.indexOf(rename!))
     expect(bodies.indexOf(rename!)).toBeLessThan(bodies.indexOf(create))
+  })
+
+  it('sends the stop-parent option when checked', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await open()
+
+    await user.type(screen.getByLabelText(/Session start prompt/), 'pick it up')
+    await user.click(screen.getByText('Stop the parent session once the child starts'))
+
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    const create = bodies.find((b) => b.url.endsWith('/chain'))!
+    expect(JSON.parse(create.body!).stopParent).toBe(true)
   })
 
   it('re-asks the chain create while the fresh child attaches', async () => {

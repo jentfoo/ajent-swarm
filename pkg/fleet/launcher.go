@@ -114,6 +114,12 @@ func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, 
 	}
 	m.finishLaunch(cp, sid)
 	m.log.Info("child serving", "pid", cp.rec.PID, "session", sid, "workspace", norm.Workspace)
+	// the launch joins its directory's group unless the caller stands it down;
+	// chains re-group at link time
+	var group *LaunchGroup
+	if req.AutoGroup == nil || *req.AutoGroup {
+		group = m.inheritWorkspaceGroup(sid, norm.Workspace)
+	}
 
 	m.mu.Lock()
 	res := LaunchResult{
@@ -121,6 +127,7 @@ func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, 
 		PID:       cp.rec.PID,
 		Workspace: cp.rec.Workspace,
 		LogPath:   cp.rec.LogPath,
+		Group:     group,
 	}
 	m.mu.Unlock()
 	return res, nil

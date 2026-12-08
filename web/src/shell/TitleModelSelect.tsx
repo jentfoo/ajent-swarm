@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { ReactElement } from 'react'
 
-import { describeError } from '../api/errors'
-import { models as modelsAPI, settings as settingsAPI } from '../api/endpoints'
+import { models as modelsAPI } from '../api/endpoints'
 import type { ModelState } from '../api/types'
+import { setTitleModel, useSettings } from '../state/settingsStore'
 import { ModelSelectOptions } from '../ui/ModelSelectOptions'
 
 // TitleModelSelect is the swarm-level session titling model picker. The
@@ -14,17 +14,13 @@ import { ModelSelectOptions } from '../ui/ModelSelectOptions'
 // to the default when a run with it fails, so a stale value can never break
 // titling.
 export function TitleModelSelect(): ReactElement {
-  const [stored, setStored] = useState('')
+  const errorId = useId()
   const [options, setOptions] = useState<ModelState[]>([])
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const { titleModel: stored, loaded, loadError, savingTitleModel, titleModelError } = useSettings()
+  const error = titleModelError !== '' ? titleModelError : loadError
 
   useEffect(() => {
     let alive = true
-    settingsAPI
-      .get()
-      .then((res) => alive && setStored(res.titleModel))
-      .catch(() => alive && setError('Reading the titling model failed.'))
     modelsAPI
       .options()
       // an older server may still answer null for an empty fleet
@@ -37,34 +33,26 @@ export function TitleModelSelect(): ReactElement {
 
   const available = options.some((m) => m.key === stored)
 
-  const pick = async (model: string) => {
-    setBusy(true)
-    setError('')
-    try {
-      const res = await settingsAPI.set({ titleModel: model })
-      setStored(res.titleModel)
-    } catch (err) {
-      setError(describeError(err, 'Saving the titling model failed.'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
     <div className="setting-row text" data-testid="title-model-setting">
       <span className="setting-label">Session titling model</span>
       <select
         value={stored}
-        disabled={busy}
+        disabled={savingTitleModel || !loaded}
         aria-label="Session titling model"
-        onChange={(ev) => void pick(ev.target.value)}
+        aria-describedby={error === '' ? undefined : errorId}
+        onChange={(ev) => void setTitleModel(ev.target.value)}
       >
         <option value="">Session model (default)</option>
         <ModelSelectOptions models={options} />
         {/* a stored-but-missing model stays visible until retitled or dropped */}
         {stored !== '' && !available && <option value={stored}>{stored} (missing)</option>}
       </select>
-      {error && <span className="error-text">{error}</span>}
+      {error !== '' && (
+        <span className="error-text" id={errorId} role="alert">
+          {error}
+        </span>
+      )}
     </div>
   )
 }

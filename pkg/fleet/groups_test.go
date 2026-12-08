@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	fleettest "github.com/jentfoo/ajent-swarm/pkg/fleet/fleettest"
 	"github.com/jentfoo/ajent-swarm/pkg/testutil"
 	"github.com/jentfoo/ajent/pkg/ctl"
+	"github.com/jentfoo/ajent/pkg/paths"
 )
 
 // memGroupStore is an in-memory GroupStore for manager-level tests. The
@@ -412,6 +414,475 @@ func TestGroupChainInherit(t *testing.T) {
 	})
 }
 
+func TestGroupWorkspaceInherit(t *testing.T) {
+	t.Run("no_mate_stays_ungrouped", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+
+		// the lone session of its directory lists ungrouped, nothing writes
+		assert.Nil(t, m.inheritWorkspaceGroup(parent.SessionID(), "/repo"))
+		_, ok := groupOfSession(t, m, parent.SessionID())
+		assert.False(t, ok)
+		assert.Empty(t, store.groups) // no row and no membership ever landed
+	})
+
+	t.Run("joins_the_directory_group", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		dir := t.TempDir()
+		mate := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+		mate2 := chainStubWorkspace(t, m, "01MATE2SESSION00000B", dir)
+
+		// the directory's own group takes the launch in
+		g, err := m.GroupWith(t.Context(), mate.SessionID(), mate2.SessionID())
+		require.NoError(t, err)
+
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "joined", got.Action)
+		assert.Equal(t, g.ID, got.ID)
+		assert.Equal(t, 3, got.Members)
+
+		grp, ok := groupOfSession(t, m, fresh.SessionID())
+		require.True(t, ok)
+		assert.Equal(t, g.ID, grp.ID)
+		assert.ElementsMatch(t,
+			[]string{mate.SessionID(), mate2.SessionID(), fresh.SessionID()}, grp.Members)
+
+		// the session elsewhere stays out, and the row wrote through
+		_, ok = groupOfSession(t, m, parent.SessionID())
+		assert.False(t, ok)
+		assert.ElementsMatch(t, grp.Members, store.rowOf(g.ID).Members)
+	})
+
+	t.Run("cross_directory_group_left_alone", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		mate := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+
+		// a manual group spanning directories is not the directory's group
+		outsider := chainStub(t, m, "01OTHERSESSION0000B")
+		_, err := m.GroupWith(t.Context(), mate.SessionID(), outsider.SessionID())
+		require.NoError(t, err)
+
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "skipped", got.Action)
+		assert.Equal(t, "cross_directory", got.Reason)
+		_, ok := groupOfSession(t, m, fresh.SessionID())
+		assert.False(t, ok)
+	})
+
+	t.Run("oneshot_mate_stays_out", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, _ := newGroupFleet(t, store)
+		dir := t.TempDir()
+		mate := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+		oneshotStubWorkspace(t, m, "01ONESHOTSTUB0000D", dir)
+
+		// the transient cli run in the same directory is not a mate: the group
+		// opens over the real sessions alone and counts what it holds
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "created", got.Action)
+		assert.Equal(t, 2, got.Members)
+
+		grp, ok := groupOfSession(t, m, fresh.SessionID())
+		require.True(t, ok)
+		assert.ElementsMatch(t,
+			[]string{mate.SessionID(), fresh.SessionID()}, grp.Members)
+	})
+
+	t.Run("oneshot_never_anchors_or_counts", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, _ := newGroupFleet(t, store)
+		dir := t.TempDir()
+		mate := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+		transient := oneshotStubWorkspace(t, m, "01ONESHOTSTUB0000D", dir)
+
+		// the manual group still anchors on its real member; the transient
+		// member neither blocks the match nor counts in the announcement
+		g, err := m.GroupWith(t.Context(), mate.SessionID(), transient.SessionID())
+		require.NoError(t, err)
+
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "joined", got.Action)
+		assert.Equal(t, g.ID, got.ID)
+		assert.Equal(t, 2, got.Members)
+	})
+
+	t.Run("oneshot_launch_stays_out", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, _ := newGroupFleet(t, store)
+		dir := t.TempDir()
+		mate := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+		transient := oneshotStubWorkspace(t, m, "01ONESHOTSTUB0000D", dir)
+
+		// an adopted transient groups nothing and announces nothing, whatever
+		// its directory holds
+		assert.Nil(t, m.inheritWorkspaceGroup(transient.SessionID(), dir))
+		_, ok := groupOfSession(t, m, transient.SessionID())
+		assert.False(t, ok)
+		_, ok = groupOfSession(t, m, mate.SessionID())
+		assert.False(t, ok) // the real session was never grouped either
+	})
+
+	t.Run("multiple_directory_groups_left_alone", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		a := chainStubWorkspace(t, m, "01MATEASESSION00000A", dir)
+		b := chainStubWorkspace(t, m, "01MATEBSESSION00000B", dir)
+		c := chainStubWorkspace(t, m, "01MATECSESSION00000C", dir)
+		d := chainStubWorkspace(t, m, "01MATEDSESSION00000D", dir)
+		_, err := m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+		_, err = m.GroupWith(t.Context(), c.SessionID(), d.SessionID())
+		require.NoError(t, err)
+
+		// two directory groups is a split the user made, do not guess one
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000E", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "skipped", got.Action)
+		assert.Equal(t, "multiple_groups", got.Reason)
+		_, ok := groupOfSession(t, m, fresh.SessionID())
+		assert.False(t, ok)
+	})
+
+	t.Run("ungrouped_mates_open_one", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		dir := t.TempDir()
+		first := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+
+		// the directory's second launch groups with its ungrouped mate
+		second := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(second.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "created", got.Action)
+		assert.Equal(t, 2, got.Members)
+
+		grp, ok := groupOfSession(t, m, second.SessionID())
+		require.True(t, ok)
+		assert.Empty(t, grp.Name) // auto groups start unnamed
+		assert.ElementsMatch(t,
+			[]string{first.SessionID(), second.SessionID()}, grp.Members)
+
+		// a different workspace never joins in, and the row wrote through
+		_, ok = groupOfSession(t, m, parent.SessionID())
+		assert.False(t, ok)
+		assert.ElementsMatch(t, grp.Members, store.rowOf(grp.ID).Members)
+	})
+
+	t.Run("ended_mate_left_alone", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		mate := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+		endStub(t, m, mate)
+
+		// an ended row is not a session to group with any more
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		assert.Nil(t, m.inheritWorkspaceGroup(fresh.SessionID(), dir))
+		_, ok := groupOfSession(t, m, fresh.SessionID())
+		assert.False(t, ok)
+	})
+
+	t.Run("stored_membership_survives_resume", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		dir := t.TempDir()
+		mate := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+
+		outsider := chainStub(t, m, "01OTHERSESSION0000B")
+		g, err := m.GroupWith(t.Context(), parent.SessionID(), outsider.SessionID())
+		require.NoError(t, err)
+		before := store.rowOf(g.ID).UpdatedAt
+
+		// relaunching into another workspace keeps the registered membership:
+		// the launch never yanks a grouped session out of its group
+		assert.Nil(t, m.inheritWorkspaceGroup(parent.SessionID(), dir))
+
+		got, ok := groupOfSession(t, m, parent.SessionID())
+		require.True(t, ok)
+		assert.Equal(t, g.ID, got.ID)
+		assert.ElementsMatch(t,
+			[]string{parent.SessionID(), outsider.SessionID()}, got.Members)
+		_, ok = groupOfSession(t, m, mate.SessionID())
+		assert.False(t, ok)
+		assert.Equal(t, before, store.rowOf(g.ID).UpdatedAt) // nothing wrote through
+	})
+
+	t.Run("dissolved_directory_stays_dissolved", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, _ := newGroupFleet(t, store)
+		dir := t.TempDir()
+		a := chainStubWorkspace(t, m, "01MATEASESSION00000A", dir)
+		b := chainStubWorkspace(t, m, "01MATEBSESSION00000B", dir)
+		g, err := m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+
+		paused, err := m.DissolveGroup(t.Context(), g.ID, true)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Clean(dir), paused)
+
+		// the next launch in the dissolved directory stays ungrouped, and the
+		// skipped answer names the pause so the client can explain it
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "skipped", got.Action)
+		assert.Equal(t, "paused", got.Reason)
+		_, ok := groupOfSession(t, m, fresh.SessionID())
+		assert.False(t, ok)
+
+		// a manual group says auto-grouping may return there
+		_, err = m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+		fresh2 := chainStubWorkspace(t, m, "01FRESH2SESSION0000D", dir)
+		got = m.inheritWorkspaceGroup(fresh2.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "joined", got.Action)
+	})
+
+	t.Run("same_group_noop_keeps_pause", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		a := chainStubWorkspace(t, m, "01MATEASESSION00000A", dir)
+		b := chainStubWorkspace(t, m, "01MATEBSESSION00000B", dir)
+		c := chainStubWorkspace(t, m, "01MATECSESSION00000C", dir)
+		d := chainStubWorkspace(t, m, "01MATEDSESSION00000D", dir)
+		_, err := m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+		g2, err := m.GroupWith(t.Context(), c.SessionID(), d.SessionID())
+		require.NoError(t, err)
+		_, err = m.DissolveGroup(t.Context(), g2.ID, true)
+		require.NoError(t, err)
+		m.mu.Lock()
+		_, paused := m.autoGroupPaused[filepath.Clean(dir)]
+		m.mu.Unlock()
+		require.True(t, paused)
+
+		// dragging two sessions already in one group changes nothing, so the
+		// dissolve pause stands
+		_, err = m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+		m.mu.Lock()
+		_, paused = m.autoGroupPaused[filepath.Clean(dir)]
+		m.mu.Unlock()
+		assert.True(t, paused)
+
+		// a real join is a manual group, so auto-grouping may return
+		_, err = m.GroupWith(t.Context(), a.SessionID(), c.SessionID())
+		require.NoError(t, err)
+		m.mu.Lock()
+		_, paused = m.autoGroupPaused[filepath.Clean(dir)]
+		m.mu.Unlock()
+		assert.False(t, paused)
+	})
+
+	t.Run("last_member_removal_pauses", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		a := chainStubWorkspace(t, m, "01MATEASESSION00000A", dir)
+		b := chainStubWorkspace(t, m, "01MATEBSESSION00000B", dir)
+		_, err := m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+
+		paused, err := m.RemoveFromGroup(t.Context(), b.SessionID(), true)
+		require.NoError(t, err)
+		assert.Empty(t, paused) // one live member still holds the group
+		paused, err = m.RemoveFromGroup(t.Context(), a.SessionID(), true)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Clean(dir), paused) // the last member paused
+
+		// the next launch in that directory stays ungrouped
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "skipped", got.Action)
+		assert.Equal(t, "paused", got.Reason)
+	})
+
+	t.Run("last_live_removal_pauses", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		a := chainStubWorkspace(t, m, "01MATEASESSION00000A", dir)
+		b := chainStubWorkspace(t, m, "01MATEBSESSION00000B", dir)
+		_, err := m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+		endStub(t, m, b)
+
+		// the ended mate still holds a row, so only the live one counts
+		paused, err := m.RemoveFromGroup(t.Context(), a.SessionID(), true)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Clean(dir), paused)
+	})
+
+	t.Run("grouped_session_in_a_paused_directory_reports_no_skip", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		a := chainStubWorkspace(t, m, "01MATEASESSION00000A", dir)
+		b := chainStubWorkspace(t, m, "01MATEBSESSION00000B", dir)
+		_, err := m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+		m.mu.Lock()
+		m.autoGroupPaused[filepath.Clean(dir)] = struct{}{}
+		m.mu.Unlock()
+
+		// the membership still stands, so the pause is no skip to explain
+		assert.Nil(t, m.inheritWorkspaceGroup(a.SessionID(), dir))
+	})
+
+	t.Run("undo_dissolve_keeps_auto_grouping", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		a := chainStubWorkspace(t, m, "01MATEASESSION00000A", dir)
+		b := chainStubWorkspace(t, m, "01MATEBSESSION00000B", dir)
+		g, err := m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+
+		// the toast's undo reverts the grouping without opting the directory out
+		paused, err := m.DissolveGroup(t.Context(), g.ID, false)
+		require.NoError(t, err)
+		assert.Empty(t, paused)
+		m.mu.Lock()
+		_, still := m.autoGroupPaused[filepath.Clean(dir)]
+		m.mu.Unlock()
+		assert.False(t, still)
+
+		// so the next launch groups again
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "created", got.Action)
+	})
+
+	t.Run("resume_groups_the_session", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		a := chainStubWorkspace(t, m, "01MATEASESSION00000A", dir)
+		b := chainStubWorkspace(t, m, "01MATEBSESSION00000B", dir)
+		g, err := m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+		_, err = m.DissolveGroup(t.Context(), g.ID, true)
+		require.NoError(t, err)
+
+		// the paused directory stands the next launch down
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "skipped", got.Action)
+
+		// resuming from that toast clears the pause and groups the session now
+		got = m.ResumeAutoGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "created", got.Action)
+		assert.Equal(t, 3, got.Members)
+		m.mu.Lock()
+		_, paused := m.autoGroupPaused[filepath.Clean(dir)]
+		m.mu.Unlock()
+		assert.False(t, paused)
+		grp, ok := groupOfSession(t, m, fresh.SessionID())
+		require.True(t, ok)
+		assert.Equal(t, got.ID, grp.ID)
+	})
+
+	t.Run("paused_directory_survives_restart", func(t *testing.T) {
+		testutil.IsolateHome(t)
+		settings := newSettingsMemStore()
+		m := New(Options{
+			Log:          testLogger(),
+			PollInterval: testPoll,
+			BackoffBase:  testBackoff,
+			BackoffMax:   testBackoffHi,
+			GroupStore:   newMemGroupStore(),
+			SettingStore: settings,
+		})
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+		dir := t.TempDir()
+		a := chainStubWorkspace(t, m, "01MATEASESSION00000A", dir)
+		b := chainStubWorkspace(t, m, "01MATEBSESSION00000B", dir)
+		g, err := m.GroupWith(t.Context(), a.SessionID(), b.SessionID())
+		require.NoError(t, err)
+		_, err = m.DissolveGroup(t.Context(), g.ID, true)
+		require.NoError(t, err)
+		m.Stop()
+
+		// a fresh manager over the same settings store loads the pause
+		testutil.IsolateHome(t)
+		reborn := New(Options{
+			Log:          testLogger(),
+			PollInterval: testPoll,
+			BackoffBase:  testBackoff,
+			BackoffMax:   testBackoffHi,
+			GroupStore:   newMemGroupStore(),
+			SettingStore: settings,
+		})
+		reborn.Start(t.Context())
+		t.Cleanup(reborn.Stop)
+		mate := chainStubWorkspace(t, reborn, "01MATECSESSION00000C", dir)
+		got := reborn.inheritWorkspaceGroup(mate.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "skipped", got.Action)
+		assert.Equal(t, "paused", got.Reason)
+	})
+
+	t.Run("switch_off_stands_down", func(t *testing.T) {
+		store := newSettingsMemStore()
+		bin, _ := fakeNamerBin(t)
+		m, _ := newTestFleetWithSettings(t, store, bin)
+		dir := t.TempDir()
+		first := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+		second := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+
+		// the flip only stands down future launches, nothing reorganizes rows
+		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), false))
+		assert.Nil(t, m.inheritWorkspaceGroup(second.SessionID(), dir))
+		_, ok := groupOfSession(t, m, first.SessionID())
+		assert.False(t, ok)
+		_, ok = groupOfSession(t, m, second.SessionID())
+		assert.False(t, ok)
+
+		// flipping back on groups the next launch again
+		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), true))
+		third := chainStubWorkspace(t, m, "01THIRDSESSION0000D", dir)
+		got := m.inheritWorkspaceGroup(third.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "created", got.Action)
+		grp, ok := groupOfSession(t, m, third.SessionID())
+		require.True(t, ok)
+		assert.ElementsMatch(t,
+			[]string{first.SessionID(), second.SessionID(), third.SessionID()}, grp.Members)
+	})
+
+	t.Run("past_the_cap_leaves_ungrouped", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		first := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+		second := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		m.mu.Lock()
+		for i := range maxGroups {
+			m.newGroupLocked([]string{"01FILLER0000000" + string(rune('a'+i))})
+		}
+		m.mu.Unlock()
+
+		got := m.inheritWorkspaceGroup(second.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "skipped", got.Action)
+		assert.Equal(t, "too_many_groups", got.Reason)
+		_, ok := groupOfSession(t, m, second.SessionID())
+		assert.False(t, ok)
+		_, ok = groupOfSession(t, m, first.SessionID())
+		assert.False(t, ok)
+	})
+}
+
 func TestGroupUpdate(t *testing.T) {
 	t.Run("renames_recolors_and_clears", func(t *testing.T) {
 		store := newMemGroupStore()
@@ -532,10 +1003,14 @@ func TestGroupPrune(t *testing.T) {
 
 		g, err := m.GroupWith(t.Context(), parent.SessionID(), child.SessionID())
 		require.NoError(t, err)
-		require.NoError(t, m.RemoveFromGroup(t.Context(), child.SessionID()))
+		paused, err := m.RemoveFromGroup(t.Context(), child.SessionID(), true)
+		require.NoError(t, err)
+		assert.Empty(t, paused)
 		_, ok := m.Group(g.ID) // the live member still holds it
 		require.True(t, ok)
-		require.NoError(t, m.RemoveFromGroup(t.Context(), parent.SessionID()))
+		paused, err = m.RemoveFromGroup(t.Context(), parent.SessionID(), true)
+		require.NoError(t, err)
+		assert.Empty(t, paused) // these stubs carry no workspace to pause
 
 		_, ok = m.Group(g.ID)
 		assert.False(t, ok)
@@ -625,4 +1100,20 @@ func TestGroupPersistence(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, g.ID, got.ID)
 	assert.Equal(t, "kept name", got.Name)
+}
+
+// oneshotStubWorkspace stubs a transient cli-prompted run in one workspace:
+// the registry record and hello both mark it one-shot.
+func oneshotStubWorkspace(t *testing.T, m *Manager, sessionID, workspace string) *fleettest.Stub {
+	t.Helper()
+	f := fleettest.New(t, os.Getenv(paths.EnvHome), fleettest.Options{
+		SessionID: sessionID,
+		Oneshot:   true,
+	})
+	f.SetSnapshot(ctl.State{
+		Session: ctl.Session{ID: sessionID}, Workspace: workspace, Cwd: workspace,
+	})
+	f.WriteRegistry(t, os.Getpid(), time.Now())
+	waitForState(t, m, f.SessionID(), ChildOnline)
+	return f
 }

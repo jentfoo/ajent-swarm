@@ -7,6 +7,7 @@ import MobileSettings from './MobileSettings'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
+import { resetSettingsForTest } from '../state/settingsStore'
 
 // The full-screen global settings entry point: theme, the notification
 // permission and swarm's own settings live here, per-session agent settings
@@ -44,6 +45,7 @@ function renderSettings() {
 describe('MobileSettings', () => {
   beforeEach(() => {
     localStorage.clear()
+    resetSettingsForTest()
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL) => {
@@ -101,7 +103,9 @@ describe('MobileSettings', () => {
 
     renderSettings()
     const user = userEvent.setup()
-    await user.selectOptions(await screen.findByLabelText('Session titling model'), 'haiku')
+    const select = await screen.findByLabelText('Session titling model')
+    await vi.waitFor(() => expect(select).toBeEnabled())
+    await user.selectOptions(select, 'haiku')
 
     await vi.waitFor(() => {
       const calls = fetchSpy.mock.calls.filter(

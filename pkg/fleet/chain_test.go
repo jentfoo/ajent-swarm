@@ -1899,6 +1899,22 @@ func TestChainStopPolicy(t *testing.T) {
 	})
 }
 
+// stopAttempts counts one stub's /exit submit requests, refused ones included:
+// the retry bound and the seat policy both surface as attempt counts.
+func stopAttempts(f *fleettest.Stub) int {
+	n := 0
+	for _, req := range f.Received() {
+		if req.Method != ctl.MethodSubmit {
+			continue
+		}
+		var p ctl.SubmitParams
+		if json.Unmarshal(req.Params, &p) == nil && p.Line == stopLine {
+			n++
+		}
+	}
+	return n
+}
+
 func TestChainStopParentAfterDelivery(t *testing.T) {
 	t.Run("stops_the_parent_once_delivered", func(t *testing.T) {
 		m, parent := newChainFleet(t,
@@ -2079,6 +2095,63 @@ func TestChainStopParentAfterDelivery(t *testing.T) {
 		waitForState(t, m, child.SessionID(), ChildExited)
 	})
 
+	t.Run("retries_a_transient_refusal", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		// a dialog holding input or a full queue refuses the stop twice, then clears
+		parent.RefuseTimes(ctl.MethodSubmit, ctl.CodeBusy, "prompt queue full", 2)
+		exits := 0
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			if p.Line != stopLine {
+				return
+			}
+			exits++ // refused attempts land here too, only the third may end it
+			if exits >= 3 {
+				parent.Exit("stopped")
+			}
+		})
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "continue", StopParent: true})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainDone)
+
+		// the paced retries outlive the refusal window and still end the parent
+		waitForState(t, m, parent.SessionID(), ChildExited)
+		assert.GreaterOrEqual(t, exits, 3)
+	})
+
+	t.Run("gives_up_after_the_retry_bound", func(t *testing.T) {
+		m, parent := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		parent.Refuse(ctl.MethodSubmit, ctl.CodeBusy, "prompt queue full")
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "continue", StopParent: true})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainDone)
+
+		// every attempt runs, then the bound ends them and the parent stays up
+		require.Eventually(t, func() bool {
+			return stopAttempts(parent) >= chainStopAttempts
+		}, 10*chainWindow, chainTickEvery)
+		attempts := stopAttempts(parent)
+		require.Never(t, func() bool { return stopAttempts(parent) != attempts },
+			5*chainWindow, chainTickEvery)
+		require.Never(t, func() bool {
+			for _, s := range m.Sessions() {
+				if s.SessionID == parent.SessionID() && s.State == ChildExited {
+					return true
+				}
+			}
+			return false
+		}, 5*chainWindow, chainTickEvery)
+	})
+
 	t.Run("refused_stop_keeps_the_delivery", func(t *testing.T) {
 		m, parent := newChainFleet(t,
 			prompt(t, "01U1", "", "first question"),
@@ -2101,6 +2174,9 @@ func TestChainStopParentAfterDelivery(t *testing.T) {
 			}
 			return false
 		}, 3*chainWindow, chainTickEvery)
+		// and the policy refusal is never retried: one attempt, no storm
+		require.Never(t, func() bool { return stopAttempts(parent) != 1 },
+			5*chainWindow, chainTickEvery)
 	})
 
 	t.Run("keeps_the_parent_without_the_option", func(t *testing.T) {

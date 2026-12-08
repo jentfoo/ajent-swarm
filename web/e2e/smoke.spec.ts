@@ -231,14 +231,16 @@ test('the phone session fits its width through a waiting dialog', async ({ brows
 test('rail rows drag to group and chains inherit the color', async ({ page }) => {
   await signIn(page)
 
-  // two fresh launches join the earlier turn's session, so three rows ride the
-  // rail: the finished one reviews under Needs input, both fresh ones wait.
-  // Custom path is explicit because known workspaces preselect once sessions
-  // exist, and that reveal races the discovery poll on a slow runner
-  for (let i = 0; i < 2; i++) {
+  // two fresh launches ride the rail beside the earlier turn's session, so
+  // three rows total. Each launch targets its own empty directory: sessions
+  // run from one directory auto-group at launch, and a manual drag must stay
+  // the thing under test here. Custom path is explicit because known
+  // workspaces preselect once sessions exist, and that reveal races the
+  // discovery poll on a slow runner
+  for (const dir of [`${workspace}/drag-a`, `${workspace}/drag-b`]) {
     await page.getByRole('button', { name: 'Launch session' }).click()
     await page.getByLabel('Working directory').selectOption('')
-    await page.getByLabel('Directory path').fill(workspace)
+    await page.getByLabel('Directory path').fill(dir)
     await page.getByRole('button', { name: 'Launch', exact: true }).click()
     await expect(page).toHaveURL(/\/s\//, { timeout: 30_000 })
     await page.getByRole('link', { name: 'Sessions' }).click()
@@ -310,6 +312,76 @@ test('rail rows drag to group and chains inherit the color', async ({ page }) =>
       { timeout: 30_000 },
     )
     .toBe('3 dot(s), 1 hue(s)')
+})
+
+test('two launches from one directory announce and undo their auto group', async ({ page }) => {
+  await signIn(page)
+
+  const dir = `${workspace}/auto-group`
+  const launch = async () => {
+    await page.getByRole('button', { name: 'Launch session' }).click()
+    await page.getByLabel('Working directory').selectOption('')
+    await page.getByLabel('Directory path').fill(dir)
+    await page.getByRole('button', { name: 'Launch', exact: true }).click()
+    await expect(page).toHaveURL(/\/s\//, { timeout: 30_000 })
+    return page.url().split('/s/')[1]!
+  }
+
+  // the first launch has no mate, the second opens the group and announces it
+  const first = await launch()
+  await page.getByRole('link', { name: 'Sessions' }).click()
+  const second = await launch()
+
+  await expect(page.getByText(/Created a group with 2 sessions from/)).toBeVisible()
+  // the row reads as a warm notice, never a neutral surface
+  const edge = await page
+    .locator('.launch-toasts .toast')
+    .first()
+    .evaluate((el) => getComputedStyle(el).borderLeftColor)
+  const [red, , blue] = edge.match(/\d+/g)!.map(Number)
+  expect(red).toBeGreaterThan(blue)
+  // the launch stack hangs from the top, clear of the composer the way every
+  // other toast stack is
+  const launchToast = page.locator('.launch-toasts .toast').first()
+  const composer = page.locator('.composer')
+  await expect(composer).toBeVisible()
+  const [toastBox, composerBox] = await Promise.all([
+    launchToast.boundingBox(),
+    composer.boundingBox(),
+  ])
+  expect(toastBox).not.toBeNull()
+  expect(composerBox).not.toBeNull()
+  const clear =
+    toastBox!.y + toastBox!.height <= composerBox!.y ||
+    composerBox!.y + composerBox!.height <= toastBox!.y ||
+    toastBox!.x + toastBox!.width <= composerBox!.x ||
+    composerBox!.x + composerBox!.width <= toastBox!.x
+  expect(clear).toBe(true)
+  // the stack is centered: the row's midpoint sits on the viewport's
+  const viewport = page.viewportSize()!
+  expect(Math.abs(toastBox!.x + toastBox!.width / 2 - viewport.width / 2)).toBeLessThan(8)
+
+  await page.getByRole('button', { name: 'Undo' }).click()
+  await expect(page.getByText(/Created a group with 2 sessions from/)).toHaveCount(0)
+  // reverting one grouping is not an opt-out: no pause confirmation follows
+  await expect(page.getByText(/Auto-grouping is paused for/)).toHaveCount(0)
+
+  // the undo dissolved the group, both rows read ungrouped again
+  await page.goto(`${url}/focused`)
+  for (const id of [first, second]) {
+    const row = page.locator(`.rail-row[data-session-id="${id}"]`)
+    await expect(row).toBeVisible({ timeout: 30_000 })
+    await expect(row.locator('.group-dot')).toHaveCount(0)
+  }
+
+  // the directory still groups: a third launch announces a fresh auto group
+  await page.getByRole('link', { name: 'Sessions' }).click()
+  await launch()
+  await expect(page.getByText(/Created a group with 3 sessions from/)).toBeVisible()
+  // undoing that one reverts it too, and leaves the later editor smoke its own
+  // group to dissolve
+  await page.getByRole('button', { name: 'Undo' }).click()
+  await expect(page.getByText(/Created a group with 3 sessions from/)).toHaveCount(0)
 })
 
 test("the dot's editor renames, recolors and dissolves a group", async ({ page }) => {

@@ -182,7 +182,20 @@ export interface HeartbeatFrame {
   type: 'heartbeat'
 }
 
-export type ServerFrame = InitFrame | EventFrame | ChildFrame | ErrorFrame | HeartbeatFrame
+// NoticeFrame broadcasts a swarm-side change no single session's stream
+// carries, so every open browser hears it without subscribing: today the
+// automatic directory group an adopted external opened or joined, which has
+// no launch response to report through.
+export interface NoticeFrame {
+  type: 'notice'
+  kind: string // "group"
+  sessionId?: string
+  workspace?: string
+  group?: LaunchGroup
+}
+
+export type ServerFrame =
+  InitFrame | EventFrame | ChildFrame | NoticeFrame | ErrorFrame | HeartbeatFrame
 
 // --- REST payload shapes ---
 
@@ -581,6 +594,9 @@ export interface LaunchRequest {
   model?: string
   permission?: string
   commandPrefix?: string
+  // autoGroup overrides the swarm-level launch grouping switch for one
+  // launch. Omit it to follow the setting.
+  autoGroup?: boolean
 }
 
 // ModelListing is GET /api/sessions/{id}/models, the models.get registry with
@@ -591,9 +607,12 @@ export interface ModelListing {
 }
 
 // GlobalSettings is GET /api/settings, swarm's own persisted settings: the
-// model the one-shot session titler runs with, empty for the default.
+// model the one-shot session titler runs with, empty for the default, and
+// whether launches group by workspace. An absent field reads as on, the
+// server default.
 export interface GlobalSettings {
   titleModel: string
+  autoGroup?: boolean
 }
 
 export interface ToolSetReply {
@@ -639,9 +658,38 @@ export interface SettingSetReply {
   row: SettingRow // the row after the change, menus re-render from it
 }
 
+// LaunchGroup reports the directory group a launch opened or joined, or the
+// rule that left it ungrouped, so the client can announce it and offer an
+// undo or an explanation.
+export type LaunchGroupReason = 'paused' | 'multiple_groups' | 'cross_directory' | 'too_many_groups'
+
+export interface LaunchGroup {
+  id: string
+  name?: string // absent for auto-created groups
+  action: 'created' | 'joined' | 'skipped'
+  reason?: LaunchGroupReason
+  members: number
+}
+
 export interface LaunchResult {
   sessionId: string
   pid: number
   workspace: string
   logPath: string
+  group?: LaunchGroup
+}
+
+// GroupPauseReply is DELETE /api/groups/{id} and DELETE
+// /api/sessions/{id}/group: the workspace whose auto-grouping the mutation
+// paused, absent when the group spanned several or no member was live. The
+// grouping toast's undo sends pause=0, so its reply never carries one.
+export interface GroupPauseReply {
+  pausedWorkspace?: string
+}
+
+// AutoGroupResumeReply is POST /api/settings/auto-group/resume: the grouping
+// resuming performed for the named session, absent when it already ended or
+// the directory still cannot group.
+export interface AutoGroupResumeReply {
+  group?: LaunchGroup
 }

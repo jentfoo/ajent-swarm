@@ -25,7 +25,7 @@ export const attachPacing = { retryMs: 100, retries: 20 }
 async function chainAfterLaunch(
   parentId: string,
   childId: string,
-  prompts: { finalPrompt: string; childPrompt: string; command?: string },
+  prompts: { finalPrompt: string; childPrompt: string; command?: string; stopParent?: boolean },
 ): Promise<Chain> {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -50,6 +50,8 @@ export interface QueueFollowForm {
   setStartPrompt: (v: string) => void
   command: string
   setCommand: (v: string) => void
+  stopParent: boolean
+  setStopParent: (v: boolean) => void
   // launch facts for the follow-up session, the shared launch form fields
   workspaceChoice: string
   setWorkspaceChoice: (choice: string) => void
@@ -68,8 +70,9 @@ export interface QueueFollowForm {
 // useQueueFollowForm drives one follow-up draft: the optional final prompt
 // runs on the parent, the required start prompt rides the new session's
 // handoff line, and the optional command folds its output ahead of that line.
-// Submit launches the session into the picked workspace, then chains it
-// behind the parent. onDone fires after both calls land.
+// The stop-parent option ends the parent once the child line lands. Submit
+// launches the session into the picked workspace, then chains it behind the
+// parent. onDone fires after both calls land.
 export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void): QueueFollowForm {
   const { sessions, refreshSessions, refreshAttention } = useSwarm()
   const { rememberChain } = useWorkspace()
@@ -80,6 +83,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
   const [finalPrompt, setFinalPrompt] = useState('')
   const [startPrompt, setStartPrompt] = useState('')
   const [command, setCommand] = useState('')
+  const [stopParent, setStopParent] = useState(false)
   const [workspaceChoice, setWorkspaceChoice] = useState('')
   const [customWorkspace, setCustomWorkspace] = useState('')
   const [model, setModel] = useState('')
@@ -98,6 +102,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
       setFinalPrompt('')
       setStartPrompt('')
       setCommand('')
+      setStopParent(false)
       // the follow-up continues in the parent's directory by default
       const parent = sessions.find((s) => s.sessionId === draft.parentId)
       const parentWorkspace = parent?.workspace ?? ''
@@ -139,6 +144,9 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
         mode: 'new',
         workspace: ws,
         model: model.trim() === '' ? undefined : model,
+        // the chain link groups the child, a directory group here would only
+        // exist for the moment before the link moves it
+        autoGroup: false,
       })
       launched = res.sessionId
       // the stored title wins over the auto-namer, so a name typed here labels
@@ -151,6 +159,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
         finalPrompt: finalPrompt.trim(),
         childPrompt: trimmedStart,
         command: trimmedCommand === '' ? undefined : trimmedCommand,
+        stopParent: stopParent || undefined,
       })
       rememberChain(chain)
       onDone()
@@ -190,6 +199,8 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
     setStartPrompt,
     command,
     setCommand,
+    stopParent,
+    setStopParent,
     workspaceChoice,
     setWorkspaceChoice,
     customWorkspace,
@@ -203,6 +214,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
       finalPrompt !== '' ||
       startPrompt !== '' ||
       command !== '' ||
+      stopParent ||
       workspaceChoice !== '' ||
       customWorkspace.trim() !== initialWorkspace ||
       model !== '',

@@ -1,6 +1,7 @@
 import { BrowserRouter, Route, Routes } from 'react-router'
 
 import { AuthProvider } from './providers/auth'
+import { LaunchToastProvider } from './providers/launchToasts'
 import { SwarmProvider } from './providers/swarm'
 import { WorkspaceProvider } from './providers/workspace'
 import { ChainDialog } from './workspace/ChainDialog'
@@ -35,13 +36,15 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <SwarmProvider>
-          <WorkspaceProvider>
-            <Routes>
-              <Route path="/login" element={<LoginScreen />} />
-              <Route path="*" element={<AuthGate />} />
-            </Routes>
-            <DraftSurfaces />
-          </WorkspaceProvider>
+          <LaunchToastProvider>
+            <WorkspaceProvider>
+              <Routes>
+                <Route path="/login" element={<LoginScreen />} />
+                <Route path="*" element={<AuthGate />} />
+              </Routes>
+              <DraftSurfaces />
+            </WorkspaceProvider>
+          </LaunchToastProvider>
         </SwarmProvider>
       </AuthProvider>
     </BrowserRouter>

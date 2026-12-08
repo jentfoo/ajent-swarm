@@ -85,6 +85,45 @@ func TestSettings(t *testing.T) {
 		assert.ErrorIs(t, m.SetTitleModel(t.Context(), "m"), ErrNoSettingStore)
 	})
 
+	t.Run("auto_group_roundtrip", func(t *testing.T) {
+		store := newSettingsMemStore()
+		bin, _ := fakeNamerBin(t)
+		m, _ := newTestFleetWithSettings(t, store, bin)
+
+		assert.True(t, m.AutoGroupLaunches()) // the store starts empty, on by default
+
+		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), false))
+		assert.False(t, m.AutoGroupLaunches())
+		assert.Equal(t, map[string]string{SettingKeyAutoGroup: "0"}, store.snapshot())
+
+		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), true))
+		assert.True(t, m.AutoGroupLaunches())
+		// turning on also clears the per-directory pauses, an empty set rides as []
+		assert.Equal(t, map[string]string{
+			SettingKeyAutoGroup:       "1",
+			SettingKeyAutoGroupPaused: "[]",
+		}, store.snapshot())
+	})
+
+	t.Run("auto_group_off_survives_restart", func(t *testing.T) {
+		store := newSettingsMemStore()
+		bin, _ := fakeNamerBin(t)
+		m, _ := newTestFleetWithSettings(t, store, bin)
+		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), false))
+
+		// a fresh manager over the same store loads the switch at Start
+		reborn, _ := newTestFleetWithSettings(t, store, bin)
+		assert.False(t, reborn.AutoGroupLaunches())
+	})
+
+	t.Run("auto_group_needs_store", func(t *testing.T) {
+		testutil.IsolateHome(t)
+		m := New(Options{Log: testLogger(), PollInterval: testPoll,
+			BackoffBase: testBackoff, BackoffMax: testBackoffHi})
+
+		assert.ErrorIs(t, m.SetAutoGroupLaunches(t.Context(), false), ErrNoSettingStore)
+	})
+
 	t.Run("namer_runs_configured_model", func(t *testing.T) {
 		logPath := filepath.Join(t.TempDir(), "namer-args.log")
 		store := newSettingsMemStore()

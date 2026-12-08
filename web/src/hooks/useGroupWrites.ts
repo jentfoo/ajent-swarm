@@ -5,7 +5,9 @@ import { describeError } from '../api/errors'
 import { groupsApi, sessions as sessionAPI } from '../api/endpoints'
 import type { Toasts } from './Toasts'
 import { useToasts } from './useToasts'
+import { useAuth } from '../providers/auth'
 import { useSwarm } from '../providers/swarm'
+import { tildePath } from '../session/names'
 
 // useGroupWrites is the one grouping write path every surface shares: the
 // drop's join-or-merge and the editor's rename, recolor, remove and dissolve.
@@ -25,6 +27,7 @@ export interface GroupWrites {
 
 export function useGroupWrites(): GroupWrites {
   const { refreshSessions, refreshAttention } = useSwarm()
+  const { home } = useAuth()
   const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToasts()
 
   const run = useCallback(
@@ -52,19 +55,39 @@ export function useGroupWrites(): GroupWrites {
       run('Recoloring the group failed.', () => groupsApi.update(groupId, { color })),
     [run],
   )
+  const announcePause = useCallback(
+    (paused: string | undefined) => {
+      if (paused === undefined || paused === '') return
+      pushToast(
+        `Auto-grouping paused for ${tildePath(paused, home)}. Group sessions manually to resume.`,
+      )
+    },
+    [pushToast, home],
+  )
+
   const removeMember = useCallback(
     (sessionId: string, done?: () => void) =>
       run(
         'Removing the session from its group failed.',
-        () => groupsApi.removeMember(sessionId),
+        async () => {
+          const reply = await groupsApi.removeMember(sessionId)
+          announcePause(reply?.pausedWorkspace)
+        },
         done,
       ),
-    [run],
+    [run, announcePause],
   )
   const dissolve = useCallback(
     (groupId: string, done?: () => void) =>
-      run('Dissolving the group failed.', () => groupsApi.dissolve(groupId), done),
-    [run],
+      run(
+        'Dissolving the group failed.',
+        async () => {
+          const reply = await groupsApi.dissolve(groupId)
+          announcePause(reply?.pausedWorkspace)
+        },
+        done,
+      ),
+    [run, announcePause],
   )
 
   return {

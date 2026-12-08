@@ -27,6 +27,10 @@ const (
 // hbPingEvery is a var so tests can shorten the liveness cadence.
 var hbPingEvery = defaultPingEvery
 
+// noticeQueue buffers broadcast notices behind one browser. Overflow drops
+// the toast, never the session: fail-open like every other stream queue.
+const noticeQueue = 16
+
 // upgrader admits same-origin handshakes only. Auth ran in the middleware,
 // and session cookies are SameSite=Lax, so a cross-origin browser page can
 // neither read nor attach.
@@ -53,8 +57,9 @@ type streamConn struct {
 	done chan struct{}
 	once sync.Once
 
-	mu   sync.Mutex
-	subs map[string]*fleet.Subscription
+	mu           sync.Mutex
+	subs         map[string]*fleet.Subscription
+	noticeCancel func() // unregisters the broadcast sink, nil before registration
 }
 
 // handleStream upgrades and serves /api/stream until either side drops.
@@ -70,13 +75,23 @@ func (s *apiServer) handleStream(w http.ResponseWriter, r *http.Request) {
 		done: make(chan struct{}),
 		subs: make(map[string]*fleet.Subscription),
 	}
-	go sc.writePump()
+	notices := make(chan []byte, noticeQueue)
+	sc.noticeCancel = s.fleet.OnNotice(func(frame []byte) {
+		select {
+		case notices <- frame:
+		default: // a stalled browser drops its own toast, the conn stays open
+		}
+	})
+	go sc.writePump(notices)
 	sc.readPump()
 }
 
 // fail tears the connection down once, every blocked path unwinds through it.
 func (sc *streamConn) fail() {
 	sc.once.Do(func() {
+		if sc.noticeCancel != nil {
+			sc.noticeCancel()
+		}
 		close(sc.done)
 		_ = sc.ws.Close()
 	})
@@ -203,8 +218,9 @@ func (sc *streamConn) teardown() {
 	}
 }
 
-// writePump owns the socket's writes: subscriber frames and the heartbeat.
-func (sc *streamConn) writePump() {
+// writePump owns the socket's writes: subscriber frames, broadcast notices
+// and the heartbeat.
+func (sc *streamConn) writePump(notices <-chan []byte) {
 	ticker := time.NewTicker(hbPingEvery)
 	defer func() {
 		ticker.Stop()
@@ -216,6 +232,11 @@ func (sc *streamConn) writePump() {
 		case <-sc.done:
 			return
 		case frame := <-sc.send:
+			_ = sc.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
+			if err := sc.ws.WriteMessage(websocket.TextMessage, frame); err != nil {
+				return
+			}
+		case frame := <-notices:
 			_ = sc.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
 			if err := sc.ws.WriteMessage(websocket.TextMessage, frame); err != nil {
 				return

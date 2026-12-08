@@ -1169,3 +1169,47 @@ func TestEmptyRunProof(t *testing.T) {
 		assert.True(t, m.emptyRun(cp))
 	})
 }
+
+func TestLaunchWorkspaceGroup(t *testing.T) {
+	env := newLaunchEnv(t, true)
+	wsA := launchWorkspace(t, env.home)
+
+	// two launches from one directory group; a third elsewhere stays out
+	t.Setenv("STUB_CHILD_MODE", "serve")
+	setStubRecord(t, env.home, "01LAUNCHONE0000000A")
+	res1, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: wsA})
+	require.NoError(t, err)
+	assert.Nil(t, res1.Group) // a lone launch opens no group
+
+	setStubRecord(t, env.home, "01LAUNCHTWO0000000B")
+	res2, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: wsA})
+	require.NoError(t, err)
+	require.NotNil(t, res2.Group)
+	assert.Equal(t, "created", res2.Group.Action) // the first launch stayed ungrouped
+	assert.Equal(t, 2, res2.Group.Members)
+
+	g1, ok := groupOfSession(t, env.m, res1.SessionID)
+	require.True(t, ok)
+	g2, ok := groupOfSession(t, env.m, res2.SessionID)
+	require.True(t, ok)
+	assert.Equal(t, g1.ID, g2.ID)
+	assert.Equal(t, g1.ID, res2.Group.ID)
+	assert.ElementsMatch(t, []string{res1.SessionID, res2.SessionID}, g1.Members)
+
+	wsB := filepath.Join(env.home, "workspace-b")
+	require.NoError(t, os.MkdirAll(wsB, 0o700))
+	setStubRecord(t, env.home, "01LAUNCHTHREE00000C")
+	res3, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: wsB})
+	require.NoError(t, err)
+	assert.Nil(t, res3.Group)
+	_, ok = groupOfSession(t, env.m, res3.SessionID)
+	assert.False(t, ok)
+
+	// a caller can stand one launch down, the way the scheduler does
+	setStubRecord(t, env.home, "01LAUNCHFOUR00000D")
+	res4, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: wsA, AutoGroup: ptr(false)})
+	require.NoError(t, err)
+	assert.Nil(t, res4.Group)
+	_, ok = groupOfSession(t, env.m, res4.SessionID)
+	assert.False(t, ok)
+}

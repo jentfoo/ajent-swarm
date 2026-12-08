@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -280,15 +281,19 @@ func (m *Manager) GroupWith(_ context.Context, anchor, other string) (Group, err
 
 	anchorGroup, otherGroup := m.groupOf[anchor], m.groupOf[other]
 	var run *groupRun
+	changed := false
 	switch {
 	case anchorGroup != "" && anchorGroup == otherGroup:
 		run = m.groups[anchorGroup] // already one group: no write
 	case anchorGroup != "" && otherGroup != "":
 		run = m.mergeGroupsLocked(anchorGroup, otherGroup)
+		changed = true
 	case anchorGroup != "":
 		run = m.joinGroupLocked(anchorGroup, []string{other})
+		changed = true
 	case otherGroup != "":
 		run = m.joinGroupLocked(otherGroup, []string{anchor})
+		changed = true
 	default:
 		if len(m.groups) >= maxGroups {
 			return Group{}, ErrTooManyGroups
@@ -296,9 +301,14 @@ func (m *Manager) GroupWith(_ context.Context, anchor, other string) (Group, err
 		members := []string{anchor, other}
 		slices.Sort(members) // id order, the same one the store reads back
 		run = m.newGroupLocked(members)
+		changed = true
 	}
 	// every mutation prunes: a merge that empties the source, or a join that
 	// leaves the former group behind, reclaims it at once
+	if changed {
+		// a real manual group says auto may return, a same-group no-op does not
+		m.resumeAutoGroupLocked(anchor, other)
+	}
 	m.pruneGroupsWithLocked(listed, live)
 	return run.snapshot(), nil
 }
@@ -332,31 +342,119 @@ func (m *Manager) UpdateGroup(_ context.Context, id string, p GroupPatch) (Group
 }
 
 // RemoveFromGroup clears one session's membership, a no-op when the session
-// is ungrouped.
-func (m *Manager) RemoveFromGroup(_ context.Context, sessionID string) error {
+// is ungrouped. Removing the last live member pauses auto-grouping for that
+// workspace when pauseAutoGroup is set, the same way dissolving the group
+// would, so the removal stays removed across the next launch. The grouping
+// toast's undo clears it instead: reverting one grouping is not an opt-out.
+func (m *Manager) RemoveFromGroup(
+	_ context.Context, sessionID string, pauseAutoGroup bool,
+) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.groupOf[sessionID] == "" {
-		return nil
+	run := m.groups[m.groupOf[sessionID]]
+	if run == nil {
+		return "", nil
+	}
+	listed, live := m.listingLocked()
+	// ended members keep a group's row without keeping it alive, so the
+	// removal only counts the live ones it leaves behind
+	lastLive := true
+	for _, member := range run.g.Members {
+		if member != sessionID && live[member] {
+			lastLive = false
+			break
+		}
+	}
+	var paused string
+	if lastLive && pauseAutoGroup {
+		paused = m.pauseAutoGroupLocked(run, live)
 	}
 	m.dropMemberLocked(sessionID)
 	m.persistMembersLocked("", []string{sessionID})
-	m.pruneGroupsLocked() // a remove that empties the group reclaims it
-	return nil
+	m.pruneGroupsWithLocked(listed, live) // a remove that empties the group reclaims it
+	return paused, nil
 }
 
-// DissolveGroup deletes one group and every membership row.
-func (m *Manager) DissolveGroup(_ context.Context, id string) error {
+// DissolveGroup deletes one group and every membership row, pausing
+// auto-grouping for the one workspace its live members shared when
+// pauseAutoGroup is set, so a dissolved directory group stays dissolved across
+// the next launch. The grouping toast's undo clears it instead.
+func (m *Manager) DissolveGroup(
+	_ context.Context, id string, pauseAutoGroup bool,
+) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, ok := m.groups[id]; !ok {
-		return ErrGroupNotFound
+	run, ok := m.groups[id]
+	if !ok {
+		return "", ErrGroupNotFound
+	}
+	_, live := m.listingLocked()
+	var paused string
+	if pauseAutoGroup {
+		paused = m.pauseAutoGroupLocked(run, live)
 	}
 	m.unregisterGroupLocked(id)
 	m.dropGroupLocked(id)
-	return nil
+	return paused, nil
+}
+
+// pauseAutoGroupLocked records the one workspace a dissolved group's live
+// members share, empty when they span several or none is live. mu must be
+// held.
+func (m *Manager) pauseAutoGroupLocked(run *groupRun, live map[string]bool) string {
+	workspaces := m.workspacesLocked()
+	shared := ""
+	for _, member := range run.g.Members {
+		if !live[member] {
+			continue
+		}
+		raw := strings.TrimSpace(workspaces[member])
+		if raw == "" {
+			return ""
+		}
+		ws := filepath.Clean(raw)
+		if shared == "" {
+			shared = ws
+		} else if shared != ws {
+			return ""
+		}
+	}
+	if shared == "" {
+		return ""
+	}
+	if m.autoGroupPaused == nil {
+		m.autoGroupPaused = make(map[string]struct{})
+	}
+	m.autoGroupPaused[shared] = struct{}{}
+	m.persistAutoGroupPausedLocked()
+	return shared
+}
+
+// resumeAutoGroupLocked clears the directory pause for the workspaces of the
+// named sessions, so a manual group says auto-grouping may return there. mu
+// must be held.
+func (m *Manager) resumeAutoGroupLocked(sessionIDs ...string) {
+	if len(m.autoGroupPaused) == 0 {
+		return
+	}
+	workspaces := m.workspacesLocked()
+	changed := false
+	for _, id := range sessionIDs {
+		raw := strings.TrimSpace(workspaces[id])
+		if raw == "" {
+			continue
+		}
+		ws := filepath.Clean(raw)
+		if _, ok := m.autoGroupPaused[ws]; ok {
+			delete(m.autoGroupPaused, ws)
+			changed = true
+		}
+	}
+	if changed {
+		m.persistAutoGroupPausedLocked()
+	}
 }
 
 // Group reads one record by id, false for an unknown group.
@@ -492,7 +590,8 @@ func (m *Manager) inheritChainGroup(parent, child string) {
 	default:
 		m.joinGroupLocked(target, following) // ones already inside stay put
 	}
-	m.pruneGroupsLocked() // a move that empties the child's former group reclaims it
+	m.resumeAutoGroupLocked(parent, child) // a chain is a manual grouping too
+	m.pruneGroupsLocked()                  // a move that empties the child's former group reclaims it
 }
 
 // chainDescendantsLocked returns every session reachable from start through
@@ -518,4 +617,203 @@ func (m *Manager) chainDescendantsLocked(start string) []string {
 		}
 	}
 	return out
+}
+
+// workspacesLocked maps every listed session onto its workspace, actors first
+// then child and external records, from the same sources Sessions() serves.
+// mu must be held.
+func (m *Manager) workspacesLocked() map[string]string {
+	out := make(map[string]string, len(m.actors)+len(m.children))
+	for _, a := range m.actors {
+		if st := a.status.Load(); st != nil {
+			if ws := strings.TrimSpace(st.Workspace); ws != "" {
+				out[a.key.sessionID] = ws
+			}
+		}
+	}
+	note := func(rec ChildRecord) {
+		if rec.SessionID == "" || rec.Workspace == "" {
+			return
+		}
+		if _, ok := out[rec.SessionID]; !ok { // a live row carries the fresher facts
+			out[rec.SessionID] = rec.Workspace
+		}
+	}
+	for _, cp := range m.children {
+		note(cp.rec)
+	}
+	for _, rec := range m.externals {
+		note(rec)
+	}
+	return out
+}
+
+// oneshotsLocked maps every listed session onto its one-shot flag, actors
+// first then child and external records, from the same sources listingLocked
+// serves. mu must be held.
+func (m *Manager) oneshotsLocked() map[string]bool {
+	out := make(map[string]bool, len(m.actors)+len(m.children))
+	for _, a := range m.actors {
+		if st := a.status.Load(); st != nil {
+			out[a.key.sessionID] = st.Oneshot
+		}
+	}
+	note := func(rec ChildRecord) {
+		if rec.SessionID == "" {
+			return
+		}
+		if _, ok := out[rec.SessionID]; !ok { // a live row carries the fresher facts
+			out[rec.SessionID] = rec.Oneshot
+		}
+	}
+	for _, cp := range m.children {
+		note(cp.rec)
+	}
+	for _, rec := range m.externals {
+		note(rec)
+	}
+	return out
+}
+
+// inheritWorkspaceGroup folds a freshly launched session beside the live
+// sessions of its workspace. A directory with exactly one group takes the
+// launch in, ungrouped mates open a group over all of them, and a directory
+// holding several groups leaves the launch ungrouped rather than guessing.
+// A group whose live members span other directories is not the directory's
+// group, so a manual cross-directory group never absorbs a launch. One-shot
+// runs stay outside directory grouping entirely: a transient cli prompt
+// neither joins, anchors nor counts toward one. A skipped launch answers why,
+// so the client can explain a switch that stood down.
+// Runs at launch only, so a restart never re-applies it.
+func (m *Manager) inheritWorkspaceGroup(sessionID, workspace string) *LaunchGroup {
+	workspace = strings.TrimSpace(workspace)
+	if sessionID == "" || workspace == "" {
+		return nil
+	}
+	workspace = filepath.Clean(workspace)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if !m.autoGroup {
+		return nil // the focused-rail switch stands down new directory groups
+	}
+	// a registered membership still stands: most plausibly the resume of a
+	// grouped session, never yanked into its directory's group instead, and
+	// never reported as a skip the rules did not reach
+	if _, ok := m.groups[m.groupOf[sessionID]]; ok {
+		return nil
+	}
+	if _, paused := m.autoGroupPaused[workspace]; paused {
+		return &LaunchGroup{Action: launchGroupSkipped, Reason: "paused"}
+	}
+	listed, live := m.listingLocked()
+	if !listed[sessionID] || !live[sessionID] {
+		return nil // a run that already died cannot keep a group alive either
+	}
+	// one-shot runs are transient cli prompts: they never group themselves,
+	// so an adopted one neither churns the directory's group nor announces it
+	oneshot := m.oneshotsLocked()
+	if oneshot[sessionID] {
+		return nil
+	}
+	workspaces := m.workspacesLocked()
+
+	candidates := make(map[string]struct{})
+	var mates []string
+	for id, ws := range workspaces {
+		if id == sessionID || !live[id] || oneshot[id] || filepath.Clean(ws) != workspace {
+			continue // only live same-workspace sessions group a launch
+		}
+		groupID := m.groupOf[id]
+		if groupID == "" {
+			mates = append(mates, id)
+			continue
+		}
+		candidates[groupID] = struct{}{}
+	}
+
+	var target *groupRun
+	for groupID := range candidates {
+		run := m.groups[groupID]
+		if run == nil || !m.groupMatchesWorkspaceLocked(run, workspace, workspaces, live, oneshot) {
+			continue // a cross-directory group is not the directory's group
+		}
+		if target != nil {
+			// several directory groups: do not guess which one the user meant
+			m.log.Info("launch left ungrouped, its directory holds several groups",
+				"session", sessionID, "workspace", workspace)
+			return &LaunchGroup{Action: launchGroupSkipped, Reason: "multiple_groups"}
+		}
+		target = run
+	}
+
+	switch {
+	case target != nil:
+		run := m.joinGroupLocked(target.g.ID, []string{sessionID})
+		count := m.liveWorkspaceMembersLocked(run, workspace, workspaces, live, oneshot)
+		m.log.Info("launch joined its workspace group", "group", run.g.ID,
+			"session", sessionID, "workspace", workspace)
+		m.pruneGroupsWithLocked(listed, live)
+		return &LaunchGroup{ID: run.g.ID, Name: run.g.Name, Action: launchGroupJoined, Members: count}
+	case len(mates) > 0:
+		if len(m.groups) >= maxGroups {
+			m.log.Warn("workspace group not created", "session", sessionID,
+				"reason", ErrTooManyGroups.Error())
+			return &LaunchGroup{Action: launchGroupSkipped, Reason: "too_many_groups"}
+		}
+		members := slices.Sorted(maps.Keys(bulk.SliceToSet(append([]string{sessionID}, mates...))))
+		run := m.newGroupLocked(members)
+		count := m.liveWorkspaceMembersLocked(run, workspace, workspaces, live, oneshot)
+		m.log.Info("launch opened a workspace group", "group", run.g.ID,
+			"session", sessionID, "workspace", workspace)
+		m.pruneGroupsWithLocked(listed, live)
+		return &LaunchGroup{ID: run.g.ID, Name: run.g.Name, Action: launchGroupCreated, Members: count}
+	case len(candidates) > 0:
+		// the directory's only group spans other directories and no ungrouped
+		// mate is left to open a directory group with
+		return &LaunchGroup{Action: launchGroupSkipped, Reason: "cross_directory"}
+	default:
+		return nil
+	}
+}
+
+// liveWorkspaceMembersLocked counts a group's live members running in the
+// given workspace, the count an announcement reports. One-shot members never
+// count: they leave before the group settles. mu must be held.
+func (m *Manager) liveWorkspaceMembersLocked(
+	run *groupRun, workspace string, workspaces map[string]string, live, oneshot map[string]bool,
+) int {
+	count := 0
+	for _, member := range run.g.Members {
+		if !live[member] || oneshot[member] {
+			continue
+		}
+		if filepath.Clean(strings.TrimSpace(workspaces[member])) == workspace {
+			count++
+		}
+	}
+	return count
+}
+
+// groupMatchesWorkspaceLocked reports whether every live member of one group
+// runs in the given workspace, with at least one live non-one-shot member to
+// its name. A group with an ended outsider still reads as the directory's, a
+// live one does not. One-shot members never qualify: a transient cli prompt
+// cannot anchor a directory's group on its own. mu must be held.
+func (m *Manager) groupMatchesWorkspaceLocked(
+	run *groupRun, workspace string, workspaces map[string]string, live, oneshot map[string]bool,
+) bool {
+	matched := false
+	for _, member := range run.g.Members {
+		if !live[member] || oneshot[member] {
+			continue
+		}
+		ws := filepath.Clean(strings.TrimSpace(workspaces[member]))
+		if ws == "" || ws != workspace {
+			return false
+		}
+		matched = true
+	}
+	return matched
 }

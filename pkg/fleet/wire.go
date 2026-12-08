@@ -8,6 +8,7 @@ const (
 	FrameInit      = "init"
 	FrameEvent     = "event"
 	FrameChild     = "child"
+	FrameNotice    = "notice"
 	FrameError     = "error"
 	FrameHeartbeat = "heartbeat"
 
@@ -81,6 +82,18 @@ type ErrorFrame struct {
 	SessionID string `json:"sessionId,omitempty"`
 	Code      string `json:"code"`
 	Message   string `json:"message,omitempty"`
+}
+
+// NoticeFrame broadcasts a swarm-side change no single session's stream
+// carries, so every open browser hears it without subscribing: today the
+// automatic directory group an adopted external opened or joined, which has
+// no launch response to report through.
+type NoticeFrame struct {
+	Type      string       `json:"type"`
+	Kind      string       `json:"kind"` // "group"
+	SessionID string       `json:"sessionId,omitempty"`
+	Workspace string       `json:"workspace,omitempty"`
+	Group     *LaunchGroup `json:"group,omitempty"`
 }
 
 // HeartbeatFrame is the periodic liveness signal every open stream receives.

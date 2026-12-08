@@ -17,7 +17,7 @@ describe('useToasts', () => {
     act(() => result.current.pushToast('gone soon'))
     expect(result.current.toasts).toHaveLength(1)
 
-    act(() => vi.advanceTimersByTime(5_999))
+    act(() => vi.advanceTimersByTime(7_999))
     expect(result.current.toasts).toHaveLength(1)
     act(() => vi.advanceTimersByTime(1))
     expect(result.current.toasts).toHaveLength(0)
@@ -29,7 +29,7 @@ describe('useToasts', () => {
     act(() => vi.advanceTimersByTime(3_000))
     act(() => result.current.pushToast('second'))
 
-    act(() => vi.advanceTimersByTime(3_001))
+    act(() => vi.advanceTimersByTime(5_001))
     expect(result.current.toasts.map((t) => t.text)).toEqual(['second'])
 
     act(() => vi.advanceTimersByTime(2_998))
@@ -56,7 +56,7 @@ describe('useToasts', () => {
     act(() => {
       for (let i = 0; i < 4; i++) result.current.pushToast(`toast ${i}`)
     })
-    act(() => vi.advanceTimersByTime(4_000))
+    act(() => vi.advanceTimersByTime(7_000))
     act(() => result.current.pushToast('toast 4'))
     expect(result.current.toasts.map((t) => t.text)).toEqual([
       'toast 1',
@@ -81,7 +81,7 @@ describe('useToasts', () => {
 
     // the window it still owes, not a fresh one
     act(() => result.current.resumeToast(1))
-    act(() => vi.advanceTimersByTime(3_999))
+    act(() => vi.advanceTimersByTime(5_999))
     expect(result.current.toasts).toHaveLength(1)
     act(() => vi.advanceTimersByTime(1))
     expect(result.current.toasts).toHaveLength(0)
@@ -97,7 +97,7 @@ describe('useToasts', () => {
     act(() => vi.advanceTimersByTime(10_000))
     act(() => result.current.pauseToast(1))
     act(() => result.current.resumeToast(1))
-    act(() => vi.advanceTimersByTime(4_999))
+    act(() => vi.advanceTimersByTime(6_999))
     expect(result.current.toasts).toHaveLength(1)
     act(() => vi.advanceTimersByTime(1))
     expect(result.current.toasts).toHaveLength(0)
@@ -121,7 +121,7 @@ describe('useToasts', () => {
     act(() => result.current.dismissToast(1))
     expect(result.current.toasts.map((t) => t.text)).toEqual(['stays'])
 
-    act(() => vi.advanceTimersByTime(6_000))
+    act(() => vi.advanceTimersByTime(8_000))
     expect(result.current.toasts).toEqual([])
   })
 
@@ -132,7 +132,7 @@ describe('useToasts', () => {
 
     // no fresh window: the original expiry stands
     act(() => result.current.resumeToast(1))
-    act(() => vi.advanceTimersByTime(4_999))
+    act(() => vi.advanceTimersByTime(6_999))
     expect(result.current.toasts).toHaveLength(1)
     act(() => vi.advanceTimersByTime(1))
     expect(result.current.toasts).toHaveLength(0)
@@ -151,7 +151,7 @@ describe('useToasts', () => {
   it('leaves nothing to hold once a toast expired', () => {
     const { result } = renderHook(() => useToasts())
     act(() => result.current.pushToast('gone'))
-    act(() => vi.advanceTimersByTime(6_000))
+    act(() => vi.advanceTimersByTime(8_000))
 
     act(() => result.current.pauseToast(1))
     act(() => result.current.resumeToast(1))

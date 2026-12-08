@@ -4,6 +4,7 @@ import { useAuth } from '../providers/auth'
 import type { NotificationPermission } from '../providers/notifications'
 import { useSwarm } from '../providers/swarm'
 import { useWorkspace } from '../providers/workspace'
+import { AutoGroupToggle } from '../ui/AutoGroupToggle'
 import { TitleModelSelect } from '../shell/TitleModelSelect'
 
 // MobileSettings is the full-screen global settings entry point: theme lives
@@ -36,6 +37,7 @@ export default function MobileSettings(): ReactElement {
 
       <h3 className="section-title">Global</h3>
       <section aria-label="Global settings" className="card">
+        <AutoGroupToggle hint />
         <TitleModelSelect />
         <p className="muted" style={{ margin: 0, fontSize: 'var(--fs-small)' }}>
           Per-session agent settings live in each session's actions menu.

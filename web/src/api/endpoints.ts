@@ -5,6 +5,7 @@ import type {
   AttachmentReply,
   AttentionAck,
   AttentionRow,
+  AutoGroupResumeReply,
   Chain,
   ChainRequest,
   CtlState,
@@ -12,6 +13,7 @@ import type {
   FilesReply,
   GlobalSettings,
   Group,
+  GroupPauseReply,
   GroupPatch,
   Job,
   LaunchRequest,
@@ -81,7 +83,11 @@ export const tools = {
 // Swarm-level settings, persisted in swarm's database across restarts.
 export const settings = {
   get: (signal?: AbortSignal) => get<GlobalSettings>('/api/settings', { signal }),
-  set: (next: GlobalSettings) => put<GlobalSettings>('/api/settings', next),
+  set: (next: Partial<GlobalSettings>) => put<GlobalSettings>('/api/settings', next),
+  // resumeAutoGroup clears one directory's auto-group pause, grouping the
+  // named session now when it still runs.
+  resumeAutoGroup: (workspace: string, sessionId?: string) =>
+    post<AutoGroupResumeReply>('/api/settings/auto-group/resume', { workspace, sessionId }),
 }
 
 // Session reads and commands against one live instance.
@@ -201,6 +207,14 @@ export const chainsApi = {
 export const groupsApi = {
   update: (id: string, req: GroupPatch) =>
     patch<Group>(`/api/groups/${encodeURIComponent(id)}`, req),
-  removeMember: (sessionId: string) => del<void>(withID(sessionId, '/group')),
-  dissolve: (id: string) => del<void>(`/api/groups/${encodeURIComponent(id)}`),
+  // pause false opts the undo out of the directory pause a dissolve or a
+  // last-member removal records by default
+  removeMember: (sessionId: string, opts?: { pause?: boolean }) =>
+    del<GroupPauseReply>(withID(sessionId, '/group') + pauseQuery(opts)),
+  dissolve: (id: string, opts?: { pause?: boolean }) =>
+    del<GroupPauseReply>(`/api/groups/${encodeURIComponent(id)}` + pauseQuery(opts)),
+}
+
+function pauseQuery(opts?: { pause?: boolean }): string {
+  return opts?.pause === false ? '?pause=0' : ''
 }

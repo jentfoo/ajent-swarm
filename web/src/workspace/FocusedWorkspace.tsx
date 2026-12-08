@@ -17,6 +17,7 @@ import { groupColorStyle, groupMemberCounts } from '../ui/groups'
 import { Toasts } from '../hooks/Toasts'
 import { useGroupWrites } from '../hooks/useGroupWrites'
 import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMenu'
+import { AutoGroupToggle } from '../ui/AutoGroupToggle'
 import { useWorkspaceKeys } from './keys'
 import { ShortcutOverlay } from './ShortcutOverlay'
 import { StatusBadge } from '../session/StatusBadge'
@@ -347,34 +348,41 @@ export default function FocusedWorkspace() {
 
   return (
     <div className="workspace focused-workspace">
-      <div className="focus-rail" ref={railRef} aria-label="Focus queue">
-        {railSections.length === 0 ? (
-          !sessionsLoaded ? (
-            // an empty rail claims nothing before the first roster commits
-            <p className="muted" role="status" aria-busy="true">
-              Loading sessions…
-            </p>
-          ) : (
-            <p className="muted">No sessions running</p>
-          )
-        ) : (
-          railSections.map((section) => {
-            // stack positions are a function of adjacency within the rendered
-            // section, computed after the pinned split so pulling a member out
-            // re-reads who is first and last for the rows that remain
-            const positions = groupPositions(section.rows)
-            return (
-              <div className="rail-section" key={section.id}>
-                <div className="rail-section-title">
-                  {section.title} <span className="muted">({section.rows.length})</span>
-                </div>
-                {section.rows.map((item) =>
-                  renderRow(item, positions.get(instanceKey(item.sessionId, item.pid))),
-                )}
-              </div>
+      <div className="focus-rail">
+        <div className="rail-scroll" ref={railRef} aria-label="Focus queue">
+          {railSections.length === 0 ? (
+            !sessionsLoaded ? (
+              // an empty rail claims nothing before the first roster commits
+              <p className="muted" role="status" aria-busy="true">
+                Loading sessions…
+              </p>
+            ) : (
+              <p className="muted">No sessions running</p>
             )
-          })
-        )}
+          ) : (
+            railSections.map((section) => {
+              // stack positions are a function of adjacency within the rendered
+              // section, computed after the pinned split so pulling a member out
+              // re-reads who is first and last for the rows that remain
+              const positions = groupPositions(section.rows)
+              return (
+                <div className="rail-section" key={section.id}>
+                  <div className="rail-section-title">
+                    {section.title} <span className="muted">({section.rows.length})</span>
+                  </div>
+                  {section.rows.map((item) =>
+                    renderRow(item, positions.get(instanceKey(item.sessionId, item.pid))),
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+        {/* the launch grouping switch lives at the rail's foot, outside the
+            scroll port, exactly where its effects show up as colored rows */}
+        <div className="rail-footer">
+          <AutoGroupToggle />
+        </div>
       </div>
 
       <div

@@ -79,6 +79,21 @@ export function QueueFields({
         </p>
       )}
 
+      <span className="check-row">
+        <input
+          type="checkbox"
+          id="queue-stop-parent"
+          checked={form.stopParent}
+          onChange={(ev) => form.setStopParent(ev.target.checked)}
+        />
+        <label htmlFor="queue-stop-parent">Stop the parent session once the child starts</label>
+      </span>
+      {form.stopParent && (
+        <p className="muted small-note">
+          The parent stops right after the handoff lands. A held seat keeps it running.
+        </p>
+      )}
+
       <h3 className="section-title">Follow-up session</h3>
       <label className="prompt-field">
         Session name (optional)

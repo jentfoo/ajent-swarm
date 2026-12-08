@@ -130,8 +130,8 @@ function LaunchForm({
   const form = useLaunchForm(workspaceOptions)
 
   const launchNew = async () => {
-    const id = await form.launch({ mode: 'new' })
-    if (id !== null) await onLaunched(id)
+    const res = await form.launch({ mode: 'new' })
+    if (res !== null) await onLaunched(res.sessionId)
   }
 
   return (

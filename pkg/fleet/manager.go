@@ -140,28 +140,34 @@ type Manager struct {
 	wg       sync.WaitGroup
 	stopOnce sync.Once
 
-	mu             sync.Mutex
-	chainEditMu    sync.Mutex // serializes chain edits and cancels against pump stops
-	actors         map[actorKey]*sessionActor
-	subs           map[int64]*subscription
-	bySession      map[string]map[int64]*subscription
-	nextSubID      int64 // manager-owned subscription identity
-	nudge          chan struct{}
-	children       map[int]*childProc // by pid, running and exited
-	childBySession map[string]*childProc
-	chains         map[string]*chainRun      // by chain id, pumps tick off-actor
-	chainSeq       uint64                    // registry insertion counter
-	pendingStops   map[string]string         // parent id -> delivered stop-parent chain, fires once its siblings land
-	groups         map[string]*groupRun      // by group id
-	groupOf        map[string]string         // session id -> group id
-	groupsAdopted  atomic.Bool               // set after the adoption grace
-	externals      map[int]ChildRecord       // retained external session rows, by pid
-	named          map[string]struct{}       // sessions whose auto-name already ran
-	titles         map[string]string         // cached display titles, mirrored from TitleStore
-	titleModel     string                    // cached titling model, mirrored from SettingStore
-	dialogAcks     map[dialogAckKey]struct{} // cached settled dialogs, mirrored from AckStore
-	turnAcks       map[string]int64          // cached acknowledged turn ends, mirrored from AckStore
-	releaseFloors  map[string]time.Time      // provider -> newest release instant, "" unattributed
+	mu              sync.Mutex
+	chainEditMu     sync.Mutex // serializes chain edits and cancels against pump stops
+	actors          map[actorKey]*sessionActor
+	subs            map[int64]*subscription
+	bySession       map[string]map[int64]*subscription
+	nextSubID       int64 // manager-owned subscription identity
+	nudge           chan struct{}
+	children        map[int]*childProc // by pid, running and exited
+	childBySession  map[string]*childProc
+	chains          map[string]*chainRun      // by chain id, pumps tick off-actor
+	chainSeq        uint64                    // registry insertion counter
+	pendingStops    map[string]string         // parent id -> delivered stop-parent chain, fires once its siblings land
+	groups          map[string]*groupRun      // by group id
+	groupOf         map[string]string         // session id -> group id
+	groupsAdopted   atomic.Bool               // set after the adoption grace
+	externals       map[int]ChildRecord       // retained external session rows, by pid
+	named           map[string]struct{}       // sessions whose auto-name already ran
+	titles          map[string]string         // cached display titles, mirrored from TitleStore
+	titleModel      string                    // cached titling model, mirrored from SettingStore
+	autoGroup       bool                      // launches group by workspace, default on
+	autoGroupPaused map[string]struct{}       // workspaces whose auto group the user dissolved
+	dialogAcks      map[dialogAckKey]struct{} // cached settled dialogs, mirrored from AckStore
+	turnAcks        map[string]int64          // cached acknowledged turn ends, mirrored from AckStore
+	releaseFloors   map[string]time.Time      // provider -> newest release instant, "" unattributed
+
+	noticeMu    sync.Mutex             // guards the notice sinks below
+	noticeNext  int64                  // broadcast sink registration counter
+	noticeSinks map[int64]func([]byte) // live stream connections, never blocking
 }
 
 // New builds a manager, Start begins the registry watch.
@@ -207,9 +213,12 @@ func New(opts Options) *Manager {
 		externals:       make(map[int]ChildRecord),
 		named:           make(map[string]struct{}),
 		titles:          make(map[string]string),
+		autoGroup:       true,
+		autoGroupPaused: make(map[string]struct{}),
 		dialogAcks:      make(map[dialogAckKey]struct{}),
 		turnAcks:        make(map[string]int64),
 		releaseFloors:   make(map[string]time.Time),
+		noticeSinks:     make(map[int64]func([]byte)),
 	}
 	if m.optsOwned == nil {
 		m.optsOwned = func(ctl.Instance) bool { return false }
@@ -455,11 +464,22 @@ func (m *Manager) retainExternal(inst ctl.Instance) {
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.recordedLocked(rec.PID) { // a pass before us, or a spawn, covered the pid
+		m.mu.Unlock()
 		return
 	}
 	m.externals[rec.PID] = rec
+	// unlocked before grouping: inheritWorkspaceGroup takes mu itself, so the
+	// call below must not run under this lock
+	m.mu.Unlock()
+
+	// a first-sighted external is the directory's newest session: group it
+	// the same way a launch would, so adopted runs join their workspace. No
+	// launch response exists to carry the outcome, so it broadcasts instead.
+	group := m.inheritWorkspaceGroup(rec.SessionID, rec.Workspace)
+	if group != nil {
+		m.publishGroupNotice(rec.SessionID, rec.Workspace, group)
+	}
 }
 
 // markExternalGone ends an external session's retained row once its record

@@ -10,6 +10,7 @@ import { QueueDialog } from './QueueDialog'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
+import { resetSettingsForTest } from '../state/settingsStore'
 import { MockWebSocket } from '../test/mockWebSocket'
 import { ctlSnapshot } from '../test/ctlSnapshot'
 import { resetQueueEntries } from './attention'
@@ -90,6 +91,7 @@ describe('FocusedWorkspace', () => {
 
   beforeEach(() => {
     localStorage.clear()
+    resetSettingsForTest()
     resetQueueEntries()
     vi.stubGlobal(
       'WebSocket',
@@ -106,6 +108,7 @@ describe('FocusedWorkspace', () => {
       ['/api/me', () => Response.json({ username: 'you', via: 'cookie' })],
       ['/api/sessions', () => Response.json(sessionsList())],
       ['/api/attention', () => Response.json(attention)],
+      ['/api/settings', () => Response.json({ titleModel: '', autoGroup: true })],
       ['/api/saved-sessions', () => Response.json([])],
       ['/api/models/options', () => Response.json([])],
       // the server settles the ack, then this device's digest re-reads settled

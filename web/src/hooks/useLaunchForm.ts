@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { describeError } from '../api/errors'
 import { fleet } from '../api/endpoints'
-import type { LaunchRequest } from '../api/types'
+import type { LaunchRequest, LaunchResult } from '../api/types'
+import { useAuth } from '../providers/auth'
+import { reportLaunchGroup } from './reportLaunchGroup'
 
 // LaunchTarget is the launch body a surface owns: the mode plus its optional
 // target. Workspace and model come from the shared form state.
@@ -18,10 +20,11 @@ export interface LaunchFormController {
   setModel: (key: string) => void
   busy: boolean
   error: string
-  // launch posts one request built from the form state, it resolves the new
-  // session id, or null with the error already surfaced. Busy holds through a
-  // success because every caller navigates away on it.
-  launch: (target: LaunchTarget) => Promise<string | null>
+  // launch posts one request built from the form state, it resolves the launch
+  // result, or null with the error already surfaced. Busy holds through a
+  // success because every caller navigates away on it. An automatic group
+  // announces through the launch stack before the caller navigates.
+  launch: (target: LaunchTarget) => Promise<LaunchResult | null>
 }
 
 // useLaunchForm is the launch facts form body every launcher surface shares:
@@ -31,6 +34,7 @@ export interface LaunchFormController {
 // untouched empty state, so late options never overwrite a user edit.
 // Presentation and the launch target stay with each surface.
 export function useLaunchForm(workspaceOptions: string[]): LaunchFormController {
+  const { home } = useAuth()
   const [workspaceChoice, setWorkspaceChoiceState] = useState('')
   const [customWorkspace, setCustomWorkspaceState] = useState('')
   const workspace = workspaceChoice === '' ? customWorkspace : workspaceChoice
@@ -61,7 +65,7 @@ export function useLaunchForm(workspaceOptions: string[]): LaunchFormController 
   }, [])
 
   const launch = useCallback(
-    async (target: LaunchTarget): Promise<string | null> => {
+    async (target: LaunchTarget): Promise<LaunchResult | null> => {
       if (busy) return null
       const workspaceTrimmed = workspace.trim()
       if (workspaceTrimmed === '') {
@@ -76,14 +80,15 @@ export function useLaunchForm(workspaceOptions: string[]): LaunchFormController 
           workspace: workspaceTrimmed,
           model: model.trim() === '' ? undefined : model,
         })
-        return res.sessionId
+        reportLaunchGroup(res, home)
+        return res
       } catch (err) {
         setBusy(false)
         setError(describeError(err, 'Launch failed.'))
         return null
       }
     },
-    [busy, workspace, model],
+    [busy, workspace, model, home],
   )
 
   return {

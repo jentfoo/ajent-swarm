@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AgentSettingsMenu } from './AgentSettingsMenu'
 import { GlobalSettingsMenu } from '../shell/GlobalSettingsMenu'
@@ -10,6 +10,7 @@ import { QueueDialog } from '../workspace/QueueDialog'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
+import { resetSettingsForTest } from '../state/settingsStore'
 
 // Both hamburger menus ride one shared dialog shell: opening renders the body as a
 // centered modal over a backdrop, and backdrop click or Escape closes it.
@@ -18,6 +19,10 @@ import { WorkspaceProvider } from '../providers/workspace'
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+beforeEach(() => {
+  resetSettingsForTest()
 })
 
 function stubFetch(routes: Record<string, unknown>) {

@@ -118,6 +118,7 @@ func Handler(cfg Config) http.Handler {
 		{http.MethodGet, "/api/tools/options", srv.handleToolOptions},
 		{http.MethodGet, "/api/settings", srv.handleSettingsGet},
 		{http.MethodPut, "/api/settings", srv.handleSettingsSet},
+		{http.MethodPost, "/api/settings/auto-group/resume", srv.handleAutoGroupResume},
 		{http.MethodGet, "/api/saved-sessions", srv.handleSavedSessions},
 		{http.MethodGet, "/api/saved-sessions/{id}/entries", srv.handleSavedEntries},
 

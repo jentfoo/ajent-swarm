@@ -51,15 +51,37 @@ type LaunchRequest struct {
 	Model         string     `json:"model,omitempty"`      // --model key
 	Permission    string     `json:"permission,omitempty"` // one of the permission flags, or empty
 	CommandPrefix string     `json:"commandPrefix,omitempty"`
+	// AutoGroup overrides the swarm-level launch grouping switch for this one
+	// launch: nil follows the setting, false stands the launch down.
+	AutoGroup *bool `json:"autoGroup,omitempty"`
+}
+
+// Launch group actions, the string the client branches on.
+const (
+	launchGroupCreated = "created"
+	launchGroupJoined  = "joined"
+	launchGroupSkipped = "skipped"
+)
+
+// LaunchGroup reports the automatic directory group a launch opened or
+// joined, so the client can announce and undo it. A skipped action carries the
+// rule that stood the launch down, so the client can explain it.
+type LaunchGroup struct {
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
+	Action  string `json:"action"`           // "created", "joined" or "skipped"
+	Reason  string `json:"reason,omitempty"` // why a launch stayed ungrouped
+	Members int    `json:"members"`
 }
 
 // LaunchResult reports a launched child: the session id it registered under
 // once its control socket appeared, beside its process id and log file.
 type LaunchResult struct {
-	SessionID string `json:"sessionId"`
-	PID       int    `json:"pid"`
-	Workspace string `json:"workspace"`
-	LogPath   string `json:"logPath"`
+	SessionID string       `json:"sessionId"`
+	PID       int          `json:"pid"`
+	Workspace string       `json:"workspace"`
+	LogPath   string       `json:"logPath"`
+	Group     *LaunchGroup `json:"group,omitempty"`
 }
 
 // ErrInvalidLaunch marks a launch request that failed validation.

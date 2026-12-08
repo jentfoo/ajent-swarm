@@ -2,6 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { AuthProvider } from '../providers/auth'
 import { useLaunchForm } from './useLaunchForm'
 import type { LaunchTarget } from './useLaunchForm'
 
@@ -40,8 +41,9 @@ function FormProbe({ options = [], target }: { options?: string[]; target: Launc
       <button
         type="button"
         onClick={() =>
-          void form.launch(target).then((id) => {
-            if (id !== null) window.dispatchEvent(new CustomEvent('launched', { detail: id }))
+          void form.launch(target).then((res) => {
+            if (res !== null)
+              window.dispatchEvent(new CustomEvent('launched', { detail: res.sessionId }))
           })
         }
       >
@@ -51,12 +53,27 @@ function FormProbe({ options = [], target }: { options?: string[]; target: Launc
   )
 }
 
+// renderProbe mounts inside AuthProvider, the home source reportLaunchGroup
+// folds $HOME out of toast paths with.
+function renderProbe(ui: React.ReactElement) {
+  return render(<AuthProvider>{ui}</AuthProvider>)
+}
+
 function stubFetch(respond: (body: Record<string, unknown>) => Response) {
-  const spy = vi.fn(async (_url: string | URL, init?: RequestInit) =>
-    respond(JSON.parse(String(init?.body ?? '{}'))),
-  )
+  const spy = vi.fn(async (url: string | URL, init?: RequestInit) => {
+    // the form reads auth for home, folding $HOME out of toast paths
+    if (String(url).split('?')[0] === '/api/me') {
+      return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+    }
+    return respond(JSON.parse(String(init?.body ?? '{}')))
+  })
   vi.stubGlobal('fetch', spy)
   return spy
+}
+
+// launchCalls drops the auth read every mount triggers
+function launchCalls(spy: ReturnType<typeof stubFetch>) {
+  return spy.mock.calls.filter(([u]) => String(u).split('?')[0] === '/api/sessions')
 }
 
 describe('useLaunchForm', () => {
@@ -65,21 +82,29 @@ describe('useLaunchForm', () => {
   })
 
   it('seeds the most recent workspace once options arrive', async () => {
-    const view = render(<FormProbe target={{ mode: 'new' }} />)
+    const view = renderProbe(<FormProbe target={{ mode: 'new' }} />)
     expect(screen.getByTestId('workspace')).toHaveTextContent('')
 
     // the first option is the most recent known workspace
-    view.rerender(<FormProbe options={['/recent', '/older']} target={{ mode: 'new' }} />)
+    view.rerender(
+      <AuthProvider>
+        <FormProbe options={['/recent', '/older']} target={{ mode: 'new' }} />
+      </AuthProvider>,
+    )
     await waitFor(() => expect(screen.getByTestId('workspace')).toHaveTextContent('/recent'))
 
     // the seed lands once: a later refresh of the same options adds nothing
-    view.rerender(<FormProbe options={['/other', '/recent']} target={{ mode: 'new' }} />)
+    view.rerender(
+      <AuthProvider>
+        <FormProbe options={['/other', '/recent']} target={{ mode: 'new' }} />
+      </AuthProvider>,
+    )
     expect(screen.getByTestId('workspace')).toHaveTextContent('/recent')
   })
 
   it('never overwrites a touched form with late options', async () => {
     const user = userEvent.setup()
-    const view = render(<FormProbe options={['/recent']} target={{ mode: 'new' }} />)
+    const view = renderProbe(<FormProbe options={['/recent']} target={{ mode: 'new' }} />)
     await waitFor(() => expect(screen.getByTestId('workspace')).toHaveTextContent('/recent'))
 
     // the user picks the custom reveal and types a path: the form is theirs now
@@ -87,27 +112,31 @@ describe('useLaunchForm', () => {
     await user.type(screen.getByLabelText('custom'), '/mine')
     expect(screen.getByTestId('workspace')).toHaveTextContent('/mine')
 
-    view.rerender(<FormProbe options={['/later', '/recent']} target={{ mode: 'new' }} />)
+    view.rerender(
+      <AuthProvider>
+        <FormProbe options={['/later', '/recent']} target={{ mode: 'new' }} />
+      </AuthProvider>,
+    )
     expect(screen.getByTestId('workspace')).toHaveTextContent('/mine')
   })
 
   it('keeps the empty-workspace validation when no options exist', async () => {
     const user = userEvent.setup()
     const spy = stubFetch(() => Response.json({ sessionId: '01NEW' }))
-    render(<FormProbe target={{ mode: 'new' }} />)
+    renderProbe(<FormProbe target={{ mode: 'new' }} />)
 
     await user.click(screen.getByRole('button', { name: 'launch' }))
 
     expect(screen.getByTestId('error')).toHaveTextContent(
       'Pick the working directory to start under.',
     )
-    expect(spy).not.toHaveBeenCalled()
+    expect(launchCalls(spy)).toHaveLength(0)
   })
 
   it('resolves the workspace from the choice or the custom reveal', async () => {
     const user = userEvent.setup()
     stubFetch(() => Response.json({ sessionId: '01NEW' }))
-    render(<FormProbe target={{ mode: 'new' }} />)
+    renderProbe(<FormProbe target={{ mode: 'new' }} />)
 
     expect(screen.getByTestId('workspace')).toHaveTextContent('')
     await user.type(screen.getByLabelText('custom'), '/custom/path')
@@ -120,14 +149,15 @@ describe('useLaunchForm', () => {
   it('posts the surface target with the resolved workspace and model', async () => {
     const user = userEvent.setup()
     const spy = stubFetch(() => Response.json({ sessionId: '01NEW' }))
-    render(<FormProbe target={{ mode: 'resume', target: '01OLD' }} />)
+    renderProbe(<FormProbe target={{ mode: 'resume', target: '01OLD' }} />)
 
     await user.selectOptions(screen.getByLabelText('workspace'), '/w')
     await user.selectOptions(screen.getByLabelText('model'), 'p/m')
     await user.click(screen.getByRole('button', { name: 'launch' }))
 
-    expect(spy).toHaveBeenCalledTimes(1)
-    expect(spy.mock.calls[0]![1]?.body && JSON.parse(String(spy.mock.calls[0]![1]?.body))).toEqual({
+    const calls = launchCalls(spy)
+    expect(calls).toHaveLength(1)
+    expect(JSON.parse(String(calls[0]![1]?.body))).toEqual({
       workspace: '/w',
       mode: 'resume',
       target: '01OLD',
@@ -138,12 +168,12 @@ describe('useLaunchForm', () => {
   it('omits the model when the default rides', async () => {
     const user = userEvent.setup()
     const spy = stubFetch(() => Response.json({ sessionId: '01NEW' }))
-    render(<FormProbe target={{ mode: 'new' }} />)
+    renderProbe(<FormProbe target={{ mode: 'new' }} />)
 
     await user.selectOptions(screen.getByLabelText('workspace'), '/w')
     await user.click(screen.getByRole('button', { name: 'launch' }))
 
-    const body = JSON.parse(String(spy.mock.calls[0]![1]?.body))
+    const body = JSON.parse(String(launchCalls(spy)[0]![1]?.body))
     expect(body).toEqual({ workspace: '/w', mode: 'new' })
     expect('model' in body).toBe(false)
   })
@@ -154,7 +184,7 @@ describe('useLaunchForm', () => {
     const launched: string[] = []
     const onLaunched = (ev: Event) => launched.push((ev as CustomEvent<string>).detail)
     window.addEventListener('launched', onLaunched)
-    render(<FormProbe target={{ mode: 'new' }} />)
+    renderProbe(<FormProbe target={{ mode: 'new' }} />)
 
     try {
       await user.selectOptions(screen.getByLabelText('workspace'), '/w')
@@ -174,7 +204,7 @@ describe('useLaunchForm', () => {
     const launched: string[] = []
     const onLaunched = (ev: Event) => launched.push((ev as CustomEvent<string>).detail)
     window.addEventListener('launched', onLaunched)
-    render(<FormProbe target={{ mode: 'new' }} />)
+    renderProbe(<FormProbe target={{ mode: 'new' }} />)
 
     try {
       await user.selectOptions(screen.getByLabelText('workspace'), '/w')

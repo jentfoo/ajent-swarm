@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router'
 
 import { describeError } from '../api/errors'
 import { fleet } from '../api/endpoints'
+import { useAuth } from '../providers/auth'
+import { reportLaunchGroup } from './reportLaunchGroup'
 
 // useResume is the one resume path for an ended session: launch headless
 // --resume under its recorded workspace, then navigate to the new instance or
@@ -15,12 +17,18 @@ export function useResume(onResumed?: (sessionId: string) => void | Promise<void
   error: string
 } {
   const navigate = useNavigate()
+  const { home } = useAuth()
   const [resumingId, setResumingId] = useState<string | null>(null)
   const [error, setError] = useState('')
   // onResumed rides a ref so resume stays stable across renders
   const onResumedRef = useRef(onResumed)
   useEffect(() => {
     onResumedRef.current = onResumed
+  })
+  // home rides a ref beside it, for the same stability
+  const homeRef = useRef(home)
+  useEffect(() => {
+    homeRef.current = home
   })
   // mirrors resumingId synchronously, so an overlapping click cannot start a
   // second launch behind a button that has not re-rendered disabled yet
@@ -34,6 +42,7 @@ export function useResume(onResumed?: (sessionId: string) => void | Promise<void
       setError('')
       try {
         const res = await fleet.launch({ workspace, mode: 'resume', target })
+        reportLaunchGroup(res, homeRef.current)
         if (onResumedRef.current !== undefined) await onResumedRef.current(res.sessionId)
         else navigate(`/s/${encodeURIComponent(res.sessionId)}`)
       } catch (err) {

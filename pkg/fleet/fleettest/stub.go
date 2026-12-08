@@ -71,6 +71,7 @@ type Stub struct {
 	dials    int // served hellos, so tests count dials
 
 	refuseScript map[string]*ctl.Error  // scripted per-method refusals
+	refuseLeft   map[string]int         // remaining bound refusals per method
 	resultScript map[string]any         // scripted success payloads
 	onSubmit     func(ctl.SubmitParams) // fires after a submit request is recorded
 	requests     []RecordedRequest
@@ -120,6 +121,7 @@ func New(t *testing.T, home string, opts Options) *Stub {
 		refuse:       opts.Refuses,
 		oneshot:      opts.Oneshot,
 		refuseScript: make(map[string]*ctl.Error),
+		refuseLeft:   make(map[string]int),
 		resultScript: make(map[string]any),
 	}
 	f.snap.Session.ID = f.sessionID
@@ -251,6 +253,15 @@ func (f *Stub) Refuse(method, code, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refuseScript[method] = &ctl.Error{Code: code, Message: message}
+}
+
+// RefuseTimes scripts one method to answer this coded refusal for its next
+// times requests, then serve normally again.
+func (f *Stub) RefuseTimes(method, code, message string, times int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refuseScript[method] = &ctl.Error{Code: code, Message: message}
+	f.refuseLeft[method] = times
 }
 
 // Result scripts one method's success payload, the default reply is empty.
@@ -462,6 +473,14 @@ func (f *Stub) scripted(req ctl.Request) (ctl.Reply, bool) {
 	f.requests = append(f.requests, RecordedRequest{Method: req.Method, Params: req.Params})
 	if err, ok := f.refuseScript[req.Method]; ok {
 		reply.Error = err
+		if n := f.refuseLeft[req.Method]; n > 0 { // a bounded refusal lifts itself
+			if n == 1 {
+				delete(f.refuseScript, req.Method)
+				delete(f.refuseLeft, req.Method)
+			} else {
+				f.refuseLeft[req.Method] = n - 1
+			}
+		}
 	} else if res, ok := f.resultScript[req.Method]; ok {
 		reply.Result = ctl.EncodeData(res)
 	} else {

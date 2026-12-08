@@ -118,15 +118,17 @@ func TestGroupEndpoints(t *testing.T) {
 		requireCoded(h, http.StatusNotFound, codeGroupNotFound, code, body)
 	})
 
-	t.Run("delete_membership_and_group_answer_204", func(t *testing.T) {
+	t.Run("delete_membership_and_group", func(t *testing.T) {
 		h := newSessionAPI(t)
 		h.addSession(parent, fleettest.Options{})
 		h.addSession(child, fleettest.Options{})
 		h.addSession(other, fleettest.Options{})
 		g := requireGroup(t, h, parent, child)
 
-		code, _ := drop[struct{}](h, "/api/sessions/"+child+"/group")
-		require.Equal(t, http.StatusNoContent, code)
+		// removing one member leaves the group alive, so no pause answers
+		code, reply := drop[groupPauseReply](h, "/api/sessions/"+child+"/group")
+		require.Equal(t, http.StatusOK, code)
+		assert.Empty(t, reply.PausedWorkspace)
 		code, rows := get[[]fleet.Status](h, "/api/sessions")
 		require.Equal(t, http.StatusOK, code)
 		for _, row := range rows {
@@ -135,8 +137,10 @@ func TestGroupEndpoints(t *testing.T) {
 			}
 		}
 
-		code, _ = drop[struct{}](h, "/api/groups/"+g.ID)
-		require.Equal(t, http.StatusNoContent, code)
+		// a dissolve answers the workspace whose auto-grouping it paused
+		code, reply = drop[groupPauseReply](h, "/api/groups/"+g.ID)
+		require.Equal(t, http.StatusOK, code)
+		assert.Equal(t, "/repo", reply.PausedWorkspace) // both members run in /repo
 
 		// the dissolve folded off the parent's row at once
 		code, rows = get[[]fleet.Status](h, "/api/sessions")
@@ -152,11 +156,58 @@ func TestGroupEndpoints(t *testing.T) {
 		h := newSessionAPI(t)
 		h.addSession(parent, fleettest.Options{})
 
-		code, _ := drop[struct{}](h, "/api/sessions/"+parent+"/group")
-		require.Equal(t, http.StatusNoContent, code)
+		code, reply := drop[groupPauseReply](h, "/api/sessions/"+parent+"/group")
+		require.Equal(t, http.StatusOK, code)
+		assert.Empty(t, reply.PausedWorkspace)
 
 		code, body := drop[errorBody](h, "/api/groups/grp_missing")
 		requireCoded(h, http.StatusNotFound, codeGroupNotFound, code, body)
+	})
+
+	t.Run("undo_dissolve_skips_the_pause", func(t *testing.T) {
+		h := newSessionAPI(t)
+		h.addSession(parent, fleettest.Options{})
+		h.addSession(child, fleettest.Options{})
+		g := requireGroup(t, h, parent, child)
+
+		// the toast's undo sends pause=0: it reverts the grouping without
+		// opting the directory out. Both opt-out spellings read the same.
+		code, reply := drop[groupPauseReply](h, "/api/groups/"+g.ID+"?pause=0")
+		require.Equal(t, http.StatusOK, code)
+		assert.Empty(t, reply.PausedWorkspace)
+
+		g = requireGroup(t, h, parent, child)
+		code, reply = drop[groupPauseReply](h, "/api/groups/"+g.ID+"?pause=false")
+		require.Equal(t, http.StatusOK, code)
+		assert.Empty(t, reply.PausedWorkspace)
+	})
+
+	t.Run("resume_groups_the_paused_directory", func(t *testing.T) {
+		h := newSessionAPI(t)
+		h.addSession(parent, fleettest.Options{})
+		h.addSession(child, fleettest.Options{})
+		g := requireGroup(t, h, parent, child)
+
+		// a plain dissolve pauses /repo, so the next launch there stands down
+		code, _ := drop[groupPauseReply](h, "/api/groups/"+g.ID)
+		require.Equal(t, http.StatusOK, code)
+
+		// resuming from the paused toast clears it and groups the session now
+		code, body := post[autoGroupResumeReply](h, "/api/settings/auto-group/resume", map[string]string{
+			"workspace": "/repo",
+			"sessionId": child,
+		})
+		require.Equal(t, http.StatusOK, code)
+		require.NotNil(t, body.Group)
+		assert.Equal(t, "created", body.Group.Action)
+		assert.Equal(t, 2, body.Group.Members)
+	})
+
+	t.Run("resume_needs_a_workspace", func(t *testing.T) {
+		h := newSessionAPI(t)
+
+		code, body := post[errorBody](h, "/api/settings/auto-group/resume", map[string]string{})
+		requireCoded(h, http.StatusBadRequest, codeInvalidRequest, code, body)
 	})
 
 	t.Run("post_refuses_unknown_sessions_and_itself", func(t *testing.T) {

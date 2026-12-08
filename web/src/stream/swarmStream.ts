@@ -73,6 +73,7 @@ export class SwarmStream {
 
   private refs = new Map<string, number>()
   private listeners = new Map<string, Set<FrameListener>>()
+  private noticeListeners = new Set<FrameListener>()
   private phases = new Map<string, SessionPhase>()
   private phaseListeners = new Map<string, Set<() => void>>()
 
@@ -166,6 +167,16 @@ export class SwarmStream {
   onConnectionChange(cb: () => void): () => void {
     this.connListeners.add(cb)
     return () => this.connListeners.delete(cb)
+  }
+
+  // onNotice registers one listener on broadcast frames no session carries,
+  // today the automatic directory group an adopted external joins. Every open
+  // browser hears it: no single view owns the session it names.
+  onNotice(cb: FrameListener): () => void {
+    this.noticeListeners.add(cb)
+    return () => {
+      this.noticeListeners.delete(cb)
+    }
   }
 
   onSessionPhaseChange(sessionId: string, cb: () => void): () => void {
@@ -388,6 +399,9 @@ export class SwarmStream {
         this.dispatch(frame.sessionId, frame)
         return
       }
+      case 'notice':
+        for (const cb of [...this.noticeListeners]) cb(frame)
+        return
       case 'error': {
         // A refused subscribe or sync means the wire subscription is gone
         // while a view still holds the session: retry under backoff, so a

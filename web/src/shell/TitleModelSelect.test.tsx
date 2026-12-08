@@ -1,9 +1,10 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TitleModelSelect } from './TitleModelSelect'
 import type { ModelState } from '../api/types'
+import { resetSettingsForTest } from '../state/settingsStore'
 
 // The swarm-level titling model picker: registry union options grouped per
 // provider, the default selection for an unset value, a stored-but-missing
@@ -20,6 +21,10 @@ const REGISTRY = [model('a/sonnet', 'sonnet'), model('a/haiku', 'haiku')]
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+beforeEach(() => {
+  resetSettingsForTest()
 })
 
 function mockBackend(
@@ -45,6 +50,7 @@ describe('TitleModelSelect', () => {
     render(<TitleModelSelect />)
 
     const select = await screen.findByLabelText('Session titling model')
+    await vi.waitFor(() => expect(select).toBeEnabled())
     expect(select).toHaveValue('a/haiku')
     expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
       'Session model (default)',
@@ -58,6 +64,7 @@ describe('TitleModelSelect', () => {
     render(<TitleModelSelect />)
 
     const select = await screen.findByLabelText('Session titling model')
+    await vi.waitFor(() => expect(select).toBeEnabled())
     expect(select).toHaveValue('a/gone')
     expect(screen.getByText('a/gone (missing)')).toBeInTheDocument()
   })
@@ -75,6 +82,7 @@ describe('TitleModelSelect', () => {
     render(<TitleModelSelect />)
 
     const select = await screen.findByLabelText('Session titling model')
+    await vi.waitFor(() => expect(select).toBeEnabled())
     expect(select).toHaveValue('z/gone')
     const groups = [...select.querySelectorAll('optgroup')]
     expect(groups.map((g) => g.getAttribute('label'))).toEqual(['anthropic', 'openai'])
@@ -101,6 +109,7 @@ describe('TitleModelSelect', () => {
     render(<TitleModelSelect />)
 
     const select = await screen.findByLabelText('Session titling model')
+    await vi.waitFor(() => expect(select).toBeEnabled())
     expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
       'Session model (default)',
     ])
@@ -112,7 +121,9 @@ describe('TitleModelSelect', () => {
     render(<TitleModelSelect />)
 
     const user = userEvent.setup()
-    await user.selectOptions(await screen.findByLabelText('Session titling model'), 'a/sonnet')
+    const select = await screen.findByLabelText('Session titling model')
+    await vi.waitFor(() => expect(select).toBeEnabled())
+    await user.selectOptions(select, 'a/sonnet')
     await vi.waitFor(() => {
       const puts = fetchSpy.mock.calls.filter(([, init]) => init?.method === 'PUT')
       expect(puts).toHaveLength(1)
@@ -149,10 +160,26 @@ describe('TitleModelSelect', () => {
     render(<TitleModelSelect />)
 
     const user = userEvent.setup()
-    await user.selectOptions(await screen.findByLabelText('Session titling model'), 'a/sonnet')
+    const select = await screen.findByLabelText('Session titling model')
+    await vi.waitFor(() => expect(select).toBeEnabled())
+    await user.selectOptions(select, 'a/sonnet')
     // ApiError renders through describeError, which keeps the server detail
     await screen.findByText('writing the setting failed')
     // the failed pick never moved the stored value
     expect(screen.getByLabelText('Session titling model')).toHaveValue('')
+  })
+
+  it('surfaces a refused read and keeps the picker usable', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({}, { status: 500 })),
+    )
+    render(<TitleModelSelect />)
+
+    const select = await screen.findByLabelText('Session titling model')
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Reading the settings failed|internal error|failed/,
+    )
+    expect(select).toBeEnabled()
   })
 })

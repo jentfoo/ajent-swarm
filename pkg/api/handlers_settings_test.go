@@ -58,9 +58,44 @@ func TestSettingsHandlers(t *testing.T) {
 		t.Run("missing_field_bad_request", func(t *testing.T) {
 			h := newSessionAPI(t)
 
-			// a body without the field is a bad request, not a silent clear
+			// a body without any known field is a bad request, not a silent clear
 			code, _ := put[struct{}](h, "/api/settings", map[string]string{})
 			assert.Equal(t, http.StatusBadRequest, code)
+		})
+
+		t.Run("one_setting_per_request", func(t *testing.T) {
+			h := newSessionAPI(t)
+
+			// both fields in one body refuse: each write stands alone, so a
+			// store failure can never half-apply a batch
+			code, _ := put[struct{}](h, "/api/settings",
+				map[string]any{"titleModel": "namer-model", "autoGroup": true})
+			assert.Equal(t, http.StatusBadRequest, code)
+		})
+
+		t.Run("auto_group_flips_through_the_api", func(t *testing.T) {
+			h := newSessionAPI(t)
+
+			code, got := put[struct {
+				AutoGroup bool `json:"autoGroup"`
+			}](h, "/api/settings", map[string]any{"autoGroup": false})
+			require.Equal(t, http.StatusOK, code)
+			assert.False(t, got.AutoGroup)
+
+			// the flip lands in swarm's database and reads back on GET
+			code, read := get[struct {
+				TitleModel string `json:"titleModel"`
+				AutoGroup  bool   `json:"autoGroup"`
+			}](h, "/api/settings")
+			require.Equal(t, http.StatusOK, code)
+			assert.False(t, read.AutoGroup)
+
+			// a title-model-only write never disturbs the switch
+			code, got = put[struct {
+				AutoGroup bool `json:"autoGroup"`
+			}](h, "/api/settings", map[string]string{"titleModel": "namer-model"})
+			require.Equal(t, http.StatusOK, code)
+			assert.False(t, got.AutoGroup)
 		})
 	})
 

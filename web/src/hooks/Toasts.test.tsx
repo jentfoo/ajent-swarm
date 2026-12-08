@@ -62,6 +62,16 @@ describe('Toasts', () => {
     expect(screen.getAllByRole('button', { name: 'Dismiss notification' })).toHaveLength(2)
   })
 
+  it('runs an action control with its own row id', async () => {
+    const onClick = vi.fn()
+    const grouped = { ...toast('grouped'), action: { label: 'Undo', onClick } }
+    renderToasts([grouped])
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Undo' }))
+
+    expect(onClick).toHaveBeenCalledExactlyOnceWith(grouped.id)
+  })
+
   it('dismisses only the row whose control was used', async () => {
     const copied = toast('copied')
     const held = toast('seat held', 'error')

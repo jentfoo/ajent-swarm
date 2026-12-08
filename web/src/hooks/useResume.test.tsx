@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useResume } from './useResume'
+import { AuthProvider } from '../providers/auth'
 
 // The shared resume path against fetch stubs shaped like the Go handlers
 // answer: one launch call carrying mode resume, navigation to the new session,
@@ -40,7 +41,10 @@ describe('useResume', () => {
   function renderHarness(onResumed?: (sessionId: string) => void | Promise<void>) {
     return render(
       <MemoryRouter initialEntries={['/']}>
-        <Harness onResumed={onResumed} />
+        {/* the hook reads auth for home, folding $HOME out of toast paths */}
+        <AuthProvider>
+          <Harness onResumed={onResumed} />
+        </AuthProvider>
       </MemoryRouter>,
     )
   }
@@ -50,6 +54,10 @@ describe('useResume', () => {
       'fetch',
       vi.fn(async (url: string | URL, init?: RequestInit) => {
         const path = String(url)
+        // the hook reads auth for home, folding $HOME out of toast paths
+        if (path === '/api/me') {
+          return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+        }
         if (path === '/api/sessions' && init?.method === 'POST') {
           launches.push(JSON.parse(String(init.body)))
           return Response.json({ sessionId: '01R', pid: 7 })
@@ -74,6 +82,10 @@ describe('useResume', () => {
       'fetch',
       vi.fn(async (url: string | URL, init?: RequestInit) => {
         const path = String(url)
+        // the hook reads auth for home, folding $HOME out of toast paths
+        if (path === '/api/me') {
+          return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+        }
         if (path === '/api/sessions' && init?.method === 'POST') {
           launches.push(JSON.parse(String(init.body)))
           return Response.json({ error: 'unavailable', message: 'gone' }, { status: 409 })
@@ -97,6 +109,10 @@ describe('useResume', () => {
       'fetch',
       vi.fn(async (url: string | URL, init?: RequestInit) => {
         const path = String(url)
+        // the hook reads auth for home, folding $HOME out of toast paths
+        if (path === '/api/me') {
+          return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+        }
         if (path === '/api/sessions' && init?.method === 'POST') {
           launches.push(JSON.parse(String(init.body)))
           // held open until the test releases it, so overlap is observable
@@ -130,6 +146,10 @@ describe('useResume', () => {
       'fetch',
       vi.fn(async (url: string | URL, init?: RequestInit) => {
         const path = String(url)
+        // the hook reads auth for home, folding $HOME out of toast paths
+        if (path === '/api/me') {
+          return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+        }
         if (path === '/api/sessions' && init?.method === 'POST') {
           launches.push(JSON.parse(String(init.body)))
           return Response.json({ sessionId: '01R', pid: 7 })

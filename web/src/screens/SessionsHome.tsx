@@ -511,8 +511,8 @@ function LaunchPanel({ home }: { home?: string }) {
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault()
-    const id = await form.launch(launchTarget())
-    if (id !== null) navigate(`/s/${encodeURIComponent(id)}`)
+    const res = await form.launch(launchTarget())
+    if (res !== null) navigate(`/s/${encodeURIComponent(res.sessionId)}`)
   }
 
   return (

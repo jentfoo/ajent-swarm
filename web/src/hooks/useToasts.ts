@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 // Toast display window in ms and how many toasts the stack holds at once.
-const toastTtlMs = 6_000
+const toastTtlMs = 8_000
 const maxStackedToasts = 4
 
 export type ToastLevel = 'info' | 'error'
+
+// ToastAction is one optional control at a toast's right edge, handed the
+// toast id so a success or a refusal can settle the row that raised it.
+export interface ToastAction {
+  label: string
+  onClick: (id: number) => void | Promise<void>
+}
 
 // ToastView is one live toast row rendered by the shared <Toasts> stack.
 export interface ToastView {
   id: number
   text: string
   level: ToastLevel
+  action?: ToastAction
 }
 
 // one running expiry: its timer and the wall-clock instant it aims at
@@ -21,7 +29,7 @@ interface ArmedToast {
 
 interface ToastsApi {
   toasts: ToastView[]
-  pushToast: (text: string, level?: ToastLevel) => void
+  pushToast: (text: string, level?: ToastLevel, action?: ToastAction) => number
   // dismissToast removes one toast and cancels its expiry, so a closed row never returns.
   dismissToast: (id: number) => void
   // pauseToast holds one toast's expiry, keeping the time it still owes.
@@ -73,10 +81,11 @@ export function useToasts(): ToastsApi {
 
   // A cap-evicted toast keeps its timer, which later filters an absent id harmlessly.
   const pushToast = useCallback(
-    (text: string, level: ToastLevel = 'info') => {
+    (text: string, level: ToastLevel = 'info', action?: ToastAction) => {
       const id = ++nextID.current
-      setToasts((ts) => [...ts, { id, text, level }].slice(-maxStackedToasts))
+      setToasts((ts) => [...ts, { id, text, level, action }].slice(-maxStackedToasts))
       arm(id, toastTtlMs)
+      return id
     },
     [arm],
   )

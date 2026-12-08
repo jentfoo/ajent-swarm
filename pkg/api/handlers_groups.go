@@ -20,6 +20,13 @@ type groupPatch struct {
 	Color *int    `json:"color,omitempty"`
 }
 
+// groupPauseReply reports the workspace whose auto-grouping the dissolve or
+// last-member removal paused, empty when the group spanned several or none of
+// its members were live.
+type groupPauseReply struct {
+	PausedWorkspace string `json:"pausedWorkspace,omitempty"`
+}
+
 // writeGroupFailure maps one group registry refusal onto its coded response.
 func writeGroupFailure(w http.ResponseWriter, err error) {
 	switch {
@@ -59,14 +66,29 @@ func (s *apiServer) handleSessionGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, group)
 }
 
+// pauseAutoGroup reads the optional pause opt-out on one grouping delete.
+// Dissolving or emptying a group pauses auto-grouping for its directory by
+// default; pause=0 or pause=false opts out, since the grouping toast's undo
+// reverts one grouping rather than opting the directory out.
+func pauseAutoGroup(r *http.Request) bool {
+	switch r.URL.Query().Get("pause") {
+	case "0", "false":
+		return false
+	default:
+		return true
+	}
+}
+
 // handleSessionUngroup clears one session's membership, idempotent the way
-// the other DELETE routes are.
+// the other DELETE routes are, and reports the workspace whose auto-grouping
+// a last-member removal paused.
 func (s *apiServer) handleSessionUngroup(w http.ResponseWriter, r *http.Request) {
-	if err := s.fleet.RemoveFromGroup(r.Context(), r.PathValue("id")); err != nil {
+	paused, err := s.fleet.RemoveFromGroup(r.Context(), r.PathValue("id"), pauseAutoGroup(r))
+	if err != nil {
 		writeGroupFailure(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, groupPauseReply{PausedWorkspace: paused})
 }
 
 // handleGroupUpdate renames or recolors one group in one registry write. A
@@ -88,11 +110,13 @@ func (s *apiServer) handleGroupUpdate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, group)
 }
 
-// handleGroupDissolve deletes one group and every membership row.
+// handleGroupDissolve deletes one group and every membership row, pausing
+// auto-grouping for the directory the group belonged to.
 func (s *apiServer) handleGroupDissolve(w http.ResponseWriter, r *http.Request) {
-	if err := s.fleet.DissolveGroup(r.Context(), r.PathValue("id")); err != nil {
+	paused, err := s.fleet.DissolveGroup(r.Context(), r.PathValue("id"), pauseAutoGroup(r))
+	if err != nil {
 		writeGroupFailure(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, groupPauseReply{PausedWorkspace: paused})
 }

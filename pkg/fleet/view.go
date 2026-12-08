@@ -109,11 +109,29 @@ func buildView(snap ctl.State, branch []session.Entry, watermark uint64) *view {
 	for _, e := range branch {
 		we := wireEntry(e)
 		v.appendEntry(we)
+		if ts, stop := entryTurnEnd(we); ts > 0 { // newest wins: the branch walks oldest first
+			v.lastTurnEnd = ts
+			v.lastStop = stop
+		}
 		if v.firstPrompt == "" {
 			v.firstPrompt = firstUserPrompt(we) // resumed sessions name too
 		}
 	}
 	return v
+}
+
+// entryTurnEnd reports one committed message entry's turn-end facts: an
+// assistant message is what its turn ended with, and ajent recorded the stop
+// reason beside it. Anything else reports a zero time.
+func entryTurnEnd(e ctl.Entry) (int64, string) {
+	if e.Type != string(session.TypeMessage) || len(e.Data) == 0 {
+		return 0, ""
+	}
+	var md session.MessageData
+	if json.Unmarshal(e.Data, &md) != nil || md.Message.Role != llm.RoleAssistant {
+		return 0, ""
+	}
+	return e.TS, md.Stop.String()
 }
 
 // wireEntry converts a transcript entry to its wire shape.

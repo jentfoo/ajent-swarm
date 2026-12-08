@@ -261,6 +261,31 @@ func TestView(t *testing.T) {
 		assert.Equal(t, "context full", v.lastStopErr)
 	})
 
+	t.Run("backfill_seeds_turn_end", func(t *testing.T) {
+		// a rebuilt view loses the live turn-end stamp; the branch proves where
+		// its last turn ended and how, so review attention survives reattach
+		user := session.Entry{ID: "a", Type: session.TypeMessage, TS: 100,
+			Data: mustJSON(session.MessageData{Message: llm.Text(llm.RoleUser, "go")})}
+		answer := session.Entry{ID: "b", ParentID: "a", Type: session.TypeMessage, TS: 250,
+			Data: mustJSON(session.MessageData{
+				Message: llm.Text(llm.RoleAssistant, "done"), Stop: llm.StopMaxTokens})}
+
+		v := buildView(ctl.State{}, []session.Entry{user, answer}, 0)
+		assert.Equal(t, int64(250), v.lastTurnEnd)
+		assert.Equal(t, "max_tokens", v.lastStop)
+
+		t.Run("newest_assistant_wins", func(t *testing.T) {
+			reply := session.Entry{ID: "c", ParentID: "b", Type: session.TypeMessage, TS: 900,
+				Data: mustJSON(session.MessageData{
+					Message: llm.Text(llm.RoleAssistant, "kept going"), Stop: llm.StopEndTurn})}
+			followup := prompt(t, "d", "c", "and more") // a human line ends nothing
+
+			v := buildView(ctl.State{}, []session.Entry{user, answer, reply, followup}, 0)
+			assert.Equal(t, int64(900), v.lastTurnEnd)
+			assert.Equal(t, "end_turn", v.lastStop)
+		})
+	})
+
 	t.Run("session_exit_settles_an_open_turn", func(t *testing.T) {
 		// teardown can exit before the turn settles, the final view feeds
 		// reattach greetings, REST reads and the listing, so busy state dies

@@ -428,9 +428,11 @@ func (m *Manager) resumePausedChains(paused *pausedChains) {
 	}
 }
 
-// landPausedChains fails the chains a confirmed stop touched. A stopped
-// endpoint never hands off or receives, and each landing cascades to the links
-// stacked behind it.
+// landPausedChains lands the chains a confirmed stop touched. A stopped leaf
+// ends its sequence by choice: its inbound link cancels quietly, so no failure
+// folds into the digest. Any other endpoint strands work behind it, so its
+// links fail and cascade to the tail. A neighbor that merely shares an
+// endpoint with those chains re-arms untouched.
 func (m *Manager) landPausedChains(paused *pausedChains, sessionID string) {
 	if paused == nil {
 		return
@@ -438,15 +440,31 @@ func (m *Manager) landPausedChains(paused *pausedChains, sessionID string) {
 	defer paused.editMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	// read before any landing so an earlier one cannot flip a mid-chain stop
+	// into reading as a leaf: every live chain with an endpoint on the stopped
+	// session sits in paused.runs
+	outbound := slices.ContainsFunc(paused.runs, func(run *chainRun) bool {
+		cur, ok := m.chains[run.ch.ID]
+		return ok && cur == run && chainLive(cur.ch.State) &&
+			cur.ch.ParentID == sessionID
+	})
 	for _, run := range paused.runs {
 		if cur, ok := m.chains[run.ch.ID]; !ok || cur != run || !chainLive(run.ch.State) {
 			continue
 		}
-		reason := "child stopped"
-		if run.ch.ParentID == sessionID {
-			reason = "parent stopped"
+		switch {
+		case run.ch.ParentID != sessionID && run.ch.ChildID != sessionID:
+			m.startPumpLocked(m.ctx, run)
+		case outbound:
+			reason := "child stopped"
+			if run.ch.ParentID == sessionID {
+				reason = "parent stopped"
+			}
+			m.landChainLocked(run, ChainFailed, reason)
+		default: // the leaf's inbound link, teardown by choice
+			m.landChainLocked(run, ChainCanceled, "")
 		}
-		m.landChainLocked(run, ChainFailed, reason)
 	}
 }
 

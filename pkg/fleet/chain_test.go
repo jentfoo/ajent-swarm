@@ -1911,8 +1911,9 @@ func TestChainHardRefusalFails(t *testing.T) {
 }
 
 // TestChainStopPolicy pins stop integration: a stopped endpoint never hands
-// off or receives, its stacked tail breaks with it, and a refused stop leaves
-// the chain exactly as it stood.
+// off or receives, its stacked tail breaks with it, a stopped leaf cancels its
+// inbound link quietly while neighbors re-arm, and a refused stop leaves the
+// chain exactly as it stood.
 func TestChainStopPolicy(t *testing.T) {
 	t.Run("stopped_parent_never_delivers", func(t *testing.T) {
 		m, parent := newChainFleet(t)
@@ -1967,6 +1968,64 @@ func TestChainStopPolicy(t *testing.T) {
 		assert.Equal(t, ChainFailed, tail.State)
 		assert.Equal(t, "upstream child stopped", tail.Reason)
 		assert.Empty(t, childSubmits(third))
+	})
+
+	t.Run("stopped_leaf_lands_canceled", func(t *testing.T) {
+		m, parent := newChainFleet(t)
+		parent.Broadcast(ctl.EventTurnStart, nil) // hold the delivery
+		waitForRunning(t, m, parent, true)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		child.OnSubmit(func(p ctl.SubmitParams) {
+			if p.Line == stopLine {
+				child.Exit("stopped")
+			}
+		})
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "continue"})
+		require.NoError(t, err)
+
+		require.NoError(t, m.StopSession(t.Context(), child.SessionID()))
+		landed, ok := m.Chain(ch.ID)
+		require.True(t, ok)
+		assert.Equal(t, ChainCanceled, landed.State)
+		assert.Empty(t, landed.Reason)
+		// a quiet landing never reads as a failure in the digest
+		assert.Empty(t, m.chainFolds())
+	})
+
+	t.Run("stopped_leaf_spares_the_sibling", func(t *testing.T) {
+		m, parent := newChainFleet(t)
+		parent.Broadcast(ctl.EventTurnStart, nil) // hold both deliveries
+		waitForRunning(t, m, parent, true)
+		leaf := chainStub(t, m, "01CHILDSESSION00000B")
+		leaf.OnSubmit(func(p ctl.SubmitParams) {
+			if p.Line == stopLine {
+				leaf.Exit("stopped")
+			}
+		})
+		other := chainStub(t, m, "01THIRDSESSION000000C")
+
+		first, err := m.CreateChain(t.Context(), parent.SessionID(), leaf.SessionID(),
+			ChainParams{ChildPrompt: "continue"})
+		require.NoError(t, err)
+		second, err := m.CreateChain(t.Context(), parent.SessionID(), other.SessionID(),
+			ChainParams{ChildPrompt: "pick it up"})
+		require.NoError(t, err)
+
+		// the sibling shares only the parent: its pause was for the race window,
+		// so the confirmed stop re-arms it untouched
+		require.NoError(t, m.StopSession(t.Context(), leaf.SessionID()))
+		canceled, ok := m.Chain(first.ID)
+		require.True(t, ok)
+		assert.Equal(t, ChainCanceled, canceled.State)
+		sibling, ok := m.Chain(second.ID)
+		require.True(t, ok)
+		assert.Equal(t, ChainWaiting, sibling.State)
+
+		parent.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		waitChainState(t, m, second.ID, ChainDone)
+		require.Len(t, childSubmits(other), 1)
 	})
 
 	t.Run("refused_stop_leaves_the_chain_armed", func(t *testing.T) {

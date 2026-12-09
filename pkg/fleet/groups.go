@@ -679,8 +679,8 @@ func (m *Manager) oneshotsLocked() map[string]bool {
 // sessions of its workspace. A directory with exactly one group takes the
 // launch in, ungrouped mates open a group over all of them, and a directory
 // holding several groups leaves the launch ungrouped rather than guessing.
-// A group whose live members span other directories is not the directory's
-// group, so a manual cross-directory group never absorbs a launch. One-shot
+// A mixed group, one whose members attest another directory even an ended
+// one, never absorbs a launch. One-shot
 // runs stay outside directory grouping entirely: a transient cli prompt
 // neither joins, anchors nor counts toward one. A skipped launch answers why,
 // so the client can explain a switch that stood down.
@@ -796,24 +796,32 @@ func (m *Manager) liveWorkspaceMembersLocked(
 	return count
 }
 
-// groupMatchesWorkspaceLocked reports whether every live member of one group
-// runs in the given workspace, with at least one live non-one-shot member to
-// its name. A group with an ended outsider still reads as the directory's, a
-// live one does not. One-shot members never qualify: a transient cli prompt
-// cannot anchor a directory's group on its own. mu must be held.
+// groupMatchesWorkspaceLocked reports whether one group is purely the given
+// workspace's own and may take a launch in it: every member with a known
+// workspace runs there, anchored by at least one live non-one-shot member.
+// A mixed group, any member attesting another directory even an ended one,
+// never absorbs a launch. One-shot members neither anchor nor taint. mu must be held.
 func (m *Manager) groupMatchesWorkspaceLocked(
 	run *groupRun, workspace string, workspaces map[string]string, live, oneshot map[string]bool,
 ) bool {
 	matched := false
 	for _, member := range run.g.Members {
-		if !live[member] || oneshot[member] {
-			continue
+		if oneshot[member] {
+			continue // a transient cli prompt neither anchors nor taints
 		}
 		ws := filepath.Clean(strings.TrimSpace(workspaces[member]))
-		if ws == "" || ws != workspace {
+		if ws == "" {
+			if live[member] {
+				return false // a running member of unknown directory cannot prove purity
+			}
+			continue // an ended member without a row attests nothing
+		}
+		if ws != workspace {
 			return false
 		}
-		matched = true
+		if live[member] {
+			matched = true
+		}
 	}
 	return matched
 }

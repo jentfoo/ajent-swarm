@@ -475,6 +475,34 @@ func TestGroupWorkspaceInherit(t *testing.T) {
 		assert.False(t, ok)
 	})
 
+	t.Run("mixed_group_left_alone", func(t *testing.T) {
+		m, _ := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		other := t.TempDir()
+		mate := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+		away := activeStubWorkspace(t, m, "01AWAYMEMBER00000B", other)
+
+		_, err := m.GroupWith(t.Context(), mate.SessionID(), away.SessionID())
+		require.NoError(t, err)
+		endStub(t, m, away)
+
+		// the group's live members all sit in dir, but its ended member ran
+		// elsewhere: mixed groups never absorb a launch
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000C", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "skipped", got.Action)
+		assert.Equal(t, "cross_directory", got.Reason)
+		_, ok := groupOfSession(t, m, fresh.SessionID())
+		assert.False(t, ok)
+
+		// the mixed group stands with its own members alone
+		grp, ok := groupOfSession(t, m, mate.SessionID())
+		require.True(t, ok)
+		assert.ElementsMatch(t,
+			[]string{mate.SessionID(), away.SessionID()}, grp.Members)
+	})
+
 	t.Run("oneshot_mate_stays_out", func(t *testing.T) {
 		store := newMemGroupStore()
 		m, _ := newGroupFleet(t, store)
@@ -590,6 +618,32 @@ func TestGroupWorkspaceInherit(t *testing.T) {
 		assert.Nil(t, m.inheritWorkspaceGroup(fresh.SessionID(), dir))
 		_, ok := groupOfSession(t, m, fresh.SessionID())
 		assert.False(t, ok)
+	})
+
+	t.Run("ended_same_directory_member_still_joins", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, _ := newGroupFleet(t, store)
+		dir := t.TempDir()
+		liveMate := chainStubWorkspace(t, m, "01MATESESSION00000A", dir)
+		deadMate := activeStubWorkspace(t, m, "01DEADMATE0000000C", dir)
+
+		g, err := m.GroupWith(t.Context(), liveMate.SessionID(), deadMate.SessionID())
+		require.NoError(t, err)
+		endStub(t, m, deadMate)
+
+		// a pure group stays the directory's even after a member ends: the
+		// launch joins and the announcement counts the live ones only
+		fresh := chainStubWorkspace(t, m, "01FRESHSESSION0000D", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "joined", got.Action)
+		assert.Equal(t, g.ID, got.ID)
+		assert.Equal(t, 2, got.Members)
+
+		grp, ok := groupOfSession(t, m, fresh.SessionID())
+		require.True(t, ok)
+		assert.ElementsMatch(t,
+			[]string{liveMate.SessionID(), deadMate.SessionID(), fresh.SessionID()}, grp.Members)
 	})
 
 	t.Run("stored_membership_survives_resume", func(t *testing.T) {
@@ -1113,6 +1167,21 @@ func oneshotStubWorkspace(t *testing.T, m *Manager, sessionID, workspace string)
 	f.SetSnapshot(ctl.State{
 		Session: ctl.Session{ID: sessionID}, Workspace: workspace, Cwd: workspace,
 	})
+	f.WriteRegistry(t, os.Getpid(), time.Now())
+	waitForState(t, m, f.SessionID(), ChildOnline)
+	return f
+}
+
+// activeStubWorkspace stubs a workspace session that did something: the
+// transcript keeps its ended row listed in that workspace instead of dropping
+// as an empty run.
+func activeStubWorkspace(t *testing.T, m *Manager, sessionID, workspace string) *fleettest.Stub {
+	t.Helper()
+	f := fleettest.New(t, os.Getenv(paths.EnvHome), fleettest.Options{SessionID: sessionID})
+	f.SetSnapshot(ctl.State{
+		Session: ctl.Session{ID: sessionID}, Workspace: workspace, Cwd: workspace,
+	})
+	f.WriteTranscript(t, assistantEntry(t, sessionID+"A", "", "earlier work"))
 	f.WriteRegistry(t, os.Getpid(), time.Now())
 	waitForState(t, m, f.SessionID(), ChildOnline)
 	return f

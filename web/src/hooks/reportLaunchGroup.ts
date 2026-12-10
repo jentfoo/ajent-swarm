@@ -19,8 +19,6 @@ function skippedText(reason: LaunchGroupReason | undefined, path: string): strin
       return `Auto-grouping is paused for ${path}.`
     case 'multiple_groups':
       return `Left ungrouped: ${path} has several groups.`
-    case 'cross_directory':
-      return `Left ungrouped: ${path} has a group spanning other directories.`
     case 'too_many_groups':
       return 'Left ungrouped: the group limit is reached.'
     default:
@@ -44,6 +42,7 @@ export function announceAutoGroup(
   const path = tildePath(workspace, home) // display form; api calls keep the raw path
 
   if (group.action === 'skipped') {
+    if (group.reason === 'cross_directory') return // mixed group absorbs nothing, silently ungrouped
     notifyLaunchToast({
       text: skippedText(group.reason, path),
       action:

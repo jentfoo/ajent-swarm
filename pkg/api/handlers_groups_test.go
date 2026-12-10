@@ -69,6 +69,57 @@ func TestGroupEndpoints(t *testing.T) {
 		assert.ElementsMatch(t, []string{parent, child, other}, g.Members)
 	})
 
+	t.Run("post_groups_over_a_selection", func(t *testing.T) {
+		h := newSessionAPI(t)
+		h.addSession(parent, fleettest.Options{})
+		h.addSession(child, fleettest.Options{})
+		h.addSession(other, fleettest.Options{})
+		first := requireGroup(t, h, parent, child)
+
+		// the batch carries a duplicate, which names one session
+		code, g := post[fleet.Group](h, "/api/groups", map[string]any{
+			"members": []string{parent, other, child, parent},
+		})
+		require.Equal(t, http.StatusOK, code)
+		assert.NotEqual(t, first.ID, g.ID)
+		assert.ElementsMatch(t, []string{parent, child, other}, g.Members)
+
+		// the facts fold onto the listing rows
+		code, rows := get[[]fleet.Status](h, "/api/sessions")
+		require.Equal(t, http.StatusOK, code)
+		for _, row := range rows {
+			if row.SessionID == parent || row.SessionID == child || row.SessionID == other {
+				assert.Equal(t, g.ID, row.GroupID)
+			}
+		}
+	})
+
+	t.Run("post_groups_refuses_bad_batches", func(t *testing.T) {
+		h := newSessionAPI(t)
+		p := h.addSession(parent, fleettest.Options{})
+		c := h.addSession(child, fleettest.Options{})
+
+		code, body := post[errorBody](h, "/api/groups", map[string]any{"members": []string{parent}})
+		requireCoded(h, http.StatusBadRequest, codeGroupInvalid, code, body)
+
+		code, body = post[errorBody](h, "/api/groups", map[string]any{
+			"members": []string{parent, "01MISSING000000000"},
+		})
+		requireCoded(h, http.StatusNotFound, codeSessionNotFound, code, body)
+
+		// ended rows stay listed, but a batch with no live member could only
+		// form a group the prune dissolves at once
+		p.Exit("done")
+		c.Exit("done")
+		awaitSessionState(h, parent, fleet.ChildExited)
+		awaitSessionState(h, child, fleet.ChildExited)
+		code, body = post[errorBody](h, "/api/groups", map[string]any{
+			"members": []string{parent, child},
+		})
+		requireCoded(h, http.StatusBadRequest, codeGroupInvalid, code, body)
+		assert.Contains(t, body.Message, "every session has ended")
+	})
+
 	t.Run("patch_renames_and_recolors", func(t *testing.T) {
 		h := newSessionAPI(t)
 		h.addSession(parent, fleettest.Options{})
@@ -254,6 +305,7 @@ func TestGroupEndpoints(t *testing.T) {
 		// method falls through to the JSON 404 like every wildcard route
 		for _, tc := range []struct{ path, want string }{
 			{"/api/sessions/{id}/group", "POST, DELETE"},
+			{"/api/groups", "POST"},
 			{"/api/groups/{id}", "PATCH, DELETE"},
 		} {
 			resp := call(t, h.client, h.server.URL, http.MethodPut, tc.path, nil)

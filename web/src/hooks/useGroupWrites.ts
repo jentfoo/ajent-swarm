@@ -18,10 +18,14 @@ import { tildePath } from '../session/names'
 export interface GroupWrites {
   // the first session anchors, the second joins its group alone
   group: (anchorId: string, otherId: string, done?: () => void) => void
+  // every named session moves into one new group, former groups keep the rest
+  groupSessions: (sessionIds: string[], done?: () => void) => void
   rename: (groupId: string, name: string) => void
   recolor: (groupId: string, color: number) => void
   removeMember: (sessionId: string, done?: () => void) => void
   dissolve: (groupId: string, done?: () => void) => void
+  // one dissolve per named group, refreshed together once they all settle
+  dissolveGroups: (groupIds: string[], done?: () => void) => void
   toasts: ComponentProps<typeof Toasts>
 }
 
@@ -43,6 +47,11 @@ export function useGroupWrites(): GroupWrites {
   const group = useCallback(
     (anchorId: string, otherId: string, done?: () => void) =>
       run('Grouping the sessions failed.', () => sessionAPI.group(anchorId, otherId), done),
+    [run],
+  )
+  const groupSessions = useCallback(
+    (sessionIds: string[], done?: () => void) =>
+      run('Grouping the sessions failed.', () => groupsApi.create(sessionIds), done),
     [run],
   )
   const rename = useCallback(
@@ -89,13 +98,46 @@ export function useGroupWrites(): GroupWrites {
       ),
     [run, announcePause],
   )
+  // the batch settles every dissolve before one refresh, so the rows never
+  // land between groups; each pause announces once even when groups share a
+  // workspace, and a partial refusal still refreshes what succeeded
+  const dissolveGroups = useCallback(
+    (groupIds: string[], done?: () => void) => {
+      void Promise.allSettled(groupIds.map((id) => groupsApi.dissolve(id)))
+        .then(async (results) => {
+          const paused = new Set<string>()
+          const failed: unknown[] = []
+          for (const result of results) {
+            if (result.status === 'rejected') {
+              failed.push(result.reason)
+              continue
+            }
+            const workspace = result.value?.pausedWorkspace
+            if (workspace !== undefined && workspace !== '') paused.add(workspace)
+          }
+          for (const workspace of paused) announcePause(workspace)
+          await Promise.all([refreshSessions(), refreshAttention()])
+          if (failed.length > 0) {
+            pushToast(describeError(failed[0], 'Dissolving the groups failed.'), 'error')
+            return
+          }
+          done?.()
+        })
+        .catch((err: unknown) =>
+          pushToast(describeError(err, 'Dissolving the groups failed.'), 'error'),
+        )
+    },
+    [announcePause, pushToast, refreshSessions, refreshAttention],
+  )
 
   return {
     group,
+    groupSessions,
     rename,
     recolor,
     removeMember,
     dissolve,
+    dissolveGroups,
     toasts: { toasts, onDismiss: dismissToast, onPause: pauseToast, onResume: resumeToast },
   }
 }

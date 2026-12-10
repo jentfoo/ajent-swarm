@@ -42,10 +42,11 @@ const stateEmptyCopy: Record<SessionStateFilter, string> = {
 
 // SessionsHome is the live instance grid: state, workspace and seat badges
 // beside quick actions per session, with a compact launch panel. Checkboxes
-// multi-select sessions for tiling, an exited card stays listed with one-click
-// resume and every live card keeps its explicit stop. The text and state
-// filters and the urgency-first sort narrow the grid locally only: hidden
-// cards keep their selection, selection rides the full roster.
+// multi-select sessions for tiling and for the context menu's bulk actions, an
+// exited card stays listed with one-click resume and every live card keeps its
+// explicit stop. The text and state filters and the urgency-first sort narrow
+// the grid locally only: hidden cards keep their selection, selection rides
+// the full roster.
 export default function SessionsHome() {
   const { sessions, sessionsLoaded } = useSwarm()
   const auth = useAuth()
@@ -72,6 +73,18 @@ export default function SessionsHome() {
     const live = new Set(sessions.map((s) => instanceKey(s.sessionId, s.pid)))
     return selected.filter((key) => live.has(key))
   }, [selected, sessions])
+
+  // the selection's session ids, twins collapsed: a context menu opened over
+  // a selected card acts on every selected session, and one id per session
+  // keeps a twin from naming its row twice
+  const selectedSessionIds = useMemo(() => {
+    const idsOf = new Map(sessions.map((s) => [instanceKey(s.sessionId, s.pid), s.sessionId]))
+    return [
+      ...new Set(
+        selectedKeys.map((key) => idsOf.get(key)).filter((id): id is string => id !== undefined),
+      ),
+    ]
+  }, [selectedKeys, sessions])
 
   const query = normalizeQuery(filter)
 
@@ -236,18 +249,23 @@ export default function SessionsHome() {
         </p>
       ) : (
         <div className="grid">
-          {visible.map((s) => (
-            <SessionCard
-              key={instanceKey(s.sessionId, s.pid)}
-              status={s}
-              home={home}
-              twin={twinIds.has(s.sessionId)}
-              groupCounts={groupCounts}
-              selected={selectedKeys.includes(instanceKey(s.sessionId, s.pid))}
-              onSelect={() => toggleSelected(instanceKey(s.sessionId, s.pid))}
-              onGroup={groupWrite}
-            />
-          ))}
+          {visible.map((s) => {
+            const key = instanceKey(s.sessionId, s.pid)
+            return (
+              <SessionCard
+                key={key}
+                status={s}
+                home={home}
+                twin={twinIds.has(s.sessionId)}
+                groupCounts={groupCounts}
+                selected={selectedKeys.includes(key)}
+                onSelect={() => toggleSelected(key)}
+                // only a selected card's menu speaks for the whole selection
+                bulkIds={selectedKeys.includes(key) ? selectedSessionIds : undefined}
+                onGroup={groupWrite}
+              />
+            )
+          })}
         </div>
       )}
       <Toasts {...toasts} />
@@ -266,6 +284,7 @@ function SessionCard({
   groupCounts,
   selected,
   onSelect,
+  bulkIds,
   onGroup,
 }: {
   status: SessionStatus
@@ -274,6 +293,7 @@ function SessionCard({
   groupCounts: ReadonlyMap<string, number> // unnamed dots' member counts
   selected: boolean
   onSelect: () => void
+  bulkIds?: readonly string[] // the whole selection, only when this card is in it
   onGroup: (anchorId: string, draggedId: string) => void
 }) {
   const stateClass = s.state === ChildState.Online ? 'ok' : childEnded(s.state) ? 'danger' : 'warn'
@@ -342,7 +362,7 @@ function SessionCard({
         if (groupOver && !ev.currentTarget.contains(ev.relatedTarget as Node)) setGroupOver(false)
       }}
       onDrop={onCardDrop}
-      onContextMenu={(ev) => openSessionMenu(ev, s.sessionId)}
+      onContextMenu={(ev) => openSessionMenu(ev, s.sessionId, bulkIds)}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4em' }}>
         <input

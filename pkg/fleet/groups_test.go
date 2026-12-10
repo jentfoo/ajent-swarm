@@ -355,6 +355,112 @@ func TestGroupWith(t *testing.T) {
 	})
 }
 
+func TestGroupSessions(t *testing.T) {
+	t.Run("moves_only_the_named_sessions", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		x := chainStub(t, m, "01THIRDSESSION000000C")
+		y := chainStub(t, m, "01FOURTHSESSION00000D")
+		first, err := m.GroupWith(t.Context(), parent.SessionID(), child.SessionID())
+		require.NoError(t, err)
+		second, err := m.GroupWith(t.Context(), x.SessionID(), y.SessionID())
+		require.NoError(t, err)
+
+		// a duplicate in the batch names one session, not two
+		g, err := m.GroupSessions(t.Context(), []string{
+			parent.SessionID(), x.SessionID(), parent.SessionID(),
+		})
+		require.NoError(t, err)
+		assert.NotEqual(t, first.ID, g.ID)
+		assert.NotEqual(t, second.ID, g.ID)
+		assert.Empty(t, g.Name) // auto groups start unnamed
+		assert.ElementsMatch(t, []string{parent.SessionID(), x.SessionID()}, g.Members)
+		assert.ElementsMatch(t, []string{parent.SessionID(), x.SessionID()}, store.rowOf(g.ID).Members)
+
+		// the members left behind keep their former groups, in the registry and
+		// on disk
+		left, ok := m.Group(first.ID)
+		require.True(t, ok)
+		assert.Equal(t, []string{child.SessionID()}, left.Members)
+		assert.Equal(t, []string{child.SessionID()}, store.rowOf(first.ID).Members)
+		left, ok = m.Group(second.ID)
+		require.True(t, ok)
+		assert.Equal(t, []string{y.SessionID()}, left.Members)
+		assert.Equal(t, []string{y.SessionID()}, store.rowOf(second.ID).Members)
+	})
+
+	t.Run("dedupes_and_refuses_small_batches", func(t *testing.T) {
+		m, parent := newGroupFleet(t, nil)
+
+		_, err := m.GroupSessions(t.Context(), []string{parent.SessionID(), parent.SessionID(), " "})
+		require.ErrorIs(t, err, ErrGroupInvalid)
+		_, err = m.GroupSessions(t.Context(), nil)
+		require.ErrorIs(t, err, ErrGroupInvalid)
+	})
+
+	t.Run("refuses_unknown_and_all_ended", func(t *testing.T) {
+		m, parent := newGroupFleet(t, nil)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+
+		_, err := m.GroupSessions(t.Context(), []string{parent.SessionID(), "01MISSING000000000"})
+		require.ErrorIs(t, err, ErrUnknownSession)
+
+		endStub(t, m, child)
+		endStub(t, m, parent)
+		_, err = m.GroupSessions(t.Context(), []string{parent.SessionID(), child.SessionID()})
+		require.ErrorIs(t, err, ErrGroupInvalid)
+	})
+
+	t.Run("same_group_answers_without_a_write", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		first, err := m.GroupWith(t.Context(), parent.SessionID(), child.SessionID())
+		require.NoError(t, err)
+
+		again, err := m.GroupSessions(t.Context(), []string{parent.SessionID(), child.SessionID()})
+		require.NoError(t, err)
+		assert.Equal(t, first.ID, again.ID)
+		assert.Equal(t, first.UpdatedAt, again.UpdatedAt)
+		assert.Equal(t, first.UpdatedAt, store.rowOf(first.ID).UpdatedAt) // nothing wrote through
+	})
+
+	t.Run("splits_a_subset_out_of_a_group", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		third := chainStub(t, m, "01THIRDSESSION000000C")
+		first, err := m.GroupWith(t.Context(), parent.SessionID(), child.SessionID())
+		require.NoError(t, err)
+		_, err = m.GroupWith(t.Context(), parent.SessionID(), third.SessionID())
+		require.NoError(t, err)
+
+		// two of the three members form a new group, the third stays behind
+		g, err := m.GroupSessions(t.Context(), []string{parent.SessionID(), child.SessionID()})
+		require.NoError(t, err)
+		assert.NotEqual(t, first.ID, g.ID)
+		assert.ElementsMatch(t, []string{parent.SessionID(), child.SessionID()}, g.Members)
+		left, ok := m.Group(first.ID)
+		require.True(t, ok)
+		assert.Equal(t, []string{third.SessionID()}, left.Members)
+		assert.Equal(t, []string{third.SessionID()}, store.rowOf(first.ID).Members)
+	})
+
+	t.Run("refuses_past_the_cap", func(t *testing.T) {
+		m, parent := newGroupFleet(t, nil)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		m.mu.Lock()
+		for i := range maxGroups {
+			m.newGroupLocked([]string{"01FILLER0000000" + string(rune('a'+i))})
+		}
+		m.mu.Unlock()
+
+		_, err := m.GroupSessions(t.Context(), []string{parent.SessionID(), child.SessionID()})
+		require.ErrorIs(t, err, ErrTooManyGroups)
+	})
+}
+
 func TestGroupChainInherit(t *testing.T) {
 	t.Run("parent_grouped_takes_the_child", func(t *testing.T) {
 		m, parent := newGroupFleet(t, nil)

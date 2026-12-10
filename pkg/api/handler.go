@@ -87,6 +87,7 @@ func Handler(cfg Config) http.Handler {
 		{http.MethodPost, "/api/sessions/{id}/chain", srv.handleSessionChain},
 		{http.MethodPost, "/api/sessions/{id}/group", srv.handleSessionGroup},
 		{http.MethodDelete, "/api/sessions/{id}/group", srv.handleSessionUngroup},
+		{http.MethodPost, "/api/groups", srv.handleGroupCreate},
 		{http.MethodPatch, "/api/groups/{id}", srv.handleGroupUpdate},
 		{http.MethodDelete, "/api/groups/{id}", srv.handleGroupDissolve},
 		{http.MethodGet, "/api/chains", srv.handleChainList},

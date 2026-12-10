@@ -298,6 +298,61 @@ func (m *Manager) GroupWith(_ context.Context, anchor, other string) (Group, err
 	return run.snapshot(), nil
 }
 
+// GroupSessions moves every named session into one new group, each leaving its
+// former group behind while the members not named stay put. A batch that is
+// exactly one whole group answers without a write. At least two distinct
+// sessions must be listed and at least one live, the same rule a pair follows.
+func (m *Manager) GroupSessions(_ context.Context, sessionIDs []string) (Group, error) {
+	members := make([]string, 0, len(sessionIDs))
+	seen := make(map[string]struct{}, len(sessionIDs))
+	for _, id := range sessionIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		members = append(members, id)
+	}
+	if len(members) < 2 {
+		return Group{}, fmt.Errorf("%w: at least two sessions are required", ErrGroupInvalid)
+	}
+	slices.Sort(members) // id order, the same one the store reads back
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	listed, live := m.listingLocked()
+	for _, id := range members {
+		if !listed[id] {
+			return Group{}, ErrUnknownSession
+		}
+	}
+	if !slices.ContainsFunc(members, func(id string) bool { return live[id] }) {
+		return Group{}, fmt.Errorf("%w: every session has ended", ErrGroupInvalid)
+	}
+	m.pruneGroupsWithLocked(listed, live)
+
+	// a batch that is exactly one whole group has nothing to group, so it
+	// answers without a write; a subset splits into a new group and leaves the
+	// members not named behind
+	first := m.groupOf[members[0]]
+	split := slices.ContainsFunc(members[1:], func(id string) bool { return m.groupOf[id] != first })
+	if first != "" && !split && len(m.groups[first].members) == len(members) {
+		return m.groups[first].snapshot(), nil
+	}
+	if len(m.groups) >= maxGroups {
+		return Group{}, ErrTooManyGroups
+	}
+	run := m.newGroupLocked(members)
+	// a real manual group says auto may return, a same-group no-op does not
+	m.resumeAutoGroupLocked(members...)
+	m.pruneGroupsWithLocked(listed, live) // emptied former groups reclaim
+	return run.snapshot(), nil
+}
+
 // UpdateGroup applies one patch under a single lock hold: the color's range
 // refuses first, so a refused patch leaves the name alone too. Overlong names
 // clip instead of poisoning rows.

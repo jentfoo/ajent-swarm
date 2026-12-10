@@ -44,6 +44,7 @@ let sessionsReply: SessionStatus[]
 let attentionReply: AttentionRow[]
 let fetchSpy: ReturnType<typeof vi.fn>
 let groupPosts: { path: string; body: unknown }[]
+let groupCreates: { members: string[] }[]
 
 // TileProbe shows the open list the workspace request carried, so tests can
 // assert what a grid selection tiles without mounting the real workspace.
@@ -58,6 +59,7 @@ describe('SessionsHome', () => {
     sessionsReply = [session()]
     attentionReply = []
     groupPosts = []
+    groupCreates = []
     fetchSpy = vi.fn((url: string | URL | Request, init?: RequestInit) => {
       const base = String(url)
         .replace(/^https?:\/\/[^/]+/, '')
@@ -79,6 +81,23 @@ describe('SessionsHome', () => {
         return Promise.resolve(
           Response.json({ id: 'grp_1', color: 2, members: ['01A'], createdAt: 0, updatedAt: 0 }),
         )
+      }
+      // a whole-selection grouping records the batch and settles with one group
+      if (init?.method === 'POST' && base === '/api/groups') {
+        const body = JSON.parse(String(init.body)) as { members: string[] }
+        groupCreates.push(body)
+        return Promise.resolve(
+          Response.json({
+            id: 'grp_2',
+            color: 3,
+            members: body.members,
+            createdAt: 0,
+            updatedAt: 0,
+          }),
+        )
+      }
+      if (init?.method === 'DELETE' && base.startsWith('/api/groups/')) {
+        return Promise.resolve(Response.json({}))
       }
       if (base === '/api/models/options' || base === '/api/tools/options') {
         return Promise.resolve(Response.json([]))
@@ -198,6 +217,48 @@ describe('SessionsHome', () => {
     // the labeled action still tiles the explicit selection
     await user.click(tile)
     expect(await screen.findByText('tiled 01A,01B')).toBeInTheDocument()
+  })
+
+  it('applies the context menu to the whole selection', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select beta for tiling' }))
+    const card = screen.getByText('alpha').closest('.card')!
+    fireEvent.contextMenu(card, { clientX: 10, clientY: 10 })
+
+    // the bulk entries replace the single-session ones
+    expect(screen.getByRole('menuitem', { name: 'Group 2 sessions' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Group…' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Pin' })).toBeNull()
+
+    await user.click(screen.getByRole('menuitem', { name: 'Group 2 sessions' }))
+    await waitFor(() => expect(groupCreates).toEqual([{ members: ['01A', '01B'] }]))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
+  it('keeps the single menu for an unselected card', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
+    // beta is not selected, so its menu speaks for itself alone
+    const card = screen.getByText('beta').closest('.card')!
+    fireEvent.contextMenu(card, { clientX: 10, clientY: 10 })
+
+    expect(screen.getByRole('menuitem', { name: 'Group…' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Group 2 sessions' })).toBeNull()
   })
 
   it('seeds the launch form with the most recent workspace', async () => {

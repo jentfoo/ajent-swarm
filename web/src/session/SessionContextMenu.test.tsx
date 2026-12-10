@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionContextMenu, useSessionMenu } from './SessionContextMenu'
 import { QueueDialog } from '../workspace/QueueDialog'
 import { AuthProvider } from '../providers/auth'
-import { SwarmProvider } from '../providers/swarm'
+import { SwarmProvider, useSwarm } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
 
 // The right-click menu's contract: opening pins the menu to the pointer and
@@ -56,6 +56,28 @@ function HoldProbe({ onRename }: { onRename: () => void }) {
     <>
       <div data-testid="row" onPointerDown={() => openSessionMenuAt(30, 40, SESSION)} />
       <SessionContextMenu menu={menu} onClose={closeSessionMenu} onRename={onRename} />
+    </>
+  )
+}
+
+// BulkProbe opens the menu over a whole selection, the way a right-click on a
+// selected sessions-grid card does, and renders the roster so tests can wait
+// for the listing that the bulk actions read.
+function BulkProbe({ sessionIds }: { sessionIds: string[] }) {
+  const { menu, openSessionMenu, closeSessionMenu } = useSessionMenu()
+  const { sessions } = useSwarm()
+  return (
+    <>
+      <div data-testid="roster">
+        {sessions.map((s) => (
+          <span key={s.sessionId}>{s.sessionId}</span>
+        ))}
+      </div>
+      <div
+        data-testid="row"
+        onContextMenu={(ev) => openSessionMenu(ev, sessionIds[0], sessionIds)}
+      />
+      <SessionContextMenu menu={menu} onClose={closeSessionMenu} />
     </>
   )
 }
@@ -455,5 +477,242 @@ describe('SessionContextMenu', () => {
       const stored = JSON.parse(localStorage.getItem('swarm.workspace.v1')!)
       expect(stored.focused.pinnedSessionIds).toEqual([])
     })
+  })
+
+  it('groups a whole selection into one new group', async () => {
+    const posts: { path: string; body: unknown }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const path = String(url).split('?')[0]
+        const method = init?.method ?? 'GET'
+        if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+        if (path === '/api/sessions' && method === 'GET')
+          return Response.json(
+            ['01A', '01B', '01C'].map((sessionId) => ({
+              sessionId,
+              name: sessionId,
+              state: 'online',
+            })),
+          )
+        if (path === '/api/groups' && method === 'POST') {
+          posts.push({ path, body: JSON.parse(String(init?.body)) })
+          return Response.json({
+            id: 'grp_new',
+            color: 1,
+            members: ['01A', '01B', '01C'],
+            createdAt: 0,
+            updatedAt: 0,
+          })
+        }
+        if (path === '/api/attention') return Response.json([])
+        return Response.json([])
+      }),
+    )
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SwarmProvider>
+            <WorkspaceProvider>
+              <BulkProbe sessionIds={['01A', '01B', '01C']} />
+            </WorkspaceProvider>
+          </SwarmProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText('01C')
+
+    fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
+    // the single-session entries stand down for a selection
+    expect(screen.queryByRole('menuitem', { name: 'Pin' })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: 'Group…' })).toBeNull()
+    await user.click(screen.getByRole('menuitem', { name: 'Group 3 sessions' }))
+
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0].body).toEqual({ members: ['01A', '01B', '01C'] })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
+  it('stands the group entry down when the selection shares one group', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const path = String(url).split('?')[0]
+        if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+        if (path === '/api/sessions')
+          return Response.json([
+            { sessionId: '01A', name: '01A', state: 'online', groupId: 'grp_1' },
+            { sessionId: '01B', name: '01B', state: 'online', groupId: 'grp_1' },
+          ])
+        return Response.json([])
+      }),
+    )
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SwarmProvider>
+            <WorkspaceProvider>
+              <BulkProbe sessionIds={['01A', '01B']} />
+            </WorkspaceProvider>
+          </SwarmProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText('01B')
+
+    fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Group 2 sessions' })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'Dissolve 1 group' })).toBeInTheDocument()
+  })
+
+  it('offers grouping to split a subset out of one group', async () => {
+    const posts: { members: string[] }[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const path = String(url).split('?')[0]
+        const method = init?.method ?? 'GET'
+        if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+        if (path === '/api/sessions' && method === 'GET')
+          return Response.json(
+            ['01A', '01B', '01C'].map((sessionId) => ({
+              sessionId,
+              name: sessionId,
+              state: 'online',
+              groupId: 'grp_1',
+            })),
+          )
+        if (path === '/api/groups' && method === 'POST') {
+          const body = JSON.parse(String(init?.body)) as { members: string[] }
+          posts.push(body)
+          return Response.json({
+            id: 'grp_new',
+            color: 1,
+            members: body.members,
+            createdAt: 0,
+            updatedAt: 0,
+          })
+        }
+        if (path === '/api/attention') return Response.json([])
+        return Response.json([])
+      }),
+    )
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SwarmProvider>
+            <WorkspaceProvider>
+              <BulkProbe sessionIds={['01A', '01B']} />
+            </WorkspaceProvider>
+          </SwarmProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText('01C')
+
+    fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
+    // the third member stays unselected, so the pair has a group to form
+    await user.click(screen.getByRole('menuitem', { name: 'Group 2 sessions' }))
+    await waitFor(() => expect(posts).toEqual([{ members: ['01A', '01B'] }]))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
+  it('dissolves every group the selection touches', async () => {
+    const deletes: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const path = String(url).split('?')[0]
+        const method = init?.method ?? 'GET'
+        if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+        if (path === '/api/sessions' && method === 'GET')
+          return Response.json([
+            { sessionId: '01A', name: '01A', state: 'online', groupId: 'grp_1' },
+            { sessionId: '01B', name: '01B', state: 'online', groupId: 'grp_2' },
+            { sessionId: '01C', name: '01C', state: 'online' },
+          ])
+        if (method === 'DELETE' && path.startsWith('/api/groups/')) {
+          deletes.push(path)
+          return Response.json({})
+        }
+        if (path === '/api/attention') return Response.json([])
+        return Response.json([])
+      }),
+    )
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SwarmProvider>
+            <WorkspaceProvider>
+              <BulkProbe sessionIds={['01A', '01B', '01C']} />
+            </WorkspaceProvider>
+          </SwarmProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText('01C')
+
+    fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
+    await user.click(screen.getByRole('menuitem', { name: 'Dissolve 2 groups' }))
+    // the first click only arms, no request yet
+    expect(deletes).toHaveLength(0)
+    await user.click(screen.getByRole('menuitem', { name: 'Dissolve?' }))
+
+    await waitFor(() => expect(deletes).toHaveLength(2))
+    expect(deletes).toEqual(expect.arrayContaining(['/api/groups/grp_1', '/api/groups/grp_2']))
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
+  it('stops every live selected session and leaves ended ones', async () => {
+    const stops: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const path = String(url).split('?')[0]
+        const method = init?.method ?? 'GET'
+        if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+        if (path === '/api/sessions' && method === 'GET')
+          return Response.json([
+            { sessionId: '01A', name: '01A', state: 'online' },
+            { sessionId: '01B', name: '01B', state: 'online' },
+            { sessionId: '01C', name: '01C', state: 'exited' },
+          ])
+        if (method === 'POST' && path.endsWith('/stop')) {
+          stops.push(path)
+          return new Response(null, { status: 204 })
+        }
+        if (path === '/api/attention') return Response.json([])
+        return Response.json([])
+      }),
+    )
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SwarmProvider>
+            <WorkspaceProvider>
+              <BulkProbe sessionIds={['01A', '01B', '01C']} />
+            </WorkspaceProvider>
+          </SwarmProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+    await screen.findByText('01C')
+
+    fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
+    await user.click(screen.getByRole('menuitem', { name: 'Stop 2 sessions' }))
+    expect(stops).toHaveLength(0)
+    await user.click(screen.getByRole('menuitem', { name: 'Stop?' }))
+
+    await waitFor(() => expect(stops).toHaveLength(2))
+    expect(stops).toEqual(
+      expect.arrayContaining(['/api/sessions/01A/stop', '/api/sessions/01B/stop']),
+    )
+    expect(stops).not.toContain('/api/sessions/01C/stop')
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
   })
 })

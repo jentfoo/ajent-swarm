@@ -220,6 +220,9 @@ export const chainsApi = {
 // Session groups: the patch renames or recolors (an empty name clears), one
 // session's membership delete is idempotent, dissolve removes every row.
 export const groupsApi = {
+  // create moves every listed session into one new group, each leaving its
+  // former group behind while the members left behind keep theirs
+  create: (members: string[]) => post<Group>('/api/groups', { members }),
   update: (id: string, req: GroupPatch) =>
     patch<Group>(`/api/groups/${encodeURIComponent(id)}`, req),
   // pause false opts the undo out of the directory pause a dissolve or a

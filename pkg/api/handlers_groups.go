@@ -14,6 +14,12 @@ type groupRequest struct {
 	OtherID string `json:"otherId"`
 }
 
+// groupCreateRequest is POST /api/groups: every listed session moves into one
+// new group, each leaving its former group behind.
+type groupCreateRequest struct {
+	Members []string `json:"members"`
+}
+
 // groupPatch is PATCH /api/groups/{id}: at least one field, empty name clears.
 type groupPatch struct {
 	Name  *string `json:"name,omitempty"`
@@ -59,6 +65,21 @@ func (s *apiServer) handleSessionGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	group, err := s.fleet.GroupWith(r.Context(), r.PathValue("id"), req.OtherID)
+	if err != nil {
+		writeGroupFailure(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, group)
+}
+
+// handleGroupCreate groups a whole selection into one new group. Members that
+// already belong to a group move alone, the members left behind keep theirs.
+func (s *apiServer) handleGroupCreate(w http.ResponseWriter, r *http.Request) {
+	var req groupCreateRequest
+	if !readRequest(w, r, &req) {
+		return
+	}
+	group, err := s.fleet.GroupSessions(r.Context(), req.Members)
 	if err != nil {
 		writeGroupFailure(w, err)
 		return

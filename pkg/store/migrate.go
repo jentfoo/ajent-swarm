@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"fmt"
 	"io/fs"
@@ -93,7 +94,58 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
+	// the chains columns joined already-applied migrations during pre-release, so
+	// the numbered files cannot add them to those databases
+	return s.repairChains(ctx)
+}
+
+// repairChains adds the chains table's evolved columns when a pre-release
+// database recorded their migrations before the columns existed. Idempotent:
+// a fresh database already carries every one and nothing changes.
+func (s *Store) repairChains(ctx context.Context) error {
+	cols, err := s.tableColumns(ctx, "chains")
+	if err != nil {
+		return err
+	}
+	if len(cols) == 0 {
+		return nil // no chains table, migrations own its creation
+	}
+	for _, col := range []struct{ name, decl string }{
+		{"command", `TEXT NOT NULL DEFAULT ''`},
+		{"stop_parent", `INTEGER NOT NULL DEFAULT 0`},
+		{"mark", `TEXT NOT NULL DEFAULT ''`},
+		{"final_at", `INTEGER NOT NULL DEFAULT 0`},
+	} {
+		if _, ok := cols[col.name]; ok {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx,
+			`ALTER TABLE chains ADD COLUMN `+col.name+` `+col.decl); err != nil {
+			return fmt.Errorf("repair chains %s: %w", col.name, err)
+		}
+	}
 	return nil
+}
+
+// tableColumns names one table's columns, empty when the table is absent.
+func (s *Store) tableColumns(ctx context.Context, table string) (map[string]struct{}, error) {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return nil, fmt.Errorf("read %s columns: %w", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	cols := make(map[string]struct{})
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err = rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return nil, fmt.Errorf("scan %s columns: %w", table, err)
+		}
+		cols[name] = struct{}{}
+	}
+	return cols, rows.Err()
 }
 
 // applyMigration runs one migration and records its version atomically.

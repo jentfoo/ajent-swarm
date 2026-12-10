@@ -1329,6 +1329,92 @@ func TestChainPersistence(t *testing.T) {
 
 		assert.Len(t, childSubmits(child), 1) // the landed line never repeats
 	})
+
+	t.Run("final_hands_off_without_parent", func(t *testing.T) {
+		home := testutil.IsolateHome(t)
+		store := newMemChainStore()
+		// the final turn ran and ended while the service was down, then the
+		// parent left discovery: its recording still carries the answer
+		writeSavedSession(t, "01PARENTSESSION00000A",
+			finalPromptEntry(t, "01B1", "", "chn_gone", "summarize"),
+			assistantEntry(t, "01B2", "01B1", "fresh answer"))
+		now := time.Now().UnixMilli()
+		store.putRowOf(Chain{
+			ID: "chn_gone", ParentID: "01PARENTSESSION00000A", ChildID: "01CHILDSESSION00000B",
+			FinalPrompt: "summarize", ChildPrompt: "continue", PendingID: "pd1",
+			State: ChainFinal, Mark: "01B1", FinalAt: 100, CreatedAt: now, UpdatedAt: now,
+		})
+
+		// a long grace proves the recorded answer releases the chain without
+		// waiting out adoption for a parent that already left
+		m := startChainFleetAt(t, chainFleetConfig{store: store, grace: time.Hour}, home)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		waitChainState(t, m, "chn_gone", ChainDone)
+
+		lines := childSubmits(child)
+		require.Len(t, lines, 1)
+		assert.Contains(t, lines[0], "fresh answer")
+	})
+
+	t.Run("delivering_closes_done_without_child", func(t *testing.T) {
+		home := testutil.IsolateHome(t)
+		store := newMemChainStore()
+		// the delivery landed before the child left, so its recording closes
+		// the chain instead of a missing actor failing it
+		writeSavedSession(t, "01CHILDSESSION00000B",
+			queuedEntry(t, "01UC", "", "pd1", "delivered line"))
+		now := time.Now().UnixMilli()
+		store.putRowOf(Chain{
+			ID: "chn_gone", ParentID: "01PARENTSESSION00000A", ChildID: "01CHILDSESSION00000B",
+			ChildPrompt: "continue", PendingID: "pd1", State: ChainDelivering,
+			CreatedAt: now, UpdatedAt: now,
+		})
+
+		m := startChainFleetAt(t, chainFleetConfig{store: store, grace: time.Hour}, home)
+		waitChainState(t, m, "chn_gone", ChainDone)
+	})
+
+	t.Run("bare_starts_without_parent", func(t *testing.T) {
+		home := testutil.IsolateHome(t)
+		store := newMemChainStore()
+		// the parent finished its own work and left: the bare child prompt
+		// needs nothing from it, so the chain starts instead of failing
+		writeSavedSession(t, "01PARENTSESSION00000A",
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		now := time.Now().UnixMilli()
+		store.putRowOf(Chain{
+			ID: "chn_gone", ParentID: "01PARENTSESSION00000A", ChildID: "01CHILDSESSION00000B",
+			ChildPrompt: "continue", PendingID: "pd1", State: ChainWaiting,
+			CreatedAt: now, UpdatedAt: now,
+		})
+
+		m := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		waitChainState(t, m, "chn_gone", ChainDone)
+
+		lines := childSubmits(child)
+		require.Len(t, lines, 1)
+		assert.Equal(t, "continue", lines[0])
+	})
+
+	t.Run("bare_without_recorded_work_fails", func(t *testing.T) {
+		home := testutil.IsolateHome(t)
+		store := newMemChainStore()
+		// a parent that never recorded a turn leaves the sequence without a
+		// predecessor, so the bare chain still fails
+		writeSavedSession(t, "01PARENTSESSION00000A")
+		now := time.Now().UnixMilli()
+		store.putRowOf(Chain{
+			ID: "chn_gone", ParentID: "01PARENTSESSION00000A", ChildID: "01CHILDSESSION00000B",
+			ChildPrompt: "continue", PendingID: "pd1", State: ChainWaiting,
+			CreatedAt: now, UpdatedAt: now,
+		})
+
+		m := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
+		failed := waitChainState(t, m, "chn_gone", ChainFailed)
+		assert.Equal(t, "parent exited", failed.Reason)
+	})
 }
 
 func TestChainPolicies(t *testing.T) {

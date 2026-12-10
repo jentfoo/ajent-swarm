@@ -71,6 +71,61 @@ func TestMigrate(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "$2a$12$hash", u.PasswordHash) // rows survive the skipped baseline
 	})
+
+	t.Run("chains_recovery_columns_repaired", func(t *testing.T) {
+		// a pre-release database recorded the chain migrations before their
+		// columns existed, so its chains table cannot serve the current record
+		path := filepath.Join(t.TempDir(), FileName)
+		db, err := sql.Open("sqlite", "file:"+path)
+		require.NoError(t, err)
+		ctx := t.Context()
+		_, err = db.ExecContext(ctx, `CREATE TABLE schema_migrations (
+		    version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)`)
+		require.NoError(t, err)
+		for version := 1; version <= 7; version++ {
+			_, err = db.ExecContext(ctx,
+				`INSERT INTO schema_migrations (version, applied_at) VALUES (?, 0)`, version)
+			require.NoError(t, err)
+		}
+		_, err = db.ExecContext(ctx, `CREATE TABLE chains (
+		    id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, child_id TEXT NOT NULL,
+		    final_prompt TEXT NOT NULL DEFAULT '', child_prompt TEXT NOT NULL,
+		    pending_id TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+		    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+		require.NoError(t, err)
+		_, err = db.ExecContext(ctx, `INSERT INTO chains
+		    (id, parent_id, child_id, child_prompt, pending_id, state, created_at, updated_at)
+		    VALUES ('chn_old', '01P', '01C', 'continue', 'pd1', 'waiting', 10, 20)`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		st, err := Open(path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = st.Close() })
+
+		rows, err := st.LoadChains(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 1) // the old row survives the repair
+		assert.Equal(t, "chn_old", rows[0].ID)
+		assert.Equal(t, "waiting", rows[0].State)
+		assert.Empty(t, rows[0].Command) // the added columns start at their defaults
+		assert.False(t, rows[0].StopParent)
+		assert.Empty(t, rows[0].Mark)
+		assert.Zero(t, rows[0].FinalAt)
+
+		require.NoError(t, st.SaveChain(ctx, Chain{
+			ID: "chn_new", ParentID: "01P", ChildID: "01C", ChildPrompt: "continue",
+			Command: "echo hi", StopParent: true,
+			State: "final", Mark: "01B1", FinalAt: 30, CreatedAt: 30, UpdatedAt: 31,
+		}))
+		rows, err = st.LoadChains(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+		assert.Equal(t, "echo hi", rows[1].Command)
+		assert.True(t, rows[1].StopParent)
+		assert.Equal(t, "01B1", rows[1].Mark)
+		assert.Equal(t, int64(30), rows[1].FinalAt)
+	})
 }
 
 // tableNames lists every table in the store's database.

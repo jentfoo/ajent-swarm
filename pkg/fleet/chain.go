@@ -907,16 +907,31 @@ func (m *Manager) chainBareReview(ctx context.Context, snap *chainSnap, st *Stat
 		return false
 	}
 	entries, _, err := m.Entries(ctx, snap.ch.ParentID, "", chainPageEntries)
-	return err == nil && slices.ContainsFunc(entries, func(e ctl.Entry) bool {
-		return entryIsUserLine(e) || entryAssistantText(e) != ""
-	})
+	return err == nil && slices.ContainsFunc(entries, entryShowsWork)
+}
+
+// entryShowsWork reports whether one entry proves a session reached a review
+// point: a committed human line or assistant text.
+func entryShowsWork(e ctl.Entry) bool {
+	return entryIsUserLine(e) || entryAssistantText(e) != ""
+}
+
+// chainRecordedReview reports whether a session's recorded transcript proves
+// it reached a review point. A parent that already left discovery still
+// releases a bare chain.
+func (m *Manager) chainRecordedReview(ctx context.Context, sessionID string) bool {
+	page, err := m.SavedEntries(sessionID, "", chainPageEntries)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(page.Entries, entryShowsWork)
 }
 
 // chainWaiting runs the parent gates, then either submits the final prompt,
 // or composes the bare child prompt when no final prompt was asked for: only
 // a final prompt's answer rides the child's line, never the parent's latest
 // response on its own. A bare chain waits for the parent's own review point
-// too, and an exited parent never releases one.
+// too, and a recorded parent that already left releases one.
 func (m *Manager) chainWaiting(ctx context.Context, snap *chainSnap) bool {
 	ch := &snap.ch
 	if snap.restoredAt != 0 && ch.FinalPrompt != "" {
@@ -941,8 +956,13 @@ func (m *Manager) chainWaiting(ctx context.Context, snap *chainSnap) bool {
 			if m.chainAdopting(snap) {
 				return true // discovery and re-adoption still race startup
 			}
-			// without a review point the sequence has no predecessor turn, and
-			// an exited parent must not hand its past work through
+			// a recorded conversation proves the parent did its part, and the
+			// bare child prompt needs nothing from it: the chain starts at once
+			if m.chainRecordedReview(ctx, ch.ParentID) {
+				m.chainCompose(snap, ch.ChildPrompt)
+				return true
+			}
+			// without a review point the sequence has no predecessor turn
 			m.chainFail(snap, "parent exited")
 			return false
 		}
@@ -1044,12 +1064,20 @@ func (m *Manager) chainFinalWait(ctx context.Context, snap *chainSnap) bool {
 	if !m.chainFinalReview(ctx, snap, st) {
 		return true // the final turn still owes its answer or its review point
 	}
-	if st == nil && m.chainAdopting(snap) {
-		return true // discovery and re-adoption still race startup
-	}
-	if st == nil && !m.savedKnown(ch.ParentID) {
-		m.chainFail(snap, "parent exited")
-		return false
+	if st == nil {
+		// a recorded answer needs no live parent: hand off at once instead of
+		// waiting out the adoption grace for a session that already left
+		if _, ok := m.collectResponse(ctx, ch.ParentID, ch.Mark); ok {
+			m.chainSetState(snap, ChainHandoff, "")
+			return true
+		}
+		if m.chainAdopting(snap) {
+			return true // discovery and re-adoption still race startup
+		}
+		if !m.savedKnown(ch.ParentID) {
+			m.chainFail(snap, "parent exited")
+			return false
+		}
 	}
 	m.chainSetState(snap, ChainHandoff, "")
 	return true
@@ -1091,12 +1119,29 @@ func (m *Manager) chainHandoff(ctx context.Context, snap *chainSnap) bool {
 	return true
 }
 
+// chainLineLanded reports whether the child's recorded transcript already
+// holds the composed line under its pending id, so a restored delivery closes
+// done without a live child.
+func (m *Manager) chainLineLanded(ctx context.Context, ch *Chain) bool {
+	if ch.PendingID == "" {
+		return false
+	}
+	_, landed := m.chainFindQueueID(ctx, ch.ChildID, ch.PendingID)
+	return landed
+}
+
 // chainDelivering submits the composed line once the child is free of dialogs
 // and turns.
 func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 	ch := &snap.ch
 	a := m.route(ch.ChildID)
 	if a == nil {
+		// the line may have landed before the child left: its recorded
+		// transcript closes the chain done without a live actor
+		if m.chainLineLanded(ctx, ch) {
+			m.chainSetState(snap, ChainDone, "")
+			return false
+		}
 		if m.chainAdopting(snap) {
 			return true
 		}
@@ -1108,6 +1153,10 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 		return true // no facts yet
 	}
 	if st.State == ChildExited || st.State == ChildGone {
+		if m.chainLineLanded(ctx, ch) {
+			m.chainSetState(snap, ChainDone, "")
+			return false
+		}
 		m.chainFail(snap, "child exited")
 		return false
 	}
@@ -1129,7 +1178,7 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 		if m.chainAdopting(snap) {
 			return true
 		}
-		if _, landed := m.chainFindQueueID(ctx, ch.ChildID, ch.PendingID); landed {
+		if m.chainLineLanded(ctx, ch) {
 			m.chainSetState(snap, ChainDone, "")
 			return false
 		}

@@ -1,4 +1,11 @@
 import '@testing-library/jest-dom/vitest'
+import { configure } from '@testing-library/dom'
+
+// CI workers stall for whole seconds under fork and GC pressure; the 1s
+// default once failed a visibility-triggered roster swap mid-test. Every
+// findBy* and waitFor shares this budget, so raise it here rather than
+// copying per-assertion timeouts around the suite.
+configure({ asyncUtilTimeout: 3_000 })
 
 // jsdom ships neither observer; the transcript's autoscroll and shiki's
 // container queries would throw on mount without a stand-in.

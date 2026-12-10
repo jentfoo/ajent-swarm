@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -969,6 +970,12 @@ func TestExternalWorkspaceGroup(t *testing.T) {
 
 	require.NoError(t, m.diff()) // the first sighting groups the external
 
+	// this pass races the watch loop on who retains the external, so wait for
+	// whichever grouping lands
+	require.Eventually(t, func() bool {
+		_, ok := groupOfSession(t, m, ext.SessionID)
+		return ok
+	}, 2*time.Second, testPoll)
 	g, ok := groupOfSession(t, m, ext.SessionID)
 	require.True(t, ok)
 	assert.ElementsMatch(t, []string{ext.SessionID, mate.SessionID()}, g.Members)
@@ -994,22 +1001,39 @@ func TestExternalGroupNotice(t *testing.T) {
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
 
+	var mu sync.Mutex
 	var frames []NoticeFrame
 	cancel := m.OnNotice(func(raw []byte) {
 		var f NoticeFrame
 		if err := json.Unmarshal(raw, &f); err == nil && f.Kind == "group" {
+			mu.Lock()
+			defer mu.Unlock()
 			frames = append(frames, f)
 		}
 	})
 	t.Cleanup(cancel)
 
+	// snapshot reads the frames under the sink's mutex: whichever pass retains
+	// the external delivers from its own goroutine
+	snapshot := func() []NoticeFrame {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(frames)
+	}
+	// reset drops the frames collected so far, the boundary between phases
+	reset := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		frames = nil
+	}
+
 	// adoptExt writes one external registry record and runs a discovery pass.
-	adoptExt := func(t *testing.T, id string) {
+	adoptExt := func(t *testing.T, id, workspace string, pid int) {
 		t.Helper()
 		ext := ctl.Instance{
 			SessionID: id,
-			Workspace: dir,
-			PID:       os.Getppid(),
+			Workspace: workspace,
+			PID:       pid,
 			Token:     "tok" + id[len(id)-4:],
 			Socket:    "/nonexistent/external.sock",
 			StartedAt: time.Now().UnixMilli(),
@@ -1026,21 +1050,24 @@ func TestExternalGroupNotice(t *testing.T) {
 
 	chainStubWorkspace(t, m, "01NOTICEMATE00000A", dir)
 
-	// the first sighting opens a group and broadcasts it
-	adoptExt(t, "01NOTICEEXT000001")
-	require.Len(t, frames, 1)
-	assert.Equal(t, "01NOTICEEXT000001", frames[0].SessionID)
-	assert.Equal(t, filepath.Clean(dir), frames[0].Workspace)
-	require.NotNil(t, frames[0].Group)
-	assert.Equal(t, launchGroupCreated, frames[0].Group.Action)
-	assert.Equal(t, 2, frames[0].Group.Members)
+	// the first sighting opens a group and broadcasts it; this pass races the
+	// watch loop on who retains the external, so wait for whichever delivers
+	adoptExt(t, "01NOTICEEXT000001", dir, os.Getppid())
+	require.Eventually(t, func() bool { return len(snapshot()) == 1 }, 2*time.Second, testPoll)
+	snap := snapshot()
+	assert.Equal(t, "01NOTICEEXT000001", snap[0].SessionID)
+	assert.Equal(t, filepath.Clean(dir), snap[0].Workspace)
+	require.NotNil(t, snap[0].Group)
+	assert.Equal(t, launchGroupCreated, snap[0].Group.Action)
+	assert.Equal(t, 2, snap[0].Group.Members)
 
-	// a sighting that groups nothing stays silent: no mates in its directory
+	// a sighting that groups nothing stays silent: no mates in its directory.
+	// The fresh pid and empty workspace keep the grouping rules decisive; the
+	// first external's recorded one would skip retention before they run.
 	other := t.TempDir()
-	frames = nil
-	adoptExt(t, "01NOTICEALONE00002")
-	_ = other
-	assert.Empty(t, frames)
+	reset()
+	adoptExt(t, "01NOTICEALONE00002", other, os.Getpid()+os.Getppid())
+	assert.Empty(t, snapshot())
 }
 
 // Exited swarm children stay listed for one-click resume: the four most

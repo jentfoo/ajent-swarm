@@ -566,15 +566,29 @@ func (m *Manager) actorForLocked(sessionID string) *sessionActor {
 		}
 	}
 	var best *sessionActor
+	var bestKey actorKey
 	for key, a := range m.actors {
 		if key.sessionID != sessionID {
 			continue
 		}
-		if best == nil || rank(a) < rank(best) {
-			best = a
+		if best == nil || rank(a) < rank(best) ||
+			(rank(a) == rank(best) && actorFirst(key, a, bestKey, best)) {
+			best, bestKey = a, key
 		}
 	}
 	return best
+}
+
+// actorFirst breaks the tie between equal-rank actors of one session: lowest
+// pid wins, unknown pids last, then the lowest token. Map iteration is
+// randomized, so without this Subscribe and commands like ModeSet could pick
+// different twins.
+func actorFirst(key actorKey, a *sessionActor, bestKey actorKey, best *sessionActor) bool {
+	pa, pb := a.status.Load().PID, best.status.Load().PID
+	if pa != pb {
+		return pa != 0 && (pb == 0 || pa < pb)
+	}
+	return key.token < bestKey.token
 }
 
 // Subscribe registers one viewer on a session's stream. deliver receives

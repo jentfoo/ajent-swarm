@@ -178,6 +178,7 @@ export type ApplierAction =
   | { type: 'liveThinkingToggled'; open: boolean }
   | { type: 'dialogAnswered'; dialogId: number }
   | { type: 'outcomeDismissed'; dialogId: number }
+  | { type: 'modeApplied'; mode: string }
 
 // Bounds keeping the ephemeral surfaces finite across long sessions.
 const maxNotices = 50
@@ -337,6 +338,15 @@ export function applierReducer(
       if (!state.resolvedElsewhere.some((o) => o.id === action.dialogId)) return state
       const next = cloneShallow(state)
       next.resolvedElsewhere = state.resolvedElsewhere.filter((o) => o.id !== action.dialogId)
+      return next
+    }
+    case 'modeApplied': {
+      // The mode.set reply names the gate now in effect: applying it keeps the
+      // chip right when the permission event is lost or stale. A later event
+      // still corrects any drift, and replay converges on an equal mode.
+      if (state.snapshot.permission === action.mode) return state
+      const next = cloneShallow(state)
+      next.snapshot = { ...next.snapshot, permission: action.mode }
       return next
     }
   }

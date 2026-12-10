@@ -162,7 +162,7 @@ func (s *subscription) publish(ev ctl.Event, frame []byte) {
 }
 
 func (s *subscription) publishLocked(key string, ok bool, ev ctl.Event, frame []byte) bool {
-	if s.dropped {
+	if s.dropped || s.retired { // a retiring actor never outlives its retirement notice
 		return false
 	}
 	if ok && s.pending != nil && s.pending.key == key {
@@ -194,7 +194,7 @@ func (s *subscription) publishFrame(frame []byte) {
 }
 
 func (s *subscription) publishFrameLocked(frame []byte) bool {
-	if s.dropped {
+	if s.dropped || s.retired { // the replacement owns this subscription now
 		return false
 	}
 	if s.pending != nil {

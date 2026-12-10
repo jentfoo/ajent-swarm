@@ -137,7 +137,12 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         {!oneshot && (
           <>
             <ModelMenu sessionId={sessionId} snap={snap} onToast={pushToast} />
-            <ModeMenu sessionId={sessionId} mode={snap.permission} onToast={pushToast} />
+            <ModeMenu
+              sessionId={sessionId}
+              mode={snap.permission}
+              onToast={pushToast}
+              onApplied={(mode) => dispatch({ type: 'modeApplied', mode })}
+            />
           </>
         )}
         {isTransientPhase(phase) && (

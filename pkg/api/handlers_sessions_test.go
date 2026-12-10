@@ -294,6 +294,55 @@ func TestSessionHandlers(t *testing.T) {
 			sent := receivedParams[ctl.ModeSetParams](h, f, ctl.MethodModeSet)[0]
 			assert.Equal(t, "allow-all", sent.Mode)
 		})
+
+		t.Run("twin_instances_serve_one_change", func(t *testing.T) {
+			h := newSessionAPI(t)
+			const id = "01TWINMODE000000000"
+			older := h.newStub(id, fleettest.Options{
+				Token: "tok-oldest", PID: 6201, Transcript: "api-twin-a.jsonl",
+			})
+			newer := h.newStub(id, fleettest.Options{
+				Token: "tok-newest", PID: 6202, Transcript: "api-twin-b.jsonl",
+			})
+			older.SetSnapshot(ctl.State{})
+			newer.SetSnapshot(ctl.State{})
+			// scripted results tell the twins apart through the endpoint reply
+			older.Result(ctl.MethodModeSet, ctl.ModeResult{Mode: "auto"})
+			newer.Result(ctl.MethodModeSet, ctl.ModeResult{Mode: "block-all"})
+			older.WriteRegistry(h.t, os.Getpid(), time.Now())
+			newer.WriteRegistry(h.t, os.Getpid(), time.Now().Add(time.Second))
+			require.Eventually(h.t, func() bool { // both twins attach
+				online := 0
+				for _, st := range h.mgr.Sessions() {
+					if st.SessionID == id && st.State == fleet.ChildOnline {
+						online++
+					}
+				}
+				return online == 2
+			}, 2*time.Second, 5*time.Millisecond)
+
+			path := "/api/sessions/" + id + "/mode"
+			code, res := post[ctl.ModeResult](h, path, map[string]string{"mode": "allow-read"})
+			require.Equal(h.t, http.StatusOK, code)
+
+			// exactly one twin served the change and its reply is authoritative:
+			// the browser applies it instead of waiting on a permission event that
+			// may never reach it
+			modeSets := func(f *fleettest.Stub) int {
+				return len(receivedParams[ctl.ModeSetParams](h, f, ctl.MethodModeSet))
+			}
+			require.Equal(h.t, 1, modeSets(older)+modeSets(newer))
+			if modeSets(older) == 1 {
+				assert.Equal(h.t, "auto", res.Mode)
+			} else {
+				assert.Equal(h.t, "block-all", res.Mode)
+			}
+
+			// routing is deterministic: the next change cannot slip to the twin
+			code, again := post[ctl.ModeResult](h, path, map[string]string{"mode": "allow-read"})
+			require.Equal(h.t, http.StatusOK, code)
+			assert.Equal(h.t, res.Mode, again.Mode)
+		})
 	})
 
 	t.Run("rewind_handler", func(t *testing.T) {

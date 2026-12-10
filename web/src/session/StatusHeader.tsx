@@ -25,11 +25,14 @@ export function StatusHeader({
   sessionId,
   snap,
   onToast,
+  onModeApplied,
   children,
 }: {
   sessionId: string
   snap: CtlState
   onToast: (text: string, level?: 'info' | 'error') => void
+  // The mode menu's reply-driven chip update, the session store dispatch.
+  onModeApplied?: (mode: string) => void
   children?: React.ReactNode
 }) {
   const working = sessionBusy(snap)
@@ -55,7 +58,12 @@ export function StatusHeader({
       <GroupChip sessionId={sessionId} />
       {!oneshot && (
         <>
-          <ModeMenu sessionId={sessionId} mode={snap.permission} onToast={onToast} />
+          <ModeMenu
+            sessionId={sessionId}
+            mode={snap.permission}
+            onToast={onToast}
+            onApplied={onModeApplied}
+          />
           <ToolsPanel sessionId={sessionId} snap={snap} onToast={onToast} />
           <ModelMenu sessionId={sessionId} snap={snap} onToast={onToast} />
         </>

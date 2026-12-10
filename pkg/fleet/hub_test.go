@@ -180,6 +180,31 @@ func TestHub(t *testing.T) {
 		}, time.Second, 20*time.Millisecond)
 		assert.Len(t, []rune(merged.Delta), 10) // the window batched the whole burst
 	})
+
+	t.Run("publish_drops_while_retired", func(t *testing.T) {
+		sub, out, _ := newTestSub(t, "s1")
+
+		// retirement lands its notice, then the retiring actor pushes nothing more:
+		// a stale frame must never follow its replacement's init
+		require.False(t, sub.retire()) // the flag reports queue overflow
+		assert.Equal(t, FrameChild, readFrame(t, out).env.Type)
+		ev := ctl.NewEvent(ctl.EventNotice, 1, ctl.NoticeData{Text: "stale"})
+		sub.publish(ev, mustJSON(EventFrame{Type: FrameEvent, SessionID: "s1", Event: ev}))
+		delta := ctl.NewEvent(ctl.EventTextDelta, 2, ctl.TextData{Delta: "d"})
+		sub.publish(delta, nil)
+		assert.Nil(t, pollFrame(out))
+
+		// rehosted by its session's next instance, frames flow again and no
+		// staged delta leaked past the retirement
+		sub.rehost()
+		require.False(t, sub.greet(mustJSON(InitFrame{Type: FrameInit, SessionID: "s1"}), nil))
+		assert.Equal(t, FrameInit, readFrame(t, out).env.Type)
+		select {
+		case b := <-out:
+			t.Fatalf("unexpected frame %s", b)
+		default:
+		}
+	})
 }
 
 func pollFrame(in <-chan []byte) []byte {

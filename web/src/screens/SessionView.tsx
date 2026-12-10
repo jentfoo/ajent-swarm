@@ -119,7 +119,12 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
 
   return (
     <div className="session-screen">
-      <StatusHeader sessionId={sessionId} snap={snap} onToast={pushToast}>
+      <StatusHeader
+        sessionId={sessionId}
+        snap={snap}
+        onToast={pushToast}
+        onModeApplied={(mode) => dispatch({ type: 'modeApplied', mode })}
+      >
         <SeatBadge sessionId={sessionId} seat={snap.seat} onToast={pushToast} />
         {!oneshot && (
           <button type="button" onClick={() => setShowRewind(true)}>

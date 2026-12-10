@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ModeMenu } from './ModeMenu'
@@ -98,17 +99,38 @@ describe('ModeMenu', () => {
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
   })
 
-  it('closes without a request when the current mode is picked again', async () => {
+  it('re-requests the current mode so a stale chip can repair', async () => {
     const spy = stubFetch(acceptAll)
     const user = userEvent.setup()
     render(<ModeMenu sessionId={SESSION} mode="auto" onToast={() => {}} />)
     await user.click(screen.getByRole('button', { name: 'mode: auto' }))
     await screen.findByRole('menu', { name: 'Permission mode' })
 
+    // re-selecting is what repairs a chip left stale by a missed permission
+    // event: the request fires even though the radio already reads current
     await user.click(screen.getByRole('menuitemradio', { name: 'autocurrent' }))
 
-    expect(spy).not.toHaveBeenCalled()
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(String(spy.mock.calls[0][1]?.body))).toEqual({ mode: 'auto' })
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+  })
+
+  it('converges the chip from the reply when no permission event arrives', async () => {
+    stubFetch(acceptAll)
+    const user = userEvent.setup()
+    // the parent holds the mode like the session store does: only the reply
+    // updates it here, the stream never delivers a permission event
+    function Harness() {
+      const [mode, setMode] = useState('auto')
+      return <ModeMenu sessionId={SESSION} mode={mode} onToast={() => {}} onApplied={setMode} />
+    }
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'mode: auto' }))
+    await screen.findByRole('menu', { name: 'Permission mode' })
+
+    await user.click(screen.getByRole('menuitemradio', { name: 'allow-all' }))
+
+    expect(await screen.findByRole('button', { name: 'mode: allow-all' })).toBeInTheDocument()
   })
 
   it('surfaces a refusal as a toast and keeps the menu open', async () => {

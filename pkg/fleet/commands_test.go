@@ -3,6 +3,7 @@ package fleet
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,6 +13,88 @@ import (
 	fleettest "github.com/jentfoo/ajent-swarm/pkg/fleet/fleettest"
 	"github.com/jentfoo/ajent/pkg/ctl"
 )
+
+// TestTwinInstanceModeRouting covers two live instances serving one session:
+// the subscription host and every mode change must be the same twin, whatever
+// order the actor map yields.
+func TestTwinInstanceModeRouting(t *testing.T) {
+	m, home := newTestFleet(t, nil)
+	const id = "01TWINROUTE00000000"
+	older := fleettest.New(t, home, fleettest.Options{
+		SessionID: id, Token: "tok-oldest", PID: 6101, Transcript: "twin-routing-a.jsonl",
+	})
+	newer := fleettest.New(t, home, fleettest.Options{
+		SessionID: id, Token: "tok-newest", PID: 6102, Transcript: "twin-routing-b.jsonl",
+	})
+	older.SetSnapshot(ctl.State{})
+	newer.SetSnapshot(ctl.State{})
+	older.WriteRegistry(t, os.Getpid(), time.Now())
+	newer.WriteRegistry(t, os.Getpid(), time.Now().Add(time.Second))
+	require.Eventually(t, func() bool { // both twins attach
+		online := 0
+		for _, st := range m.Sessions() {
+			if st.SessionID == id && st.State == ChildOnline {
+				online++
+			}
+		}
+		return online == 2
+	}, 2*time.Second, testPoll)
+
+	sub, out := subscribeTest(t, m, id)
+	expectRaw(t, out, FrameInit)
+	hostKey := sub.s.hostKey
+
+	// routing is deterministic: every pick lands on the subscription's twin
+	for range 20 {
+		assert.Equal(t, hostKey, m.route(id).key)
+	}
+
+	// scripted results tell the twins apart through the command reply
+	older.Result(ctl.MethodModeSet, ctl.ModeResult{Mode: "auto"})
+	newer.Result(ctl.MethodModeSet, ctl.ModeResult{Mode: "block-all"})
+	mode, err := m.ModeSet(t.Context(), id, "allow-read")
+	require.NoError(t, err)
+
+	// exactly one twin served the change and its reply is authoritative
+	sentOn := func(f *fleettest.Stub) []ctl.ModeSetParams {
+		var out []ctl.ModeSetParams
+		for _, req := range f.Received() {
+			if req.Method != ctl.MethodModeSet {
+				continue
+			}
+			var p ctl.ModeSetParams
+			require.NoError(t, json.Unmarshal(req.Params, &p))
+			out = append(out, p)
+		}
+		return out
+	}
+	sentOlder, sentNewer := sentOn(older), sentOn(newer)
+	require.Len(t, append(slices.Clone(sentOlder), sentNewer...), 1)
+	if len(sentOlder) == 1 {
+		assert.Equal(t, "auto", mode)
+		assert.Equal(t, "allow-read", sentOlder[0].Mode)
+	} else {
+		assert.Equal(t, "block-all", mode)
+		assert.Equal(t, "allow-read", sentNewer[0].Mode)
+	}
+
+	// the next change cannot slip to the other twin
+	again, err := m.ModeSet(t.Context(), id, "block-all")
+	require.NoError(t, err)
+	assert.Equal(t, mode, again)
+
+	// the viewer hears its own instance alone: the host's broadcast arrives,
+	// the other twin's is exactly the event nobody watching would see
+	host := m.actors[hostKey]
+	hostStub, other := older, newer
+	if host.inst.Socket != older.Path() {
+		hostStub, other = newer, older
+	}
+	other.Broadcast(ctl.EventPermission, ctl.PermissionData{Mode: "block-all"})
+	ev := hostStub.Broadcast(ctl.EventPermission, ctl.PermissionData{Mode: "auto"})
+	frame := expectFrame(t, out, FrameEvent)
+	assert.Equal(t, ev.Seq, frame.env.Event.Seq)
+}
 
 func TestSessionCommands(t *testing.T) {
 	t.Run("route_session_commands", func(t *testing.T) {

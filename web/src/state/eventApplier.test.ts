@@ -653,6 +653,20 @@ describe('applierReducer resnapshot poll-only fields', () => {
   })
 })
 
+describe('applierReducer modeApplied reply', () => {
+  it('applies the reply so a missed permission event cannot strand the chip', () => {
+    let s = apply(initialSessionState(), ev('permission', 2, { mode: 'auto' }))
+    s = apply(s, { type: 'modeApplied', mode: 'allow-all' })
+    expect(s.snapshot.permission).toBe('allow-all')
+    expect(s.seq).toBe(2) // the watermark stays put, no wire frame was consumed
+  })
+
+  it('converges on replay and leaves an equal mode untouched', () => {
+    const s = apply(initialSessionState(), { type: 'modeApplied', mode: 'auto' })
+    expect(apply(s, { type: 'modeApplied', mode: 'auto' })).toBe(s)
+  })
+})
+
 describe('applierReducer seat state', () => {
   it('reads swarm displacement as our own takeover', () => {
     // swarm force-claiming announces loss to the previous holder, this

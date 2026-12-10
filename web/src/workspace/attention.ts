@@ -173,19 +173,19 @@ export type SessionBadge =
 // sessionBadgeOf ranks one session's badge state from its own busy fact plus
 // the shared attention item. A pending dialog parks the turn upstream, so
 // needs-input outranks running: the run is blocked on this human, not making
-// progress. A parked prompt outranks a live turn: the queue outlives the turn
-// and stays pending until the idle point, while the row itself sits in
-// Working through the digest kind. A fresh chain failure outranks the chain's
-// own wait and ordinary running: the sequence stopped and names its cause. An
-// unreviewed turn end badges review once
+// progress. A fresh chain failure outranks the chain's own wait and ordinary
+// running: the sequence stopped and names its cause. Running outranks a parked
+// prompt: a live turn reads as making progress while queued counts badge the
+// waiting work beside it, and only an idle session holding its queue badges
+// queued. An unreviewed turn end badges review once
 // the run goes quiet, matching the rail's kind badge, while a locally busy
 // snapshot still leads a stale digest. A chained wait outranks plain waiting:
 // the session is held for another one's handoff.
 export function sessionBadgeOf(busy: boolean, item: AttentionItem | undefined): SessionBadge {
   if (item?.kind === 'needs-input') return 'input'
   if (item?.chainFailure !== undefined) return 'failed'
-  if (item?.parked) return 'queued'
   if (busy || (item?.running ?? false)) return 'running'
+  if (item?.parked) return 'queued'
   if (item?.kind === 'needs-review') return 'review'
   if (item?.chainedOn !== undefined || item?.deliveringTo !== undefined) return 'chained'
   if (item?.kind === 'awaiting') return 'waiting'

@@ -170,8 +170,9 @@ describe('buildSwitcherRows', () => {
         { ...item('working'), sessionId: 'c-queued', parked: true, parkedAt: 300 },
       ],
     )
-    expect(rows.map((r) => r.status)).toEqual(['running', 'queued', 'queued'])
-    // the queued badge rows append after the live worker, oldest park first
+    // running sessions holding parked prompts badge running either way
+    expect(rows.map((r) => r.status)).toEqual(['running', 'running', 'running'])
+    // the parked rows still append after the live worker, oldest park first
     expect(rows.map((r) => r.sessionId)).toEqual(['a-live', 'b-queued', 'c-queued'])
   })
 

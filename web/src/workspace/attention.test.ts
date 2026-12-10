@@ -405,10 +405,10 @@ describe('session badge states', () => {
     expect(sessionBadgeOf(false, queued)).toBe('queued')
     expect(headerBadgeOf(false, queued)).toBe('queued')
 
-    // a parked prompt behind a live turn still badges queued: the queue
-    // outlives the turn, the row stays in Working through the kind
-    expect(sessionBadgeOf(true, queued)).toBe('queued')
-    expect(headerBadgeOf(true, queued)).toBe('queued')
+    // a live turn outranks its parked prompt: it reads as running while the
+    // queue stays visible through the queued-count badges beside the status
+    expect(sessionBadgeOf(true, queued)).toBe('running')
+    expect(headerBadgeOf(true, queued)).toBe('running')
   })
 
   it('splits waiting from idle for the switcher and folds them for headers', () => {

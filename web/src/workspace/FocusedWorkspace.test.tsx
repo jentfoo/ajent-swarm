@@ -299,21 +299,41 @@ describe('FocusedWorkspace', () => {
     expect(headings).toEqual(['Working (2)'])
   })
 
-  it('badges a parked prompt queued inside the working queue', async () => {
-    attention = attentionRows().map((row) =>
-      row.sessionId === WORKER ? { ...row, parked: 1, parkedPrompt: 'run the tests' } : row,
-    )
+  it('badges parked prompts by the live turn in the working queue', async () => {
+    attention = [
+      ...attentionRows().map((row) =>
+        row.sessionId === WORKER ? { ...row, parked: 1, parkedPrompt: 'run the tests' } : row,
+      ),
+      // an idle session holding its queue waits in Working too
+      {
+        sessionId: '01PARKEDIDLE00000',
+        pid: 6,
+        openInteractions: 0,
+        running: false,
+        idle: true,
+        kind: 'working',
+        reason: 'queued: sweep the tmp dir',
+        since: Date.now() - 10_000,
+        parked: 2,
+        parkedPrompt: 'sweep the tmp dir',
+      },
+    ]
     renderFocused()
     await openSocket()
 
-    const rows = railRows().map((row) => row.textContent ?? '')
-    // the turn is live, but the parked prompt owns the badge while the row
-    // itself sits in Working
-    expect(rows[2]).toContain('worker session')
-    expect(rows[2]).toContain('queued')
-    expect(rows[2]).not.toContain('running')
+    const badge = (i: number) => railRows()[i]!.querySelector('.badge')?.textContent ?? ''
+    // a live turn outranks its parked prompt and keeps reading running, while
+    // an idle session waiting to deliver its queue badges queued
+    expect(railRows().map((row) => row.dataset.sessionId)).toEqual([
+      REVIEW,
+      DIALOG,
+      WORKER,
+      '01PARKEDIDLE00000',
+    ])
+    expect(badge(2)).toBe('running')
+    expect(badge(3)).toBe('queued')
     const headings = [...rail().querySelectorAll('.rail-section-title')].map((h) => h.textContent)
-    expect(headings).toEqual(['Needs input (2)', 'Working (1)'])
+    expect(headings).toEqual(['Needs input (2)', 'Working (2)'])
   })
 
   it('renders rail waits in the shared relative format', async () => {

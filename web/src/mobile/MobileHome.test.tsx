@@ -30,6 +30,7 @@ function liveRow() {
       seatOurs: false,
       running: true,
       idle: false,
+      lastTurnEnd: 100,
       openInteractions: 0,
       spawnedBy: 'swarm',
     },

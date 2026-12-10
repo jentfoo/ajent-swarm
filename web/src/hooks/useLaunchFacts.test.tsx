@@ -1,13 +1,14 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useLaunchFacts } from './useLaunchFacts'
+import { useLaunchFacts, workspaceOrder } from './useLaunchFacts'
+import type { SavedSession, SessionStatus } from '../api/types'
 import { SwarmProvider } from '../providers/swarm'
 import { MockWebSocket } from '../test/mockWebSocket'
 
 // The launch-facts hook under the real provider stack with fetch stubs shaped
-// like the Go handlers answer: workspaces union live before saved keeping
-// first sight, and refused reads leave that section empty instead of throwing.
+// like the Go handlers answer: workspaces rank most recently used first, and
+// refused reads leave that section empty instead of throwing.
 describe('useLaunchFacts', () => {
   let sockets: MockWebSocket[]
 
@@ -137,5 +138,135 @@ describe('useLaunchFacts', () => {
 
     // the stale rows stay until a later pull or remount retries the read
     expect(result.current.saved).toEqual([{ id: '02A', target: '02A', workspace: '/saved/three' }])
+  })
+
+  it('re-reads the listing only on live membership changes', async () => {
+    vi.useFakeTimers()
+    try {
+      let roster: SessionStatus[] = [row({ sessionId: '01A' })]
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string | URL) => {
+          const path = String(url).split('?')[0]
+          if (path === '/api/sessions') return Response.json(roster)
+          if (path === '/api/saved-sessions') return Response.json([])
+          if (path === '/api/models/options' || path === '/api/attention') return Response.json([])
+          throw new Error(`unexpected fetch ${String(url)}`)
+        }),
+      )
+
+      renderFacts()
+      const savedCalls = () =>
+        (fetch as ReturnType<typeof vi.fn>).mock.calls.filter(
+          (args: unknown[]) => String(args[0]).split('?')[0] === '/api/saved-sessions',
+        ).length
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(savedCalls()).toBe(1)
+
+      // a poll that only refreshes facts re-serves the cache
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+      expect(savedCalls()).toBe(1)
+
+      // an exit or launch changes membership and lands one re-read
+      roster = [row({ sessionId: '01A', state: 'exited' }), row({ sessionId: '01B' })]
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+      expect(savedCalls()).toBe(2)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+      expect(savedCalls()).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+// row builds one roster entry with the required wire facts filled in.
+function row(over: Partial<SessionStatus>): SessionStatus {
+  return {
+    sessionId: '01A',
+    state: 'online',
+    seatHeld: false,
+    seatOurs: false,
+    running: false,
+    idle: true,
+    queued: 0,
+    openInteractions: 0,
+    spawnedBy: 'swarm',
+    ...over,
+  }
+}
+
+// savedRow builds one recorded listing row, updated-first by construction.
+function savedRow(over: Partial<SavedSession>): SavedSession {
+  return {
+    id: '02A',
+    target: '02A',
+    workspace: '/saved/three',
+    updatedMs: 0,
+    messages: 0,
+    blocked: false,
+    live: false,
+    ...over,
+  }
+}
+
+describe('workspaceOrder', () => {
+  it('orders by last turn end not session id', () => {
+    const options = workspaceOrder(
+      [
+        row({ sessionId: '01A', workspace: '/a', lastTurnEnd: 100 }),
+        row({ sessionId: '01Z', workspace: '/z', lastTurnEnd: 200 }),
+      ],
+      [],
+    )
+
+    expect(options).toEqual(['/z', '/a'])
+  })
+
+  it('lifts a live workspace above its stale cached recording', () => {
+    const options = workspaceOrder(
+      [row({ sessionId: '01A', workspace: '/live', lastTurnEnd: 900 })],
+      [
+        savedRow({ id: '02B', target: '02B', workspace: '/saved', updatedMs: 800 }),
+        savedRow({ id: '01A', target: '01A', workspace: '/live', updatedMs: 500, live: true }),
+      ],
+    )
+
+    expect(options).toEqual(['/live', '/saved'])
+  })
+
+  it('orders an ended row by exit over older recordings', () => {
+    const options = workspaceOrder(
+      [
+        row({
+          sessionId: '01A',
+          state: 'exited',
+          workspace: '/ended',
+          exitedAt: 850,
+          lastTurnEnd: 800,
+        }),
+      ],
+      [savedRow({ id: '02B', target: '02B', workspace: '/disk', updatedMs: 900 })],
+    )
+
+    expect(options).toEqual(['/disk', '/ended'])
+  })
+
+  it('ties unknown times out by path after every known one', () => {
+    const options = workspaceOrder(
+      [row({ sessionId: '01Z', workspace: '/z' }), row({ sessionId: '01A', workspace: '/a' })],
+      [savedRow({ id: '02B', target: '02B', workspace: '/m', updatedMs: 5 })],
+    )
+
+    expect(options).toEqual(['/m', '/a', '/z'])
   })
 })

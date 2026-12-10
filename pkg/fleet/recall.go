@@ -64,12 +64,18 @@ func (m *Manager) RecallLines(ctx context.Context, sessionID, query string, limi
 	if a == nil {
 		return nil, ErrUnknownSession
 	}
-	ws := a.status.Load().Workspace
-	if ws == "" {
-		return []RecallLine{}, nil
+	return m.RecallLinesForWorkspace(ctx, a.status.Load().Workspace, query, limit), nil
+}
+
+// RecallLinesForWorkspace serves one workspace's recall listing without a
+// live session, the variant for prompts that have not launched yet (chain
+// follow-ups and jobs). The merge and ordering match RecallLines.
+func (m *Manager) RecallLinesForWorkspace(ctx context.Context, workspace, query string, limit int) []RecallLine {
+	if workspace == "" {
+		return []RecallLine{}
 	}
 
-	out := mergeRecallLines(m.mirrorRecallLines(ctx, ws), m.ajentRecallLines(ws))
+	out := mergeRecallLines(m.mirrorRecallLines(ctx, workspace), m.ajentRecallLines(workspace))
 	q := strings.ToLower(query)
 	out = bulk.SliceFilterInPlace(func(r RecallLine) bool {
 		return strings.Contains(strings.ToLower(r.Text), q)
@@ -78,7 +84,7 @@ func (m *Manager) RecallLines(ctx context.Context, sessionID, query string, limi
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
-	return out, nil
+	return out
 }
 
 // recallRank leads with recorded rows newest first, so the newest prompt is

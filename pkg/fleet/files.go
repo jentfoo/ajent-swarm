@@ -34,13 +34,26 @@ func (m *Manager) Files(ctx context.Context, sessionID string, query string) ([]
 	if cwd == "" {
 		cwd = snap.Workspace
 	}
+	return completeFiles(cwd, query), nil
+}
 
+// FilesInWorkspace answers composer @-completion for one workspace directory,
+// the variant for prompts that have no live session yet: chain follow-ups and
+// job prompts run where their workspace points, not where a session already
+// sits. An unreadable or missing directory answers empty.
+func (m *Manager) FilesInWorkspace(workspace, query string) []FileSuggestion {
+	return completeFiles(workspace, query)
+}
+
+// completeFiles lists one directory's matching entries as replacement
+// fragments, resolved against cwd unless the query is absolute.
+func completeFiles(cwd, query string) []FileSuggestion {
 	query = strings.TrimSpace(query)
 	dir, base, relPrefix := splitQuery(cwd, query)
 
 	dirents, err := os.ReadDir(dir)
 	if err != nil {
-		return []FileSuggestion{}, nil
+		return []FileSuggestion{}
 	}
 
 	items := make([]FileSuggestion, 0, min(filesMax, len(dirents)))
@@ -67,7 +80,7 @@ func (m *Manager) Files(ctx context.Context, sessionID string, query string) ([]
 			break
 		}
 	}
-	return items, nil
+	return items
 }
 
 // splitQuery resolves a completion query against the session cwd: it returns

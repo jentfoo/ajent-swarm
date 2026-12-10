@@ -1898,6 +1898,12 @@ label {
 .composer-pop {
   z-index: 14;
 }
+/* prompt-field popovers ride the shared prompt editor inside dialogs and
+   pushed screens, so they must clear the modal backdrop (30) and the pushed
+   screen (25) rather than sit under them like the composer's own layers */
+.prompt-pop {
+  z-index: 35;
+}
 .at-menu {
   margin: 0;
   padding: calc(var(--unit) * 1);

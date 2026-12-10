@@ -5,6 +5,7 @@ import { describeError } from '../api/errors'
 import { jobsApi } from '../api/endpoints'
 import type { Job, ToolState } from '../api/types'
 import { useArmedConfirm } from '../hooks/useArmedConfirm'
+import { PromptEditor, workspaceSource } from '../ui/PromptEditor'
 import {
   defaultDraft,
   draftsEqual,
@@ -407,11 +408,13 @@ export function JobEditor({
           <h3 className="section-title">Prompt</h3>
           <label className="prompt-field">
             Prompt
-            <textarea
+            <PromptEditor
               rows={8}
               placeholder="What should ajent do on each run? Empty jobs just launch the session."
               value={draft.prompt}
-              onChange={(ev) => patch({ prompt: ev.target.value })}
+              onChange={(prompt) => patch({ prompt })}
+              source={workspaceSource(draft.workspace)}
+              popoverClassName="prompt-pop"
             />
           </label>
 

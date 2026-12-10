@@ -299,7 +299,9 @@ describe('MobileHome', () => {
 
     renderHome()
     await screen.findByText('fix login flow')
-    expect(savedCalls).toBe(1) // the launcher's own mount read
+    // the launcher's own mount read lands independently of the roster row, so
+    // wait it out rather than racing the two replies under load
+    await vi.waitFor(() => expect(savedCalls).toBe(1))
     const sessionsBefore = sessionCalls
 
     const home = document.querySelector('.mobile-home') as HTMLElement

@@ -19,6 +19,8 @@ export function defaultChildPrompt(parentName: string): string {
 }
 
 export interface ChainForm {
+  parentId: string
+  childId: string
   parentName: string
   childName: string
   editing: boolean
@@ -113,6 +115,8 @@ export function useChainForm(draft: ChainDraft | null, onDone: () => void): Chai
   }
 
   return {
+    parentId: draft?.parentId ?? '',
+    childId: draft?.childId ?? '',
     parentName,
     childName,
     editing: editing !== undefined,

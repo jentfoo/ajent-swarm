@@ -38,6 +38,8 @@ describe('QueueComposer', () => {
         const path = String(url)
           .replace(/^https?:\/\/[^/]+/, '')
           .split('?')[0]
+        if (path === '/api/files')
+          return Promise.resolve(Response.json({ items: [{ path: 'queued.go' }] }))
         if (path === '/api/jobs/queue' && init?.method === 'POST') {
           queueBodies.push(JSON.parse(String(init.body)))
           if (queueStatus !== 201) {
@@ -88,6 +90,18 @@ describe('QueueComposer', () => {
 
     await user.type(screen.getByRole('textbox', { name: /^Prompt/ }), 'review the diff')
     expect(screen.getByRole('button', { name: 'Queue prompt' })).toBeEnabled()
+  })
+
+  it('completes_prompt_workspace', async () => {
+    const user = userEvent.setup()
+    renderComposer()
+    await user.type(screen.getByRole('combobox', { name: /Workspace directory/ }), '/repo')
+
+    const prompt = screen.getByRole('textbox', { name: /Prompt/ })
+    await user.type(prompt, '@fi')
+    await screen.findByRole('listbox', { name: 'Path suggestions' })
+    await user.tab()
+    expect(prompt).toHaveValue('@queued.go ')
   })
 
   it('sends only the fields the queue endpoint accepts', async () => {

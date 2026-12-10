@@ -1,4 +1,4 @@
-// Terminal kill/yank transforms for the composer, the web transcription of
+// Terminal kill/yank transforms for the prompt field, the web transcription of
 // ajent's TUI editor keys (pkg/tui/editor.go): Ctrl+K kills from the caret to
 // the line's end, Ctrl+U from the line's start to the caret, and Ctrl+Y
 // restores the buffer the last kill replaced. The TUI kills respect wrapped

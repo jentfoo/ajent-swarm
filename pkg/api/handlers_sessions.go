@@ -364,6 +364,30 @@ func (s *apiServer) handleSessionFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, filesReply{Items: orEmptySlice(items)})
 }
 
+// handleWorkspaceFiles serves @-completion against one workspace directory for
+// prompts with no live session yet, an unreadable target answers empty rather
+// than failing.
+func (s *apiServer) handleWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
+	workspace := strings.TrimSpace(r.URL.Query().Get("workspace"))
+	if workspace == "" {
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "workspace is required")
+		return
+	}
+	writeJSON(w, http.StatusOK, filesReply{Items: orEmptySlice(s.fleet.FilesInWorkspace(workspace, r.URL.Query().Get("query")))})
+}
+
+// handleWorkspaceRecallLines serves one workspace's recall listing without a
+// live session, the same merge and ordering the session route serves.
+func (s *apiServer) handleWorkspaceRecallLines(w http.ResponseWriter, r *http.Request) {
+	limit, ok := parseLimit(w, r)
+	if !ok {
+		return
+	}
+	rows := s.fleet.RecallLinesForWorkspace(r.Context(), r.URL.Query().Get("workspace"),
+		r.URL.Query().Get("query"), limit)
+	writeJSON(w, http.StatusOK, recallLinesReply{Items: orEmptySlice(rows)})
+}
+
 // handleAttention serves the per-live-session digest behind the focus rail
 // and notification badges, no session stream is subscribed anywhere.
 func (s *apiServer) handleAttention(w http.ResponseWriter, _ *http.Request) {

@@ -5,7 +5,7 @@
 // state: message bodies, thinking, tool arguments and outputs as painted,
 // injected context, diff content and system labels.
 import { parseEditInput } from './editInput'
-import { matchSpans } from './historySearch'
+import { matchSpans } from '../ui/historySearch'
 import { prettyInput } from './toolInput'
 import type { DerivedBlock } from '../state/derive'
 import type { DiffView } from '../state/eventApplier'

@@ -454,6 +454,24 @@ func TestRecallLines(t *testing.T) {
 		// recorded rows lead newest first so the newest prompt is the first result
 		assert.Equal(t, []string{"recorded prompt", "typed only line"}, recallTexts(rows))
 	})
+
+	t.Run("workspace_variant_serves_the_listing", func(t *testing.T) {
+		rs := newFakeRecallStore()
+		m, f := recallFleet(t, rs)
+		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
+			ctl.SubmitParams{Line: "workspace prompt", PendingID: "c1"}))
+		appendTypedLine(t, "/repo", "cli workspace prompt")
+
+		rows := m.RecallLinesForWorkspace(t.Context(), "/repo", "workspace", 10)
+		assert.Equal(t, []string{"workspace prompt", "cli workspace prompt"}, recallTexts(rows))
+	})
+
+	t.Run("workspace_variant_empty_answers_empty", func(t *testing.T) {
+		m, _ := recallFleet(t, newFakeRecallStore())
+		rows := m.RecallLinesForWorkspace(t.Context(), "", "", 10)
+		assert.NotNil(t, rows)
+		assert.Empty(t, rows)
+	})
 }
 
 // recordPromptFile saves several user prompts in one transcript, so the

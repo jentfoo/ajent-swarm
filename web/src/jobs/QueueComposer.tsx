@@ -4,6 +4,7 @@ import type { FormEvent } from 'react'
 import { describeError } from '../api/errors'
 import { jobsApi } from '../api/endpoints'
 import type { Job, ToolState } from '../api/types'
+import { PromptEditor, workspaceSource } from '../ui/PromptEditor'
 import { defaultDraft, draftsEqual, validateDraft } from './jobDraft'
 import type { DraftErrors, JobDraft } from './jobDraft'
 import { TriggerCommandFields } from './TriggerCommandFields'
@@ -95,11 +96,13 @@ export function QueueComposer({
           <h3 className="section-title">Prompt</h3>
           <label className="prompt-field">
             Prompt
-            <textarea
+            <PromptEditor
               rows={8}
               placeholder="What should ajent do once the fleet is idle?"
               value={draft.prompt}
-              onChange={(ev) => patch({ prompt: ev.target.value })}
+              onChange={(prompt) => patch({ prompt })}
+              source={workspaceSource(draft.workspace)}
+              popoverClassName="prompt-pop"
               aria-invalid={errors.prompt !== undefined}
             />
             {errors.prompt && <FieldError text={errors.prompt} />}

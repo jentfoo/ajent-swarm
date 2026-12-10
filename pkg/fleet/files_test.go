@@ -72,6 +72,23 @@ func TestFiles(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, items)
 		})
+
+		t.Run("workspace_variant_lists_the_directory", func(t *testing.T) {
+			items := m.FilesInWorkspace(root, "")
+			fragments := make([]string, 0, len(items))
+			for _, it := range items {
+				fragments = append(fragments, it.Path)
+			}
+			assert.ElementsMatch(t, []string{"main.go", "src/"}, fragments)
+
+			inner := m.FilesInWorkspace(root, "src/in")
+			require.Len(t, inner, 1)
+			assert.Equal(t, "src/inner/", inner[0].Path)
+		})
+
+		t.Run("workspace_variant_missing_directory_answers_empty", func(t *testing.T) {
+			assert.Empty(t, m.FilesInWorkspace(filepath.Join(root, "nowhere"), ""))
+		})
 	})
 }
 

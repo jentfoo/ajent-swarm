@@ -90,6 +90,21 @@ export const settings = {
     post<AutoGroupResumeReply>('/api/settings/auto-group/resume', { workspace, sessionId }),
 }
 
+// Prompt lookups against a workspace directory rather than a live session, for
+// prompts that have not launched yet (chain follow-ups and jobs): the same
+// reply shapes as the session-scoped files and recall-lines routes.
+export const completions = {
+  files: (workspace: string, query: string, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ workspace, query })
+    return get<FilesReply>(`/api/files?${params}`, { signal })
+  },
+  recallLines: (workspace: string, query = '', limit = 500, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ workspace, limit: String(limit) })
+    if (query !== '') params.set('query', query)
+    return get<RecallLinesReply>(`/api/recall-lines?${params}`, { signal })
+  },
+}
+
 // Session reads and commands against one live instance.
 const withID = (id: string, suffix: string) => `/api/sessions/${encodeURIComponent(id)}${suffix}`
 

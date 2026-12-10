@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -889,6 +892,66 @@ func TestSessionHandlers(t *testing.T) {
 			w := httptest.NewRecorder()
 			writeCommandFailure(w, errors.New("transport lost"))
 			assert.Equal(t, http.StatusInternalServerError, w.Code)
+		})
+	})
+}
+
+func TestWorkspacePromptHandlers(t *testing.T) {
+	t.Run("files_handler", func(t *testing.T) {
+		h := newSessionAPI(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("x"), 0o600))
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "src"), 0o700))
+
+		t.Run("lists_matching_entries", func(t *testing.T) {
+			path := "/api/files?workspace=" + url.QueryEscape(dir) + "&query=ma"
+			code, res := get[filesReply](h, path)
+			require.Equal(t, http.StatusOK, code)
+			require.Len(t, res.Items, 1)
+			assert.Equal(t, "main.go", res.Items[0].Path)
+		})
+
+		t.Run("missing_directory_answers_empty", func(t *testing.T) {
+			path := "/api/files?workspace=" + url.QueryEscape(filepath.Join(dir, "nowhere"))
+			code, res := get[filesReply](h, path)
+			require.Equal(t, http.StatusOK, code)
+			assert.Empty(t, res.Items)
+		})
+
+		t.Run("missing_workspace_refused", func(t *testing.T) {
+			code, body := get[errorBody](h, "/api/files")
+			requireCoded(h, http.StatusBadRequest, codeInvalidRequest, code, body)
+		})
+	})
+
+	t.Run("recall_lines_handler", func(t *testing.T) {
+		h := newSessionAPI(t)
+		f := h.addSession("01WSRECALL00000000", fleettest.Options{})
+		code, _ := post[submitReply](h, "/api/sessions/"+f.SessionID()+"/submit",
+			submitRequest{Line: "explain this diff", PendingID: "c1"})
+		require.Equal(t, http.StatusAccepted, code)
+		require.Eventually(t, func() bool {
+			rows, err := h.st.RecallLines(h.t.Context(), "/repo", "", 10)
+			return err == nil && len(rows) == 1
+		}, 2*time.Second, 5*time.Millisecond)
+
+		t.Run("serves_the_workspace_listing", func(t *testing.T) {
+			code, res := get[recallLinesReply](h, "/api/recall-lines?workspace=/repo&query=EXPLAIN")
+			require.Equal(t, http.StatusOK, code)
+			require.Len(t, res.Items, 1)
+			assert.Equal(t, "explain this diff", res.Items[0].Text)
+		})
+
+		t.Run("empty_workspace_answers_empty", func(t *testing.T) {
+			code, res := get[recallLinesReply](h, "/api/recall-lines")
+			require.Equal(t, http.StatusOK, code)
+			assert.NotNil(t, res.Items)
+			assert.Empty(t, res.Items)
+		})
+
+		t.Run("bad_limit_refused", func(t *testing.T) {
+			code, body := get[errorBody](h, "/api/recall-lines?workspace=/repo&limit=zero")
+			requireCoded(h, http.StatusBadRequest, codeInvalidRequest, code, body)
 		})
 	})
 }

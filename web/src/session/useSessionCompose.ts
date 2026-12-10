@@ -92,7 +92,9 @@ export function useSessionCompose(sessionId: string): SessionCompose {
 
   // recallAccept lands an accepted history-search match through the same
   // prepend-with-notice rule a rewind prefill takes, so an existing draft is
-  // never clobbered, the returned draft lets the composer place its caret.
+  // never clobbered, the returned draft lets the editor place its caret. The
+  // shared editor writes that same draft through its change path, so the
+  // direct write here only keeps the hook's own contract complete.
   const recallAccept = useCallback(
     (text: string, current: string): string => {
       const next = prependDraft(current, text)

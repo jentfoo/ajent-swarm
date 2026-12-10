@@ -60,6 +60,14 @@ describe('JobEditor', () => {
           }
           return Promise.resolve(Response.json(previewReply))
         }
+        if (path === '/api/files')
+          return Promise.resolve(Response.json({ items: [{ path: 'job.go' }] }))
+        if (path === '/api/recall-lines')
+          return Promise.resolve(
+            Response.json({
+              items: [{ id: 1, text: 'older job prompt', createdAt: '2026-01-02T00:00:00Z' }],
+            }),
+          )
         if (path === '/api/tools/options') {
           return Promise.resolve(
             Response.json([
@@ -249,6 +257,26 @@ describe('JobEditor', () => {
     expect(await screen.findByText(/bad cron/)).toBeInTheDocument()
     expect(screen.getByRole('alert')).toHaveTextContent(/bad cron/)
     expect(screen.getByRole('dialog', { name: 'New job' })).toBeInTheDocument()
+  })
+
+  it('completes_and_searches_job_prompt', async () => {
+    const user = userEvent.setup()
+    renderEditor({ job: storedJob })
+
+    const prompt = screen.getByRole('textbox', { name: 'Prompt' })
+    await user.clear(prompt)
+    await user.type(prompt, '@jo')
+    await screen.findByRole('listbox', { name: 'Path suggestions' })
+    await user.tab()
+    expect(prompt).toHaveValue('@job.go ')
+
+    await user.click(prompt)
+    await user.keyboard('{Control>}r{/Control}')
+    await screen.findByLabelText('Prompt history search')
+    await user.type(prompt, 'older')
+    await screen.findByRole('option', { name: /older job prompt/ })
+    await user.keyboard('{Enter}')
+    expect(prompt).toHaveValue('older job prompt')
   })
 
   it('offers no command prefix field', () => {

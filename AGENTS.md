@@ -72,7 +72,8 @@ wiring layer, and the frontend starts at `web/src/main.tsx` → `App.tsx` → pr
   launch/stop, titles/settings with a one-shot auto-namer (never touches ajent's own names),
   the server-side attention ledger and digest kinds, parked prompts (sharing jobs'
   per-provider idle gate), chained handoffs, session groups, transcript browsing, the rewind
-  picker, model/tool unions, and composer `@`-file completion. Handoffs and groups are
+  picker, model/tool unions, and composer `@`-file completion against a live session or a
+  workspace path (the not-yet-launched case). Handoffs and groups are
   manager-level registries like chains: persisted in SQLite, folded into listing and digest
   at read time.
   Feature specs live in `docs/architecture.md`. `fleettest/` provides a stub control-socket
@@ -137,6 +138,12 @@ and `shell/` (chrome) above.
   mobile sheets: only the topmost layer answers Escape, page-content bindings stand down
   behind open layers, closing returns focus to the opener. `ui/useOverlayBack.ts` pushes one
   history entry per overlay so platform back closes the topmost layer.
+- `ui/PromptEditor.tsx` is the one prompt field behind the session composer, the chain and
+  follow-up dialogs, and job prompts: @-completion, the slash menu, Ctrl+R history search
+  with arrow browsing, Ctrl+J and the kill/yank chords, with `PromptSource` resolving the
+  line's executing directory (a live session or a workspace path for a session that has not
+  launched yet). A new prompt surface mounts the editor rather than a bare textarea, so the
+  editing keys cannot drift between them.
 - The 48rem mobile breakpoint is duplicated in `styles/theme.css`, change both together.
 - Session surfaces key the inner component on `sessionId` so a swap remounts. Composer drafts
   persist per session in localStorage under versioned keys (`swarm.workspace.v1`) and clear

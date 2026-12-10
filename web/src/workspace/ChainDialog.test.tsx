@@ -53,6 +53,10 @@ describe('ChainDialog', () => {
             names.map((n) => ({ sessionId: n.sessionId, name: n.name, state: 'online' })),
           )
         if (path === '/api/attention') return Response.json([])
+        if (path === `/api/sessions/${PARENT}/files`)
+          return Response.json({ items: [{ path: 'parent.go' }] })
+        if (path === `/api/sessions/${CHILD}/files`)
+          return Response.json({ items: [{ path: 'child.go' }] })
         if (path === `/api/sessions/${PARENT}/chain`) {
           if (chainFails > 0) {
             chainFails--
@@ -141,6 +145,24 @@ describe('ChainDialog', () => {
     })
     const typed = JSON.parse(bodies.find((b) => b.url.endsWith('/chain'))!.body!)
     expect(typed.childPrompt).toBe('pick this up')
+  })
+
+  it('completes_both_prompt_sessions', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await open()
+
+    const final = screen.getByLabelText(/Final prompt for left/)
+    await user.type(final, '@pa')
+    await screen.findByRole('listbox', { name: 'Path suggestions' })
+    await user.tab()
+    expect(final).toHaveValue('@parent.go ')
+
+    const child = screen.getByLabelText(/Prompt for right/)
+    await user.type(child, '@ch')
+    await screen.findByRole('listbox', { name: 'Path suggestions' })
+    await user.tab()
+    expect(child).toHaveValue('@child.go ')
   })
 
   it('sends a typed pre-run command on confirm', async () => {

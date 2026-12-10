@@ -72,6 +72,12 @@ describe('QueueDialog', () => {
           return new Response(null, { status: 204 })
         if (path === `/api/sessions/${CHILD}/stop` && method === 'POST')
           return new Response(null, { status: 204 })
+        if (path === '/api/files') {
+          const workspace = new URL(raw, 'http://localhost').searchParams.get('workspace')
+          return Response.json({
+            items: [{ path: workspace === WORKSPACE ? 'start.go' : 'wrong.go' }],
+          })
+        }
         if (path === `/api/sessions/${PARENT}/chain`) {
           if (chainFails > 0) {
             chainFails--
@@ -125,6 +131,18 @@ describe('QueueDialog', () => {
       fireEvent.click(screen.getByTestId('open-draft'))
     })
   }
+
+  it('completes_start_prompt_workspace', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await open()
+
+    const start = screen.getByLabelText(/Session start prompt/)
+    await user.type(start, '@st')
+    await screen.findByRole('listbox', { name: 'Path suggestions' })
+    await user.tab()
+    expect(start).toHaveValue('@start.go ')
+  })
 
   it('requires the start prompt before any request', async () => {
     const user = userEvent.setup()

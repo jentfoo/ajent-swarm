@@ -39,6 +39,7 @@ async function chainAfterLaunch(
 }
 
 export interface QueueFollowForm {
+  parentId: string
   parentName: string
   // stored as the child's display title at submit, empty names it from the
   // start prompt through the one-shot labeler
@@ -57,6 +58,9 @@ export interface QueueFollowForm {
   setWorkspaceChoice: (choice: string) => void
   customWorkspace: string
   setCustomWorkspace: (path: string) => void
+  // the effective working directory the follow-up will launch under, the
+  // chosen known path or the typed custom one
+  workspace: string
   workspaceOptions: string[]
   models: ModelState[]
   model: string
@@ -190,6 +194,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
   }
 
   return {
+    parentId: draft?.parentId ?? '',
     parentName,
     name,
     setName,
@@ -205,6 +210,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
     setWorkspaceChoice,
     customWorkspace,
     setCustomWorkspace,
+    workspace,
     workspaceOptions: facts.workspaceOptions,
     models: facts.models,
     model,

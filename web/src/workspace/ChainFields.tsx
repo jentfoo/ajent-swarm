@@ -1,6 +1,7 @@
 import type { ReactElement, ReactNode } from 'react'
 
 import { ChainLinkIcon } from '../ui/icons'
+import { PromptEditor, sessionSource } from '../ui/PromptEditor'
 import type { ChainForm } from './useChainForm'
 
 // chainSubmitLabel names the submit action for both shells' footers.
@@ -41,12 +42,14 @@ export function ChainFields({
 
       <label className="prompt-field">
         Final prompt for {form.parentName} (optional)
-        <textarea
+        <PromptEditor
           rows={3}
           disabled={form.finalRunning}
           placeholder={`Ask ${form.parentName} one last thing. Its answer rides ${form.childName}'s prompt; leave empty and ${form.childName} runs its prompt alone.`}
           value={form.finalPrompt}
-          onChange={(ev) => form.setFinalPrompt(ev.target.value)}
+          onChange={form.setFinalPrompt}
+          source={sessionSource(form.parentId)}
+          popoverClassName="prompt-pop"
         />
       </label>
       {form.finalRunning && (
@@ -57,11 +60,13 @@ export function ChainFields({
 
       <label className="prompt-field">
         Prompt for {form.childName}
-        <textarea
+        <PromptEditor
           rows={4}
           placeholder={`What should ${form.childName} pick up? Empty sends "Continue from where ${form.parentName} left off."`}
           value={form.childPrompt}
-          onChange={(ev) => form.setChildPrompt(ev.target.value)}
+          onChange={form.setChildPrompt}
+          source={sessionSource(form.childId)}
+          popoverClassName="prompt-pop"
         />
       </label>
 

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { Composer, excludedHint, stagedHint } from './Composer'
 import type { ComposerProps, ComposerRecall } from './Composer'
-import { commandDocs } from './commands'
+import { commandDocs } from '../ui/commands'
 import { prependDraft } from './draftStore'
 import { overlayOpen } from '../ui/overlayStack'
 import { sessionDrag } from '../ui/dndContext'

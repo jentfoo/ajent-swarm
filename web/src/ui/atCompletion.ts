@@ -1,4 +1,4 @@
-// The composer's @-path completion state machine: one pure tokenizer plus the
+// The prompt field's @-path completion state machine: one pure tokenizer plus
 // keyboard rules shared by tests and the component.
 interface AtToken {
   start: number // index of the '@' opening the token

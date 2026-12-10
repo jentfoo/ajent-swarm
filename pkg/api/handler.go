@@ -116,6 +116,8 @@ func Handler(cfg Config) http.Handler {
 		{http.MethodGet, "/api/models", srv.handleModels},
 		{http.MethodGet, "/api/models/options", srv.handleModelOptions},
 		{http.MethodGet, "/api/tools/options", srv.handleToolOptions},
+		{http.MethodGet, "/api/files", srv.handleWorkspaceFiles},
+		{http.MethodGet, "/api/recall-lines", srv.handleWorkspaceRecallLines},
 		{http.MethodGet, "/api/settings", srv.handleSettingsGet},
 		{http.MethodPut, "/api/settings", srv.handleSettingsSet},
 		{http.MethodPost, "/api/settings/auto-group/resume", srv.handleAutoGroupResume},

@@ -1,6 +1,7 @@
 import type { ReactElement, ReactNode } from 'react'
 
 import { ChainLinkIcon } from '../ui/icons'
+import { PromptEditor, sessionSource, workspaceSource } from '../ui/PromptEditor'
 import { useAuth } from '../providers/auth'
 import { ModelSelect, WorkspaceSelect } from '../ui/LaunchFormFields'
 import type { QueueFollowForm } from './useQueueFollowForm'
@@ -46,21 +47,25 @@ export function QueueFields({
 
       <label className="prompt-field">
         Final prompt for {form.parentName} (optional)
-        <textarea
+        <PromptEditor
           rows={3}
           placeholder={`Ask ${form.parentName} one last thing. Its answer rides the follow-up's start prompt; leave empty and the follow-up runs its prompt alone.`}
           value={form.finalPrompt}
-          onChange={(ev) => form.setFinalPrompt(ev.target.value)}
+          onChange={form.setFinalPrompt}
+          source={sessionSource(form.parentId)}
+          popoverClassName="prompt-pop"
         />
       </label>
 
       <label className="prompt-field">
         Session start prompt (required)
-        <textarea
+        <PromptEditor
           rows={4}
           placeholder={`What should the follow-up session begin with once ${form.parentName} finishes?`}
           value={form.startPrompt}
-          onChange={(ev) => form.setStartPrompt(ev.target.value)}
+          onChange={form.setStartPrompt}
+          source={workspaceSource(form.workspace)}
+          popoverClassName="prompt-pop"
         />
       </label>
 

@@ -2,14 +2,14 @@ import { useEffect, useRef } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 
 import { matchSpans, previewLine, type HistorySearch } from './historySearch'
-import { CloseIcon } from '../ui/icons'
+import { CloseIcon } from './icons'
 
-// HistorySearchOverlay is the reverse search surface above the composer: a
+// HistorySearchOverlay is the reverse search surface above a prompt field: a
 // query echo header over the matching prompts, blank until text is typed and
 // showing a "no match" note otherwise. Each row previews a window around its
-// match, so long prompts stay scannable. Hosted by Composer through
+// match, so long prompts stay scannable. Hosted by PromptEditor through
 // MenuPopover like the @-menu, so pane clipping cannot cut it off; never a
-// modal picker: the composer keeps focus and feeds the keys, and a row click
+// modal picker: the field keeps focus and feeds the keys, and a row click
 // (or tap) accepts that row into the draft.
 export function HistorySearchOverlay({
   search,
@@ -55,8 +55,8 @@ export function HistorySearchOverlay({
       )}
       {search.matches.length > 0 && (
         <ul className="search-list" role="listbox" aria-label="Matching prompts">
-          {/* the composer's one activation path: the prevented pointerdown
-              keeps the caret, click accepts exactly once (Composer.tsx) */}
+          {/* the field's one activation path: the prevented pointerdown keeps
+              the caret, click accepts exactly once (PromptEditor.tsx) */}
           {search.matches.map((text, i) => (
             <li key={text}>
               <button

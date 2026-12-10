@@ -9,7 +9,7 @@ import (
 )
 
 // groupRequest is POST /api/sessions/{id}/group: the path session is the
-// anchor, the body session joins or merges into the anchor's group.
+// anchor, the body session joins the anchor's group.
 type groupRequest struct {
 	OtherID string `json:"otherId"`
 }
@@ -46,9 +46,9 @@ func writeGroupFailure(w http.ResponseWriter, err error) {
 	}
 }
 
-// handleSessionGroup groups the path's session with another one: a body
-// session that is ungrouped joins, one already grouped merges its whole group
-// into the anchor's.
+// handleSessionGroup groups the path's session with another one: the body
+// session moves into the anchor's group alone, leaving any former group
+// behind; an ungrouped anchor joins the body session's group instead.
 func (s *apiServer) handleSessionGroup(w http.ResponseWriter, r *http.Request) {
 	var req groupRequest
 	if !readRequest(w, r, &req) {

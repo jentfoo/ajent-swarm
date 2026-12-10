@@ -13,7 +13,7 @@ import { useSessionGroup } from '../session/useSessionGroup'
 import { useSwarm } from '../providers/swarm'
 
 // GroupFields is the one group management body every surface shares: name,
-// color and the member list over the editor, the picker that joins or merges
+// color and the member list over the editor, the single-session join picker
 // beside them, and removal and dissolution behind armed confirms. An
 // ungrouped session opens straight onto the picker, and a group dissolved
 // elsewhere mid-edit falls back to it too. Desktop mounts it in a modal,
@@ -85,11 +85,9 @@ export function GroupFields({
   )
 
   const pick = (target: SessionStatus) => {
-    // this session anchors, so an editor's add-sessions absorbs the picked
-    // session's group into the one being managed instead of merging the
-    // managed group away into it; ungrouped, it joins the picked session's
-    // group either way. The body returns to the editor over whatever group
-    // now holds
+    // this session anchors, so an add moves only the picked session into the
+    // one being managed; ungrouped, it joins the picked session's group
+    // instead. The body returns to the editor over whatever group now holds
     groupWith(sessionId, target.sessionId, () => setMode('manage'))
   }
 
@@ -192,7 +190,8 @@ export function GroupFields({
                     {/* the trailing space keeps one readable line for assistive
                         tech while the flex row spreads name and copy apart */}
                     {`${nameFor(candidate.sessionId)} `}
-                    {/* the group name beside a candidate tells join from merge */}
+                    {/* the candidate's own group rides beside, naming what a
+                        join moves it out of */}
                     <span className="muted">
                       {`· ${
                         candidate.groupName ??

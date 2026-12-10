@@ -231,8 +231,8 @@ describe('GroupDialog', () => {
     )
     await user.click(screen.getByRole('button', { name: 'peer · unnamed group' }))
 
-    // the managed session anchors, so the picked session's group merges into
-    // the one being managed instead of the managed group away into it
+    // the managed session anchors, so the picked session joins this one's
+    // group instead of the anchor joining the picked one's
     await waitFor(() => {
       expect(bodies).toEqual([
         { method: 'POST', path: `/api/sessions/${SELF}/group`, body: `{"otherId":"${PEER}"}` },

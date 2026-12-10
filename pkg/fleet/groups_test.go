@@ -214,7 +214,7 @@ func TestGroupWith(t *testing.T) {
 		assert.Len(t, store.rowOf(g.ID).Members, 4) // every join wrote through
 	})
 
-	t.Run("merge_keeps_the_named_anchor", func(t *testing.T) {
+	t.Run("moves_only_the_dragged", func(t *testing.T) {
 		store := newMemGroupStore()
 		m, parent := newGroupFleet(t, store)
 		child := chainStub(t, m, "01CHILDSESSION00000B")
@@ -233,16 +233,16 @@ func TestGroupWith(t *testing.T) {
 		assert.Equal(t, first.ID, g.ID) // the anchor's group survives
 		assert.Equal(t, "the task", g.Name)
 		assert.Equal(t, 2, g.Color)
+		// the dragged session joins alone, its former group keeps y behind
 		assert.ElementsMatch(t, []string{
-			parent.SessionID(), child.SessionID(), x.SessionID(), y.SessionID()}, g.Members)
+			parent.SessionID(), child.SessionID(), x.SessionID()}, g.Members)
 
-		// the merged source is gone everywhere
-		_, ok := m.Group(second.ID)
-		assert.False(t, ok)
-		assert.Empty(t, store.rowOf(second.ID).Members)
+		left, ok := m.Group(second.ID)
+		require.True(t, ok)
+		assert.Equal(t, []string{y.SessionID()}, left.Members)
 	})
 
-	t.Run("unnamed_anchor_adopts_the_other", func(t *testing.T) {
+	t.Run("reverse_drag_moves_the_dragged", func(t *testing.T) {
 		store := newMemGroupStore()
 		m, parent := newGroupFleet(t, store)
 		child := chainStub(t, m, "01CHILDSESSION00000B")
@@ -253,17 +253,40 @@ func TestGroupWith(t *testing.T) {
 		y := chainStub(t, m, "01SIXTHSESSION0000000F")
 		second, err := m.GroupWith(t.Context(), x.SessionID(), y.SessionID())
 		require.NoError(t, err)
-		_, err = m.UpdateGroup(t.Context(), second.ID, GroupPatch{Name: ptr("user named"), Color: ptr(5)})
+
+		// dragging the named group's member onto the other side moves it alone
+		// too: whichever way the drag runs, only the dragged session migrates
+		g, err := m.GroupWith(t.Context(), x.SessionID(), parent.SessionID())
 		require.NoError(t, err)
+		assert.Equal(t, second.ID, g.ID) // the dropped-on group survives
+		assert.ElementsMatch(t, []string{
+			x.SessionID(), y.SessionID(), parent.SessionID()}, g.Members)
+
+		left, ok := m.Group(first.ID)
+		require.True(t, ok)
+		assert.Equal(t, []string{child.SessionID()}, left.Members)
+	})
+
+	t.Run("emptied_former_group_reclaims", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		first, err := m.GroupWith(t.Context(), parent.SessionID(), child.SessionID())
+		require.NoError(t, err)
+
+		x := chainStub(t, m, "01FIFTHSESSION000000E")
+		m.mu.Lock()
+		second := m.newGroupLocked([]string{x.SessionID()}).g.ID
+		m.mu.Unlock()
 
 		g, err := m.GroupWith(t.Context(), parent.SessionID(), x.SessionID())
 		require.NoError(t, err)
-		assert.Equal(t, first.ID, g.ID) // the anchor's group survives
-		assert.Equal(t, "user named", g.Name)
-		assert.Equal(t, 5, g.Color)
+		assert.Equal(t, first.ID, g.ID)
 
-		_, ok := m.Group(second.ID)
+		// the move emptied x's former group and reclaimed it at once
+		_, ok := m.Group(second)
 		assert.False(t, ok)
+		assert.Empty(t, store.rowOf(second).Members)
 	})
 
 	t.Run("same_group_answers_without_a_write", func(t *testing.T) {

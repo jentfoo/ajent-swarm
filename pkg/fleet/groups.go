@@ -235,27 +235,12 @@ func (m *Manager) joinGroupLocked(groupID string, sessionIDs []string) *groupRun
 	return run
 }
 
-// mergeGroupsLocked moves every member of the source group into the target's
-// and deletes the source. The target's name and color win, an unnamed target
-// adopts the source's. mu must be held.
-func (m *Manager) mergeGroupsLocked(targetID, sourceID string) *groupRun {
-	target := m.groups[targetID]
-	source := m.groups[sourceID]
-	if target.g.Name == "" {
-		target.g.Name = source.g.Name
-		target.g.Color = source.g.Color
-	}
-	run := m.joinGroupLocked(targetID, source.g.Members)
-	m.unregisterGroupLocked(sourceID)
-	m.dropGroupLocked(sourceID) // a crash before this leaves an empty source row the sweep removes
-	return run
-}
-
 // GroupWith groups the anchor session with the other one. Neither grouped
 // creates a group, one grouped has the ungrouped one join, and both grouped
-// merges the other's whole group into the anchor's. The same pair already in
-// one group answers without a write. At least one session must be live: a
-// pair of ended rows could only form a group the prune dissolves at once.
+// moves only the other into the anchor's group, its former group keeping the
+// members left behind. The same pair already in one group answers without a
+// write. At least one session must be live: a pair of ended rows could only
+// form a group the prune dissolves at once.
 func (m *Manager) GroupWith(_ context.Context, anchor, other string) (Group, error) {
 	if strings.TrimSpace(anchor) == "" || strings.TrimSpace(other) == "" {
 		return Group{}, ErrGroupInvalid
@@ -267,7 +252,7 @@ func (m *Manager) GroupWith(_ context.Context, anchor, other string) (Group, err
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// a session without a listing row cannot be grouped or merged
+	// a session without a listing row cannot be grouped
 	listed, live := m.listingLocked()
 	if !listed[anchor] || !listed[other] {
 		return Group{}, ErrUnknownSession
@@ -286,7 +271,7 @@ func (m *Manager) GroupWith(_ context.Context, anchor, other string) (Group, err
 	case anchorGroup != "" && anchorGroup == otherGroup:
 		run = m.groups[anchorGroup] // already one group: no write
 	case anchorGroup != "" && otherGroup != "":
-		run = m.mergeGroupsLocked(anchorGroup, otherGroup)
+		run = m.joinGroupLocked(anchorGroup, []string{other})
 		changed = true
 	case anchorGroup != "":
 		run = m.joinGroupLocked(anchorGroup, []string{other})
@@ -303,8 +288,8 @@ func (m *Manager) GroupWith(_ context.Context, anchor, other string) (Group, err
 		run = m.newGroupLocked(members)
 		changed = true
 	}
-	// every mutation prunes: a merge that empties the source, or a join that
-	// leaves the former group behind, reclaims it at once
+	// every mutation prunes: a move that empties the former group reclaims
+	// it at once
 	if changed {
 		// a real manual group says auto may return, a same-group no-op does not
 		m.resumeAutoGroupLocked(anchor, other)

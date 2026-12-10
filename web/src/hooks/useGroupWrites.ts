@@ -10,13 +10,13 @@ import { useSwarm } from '../providers/swarm'
 import { tildePath } from '../session/names'
 
 // useGroupWrites is the one grouping write path every surface shares: the
-// drop's join-or-merge and the editor's rename, recolor, remove and dissolve.
+// drop's join and the editor's rename, recolor, remove and dissolve.
 // A success refreshes this device's listing and digest at once, then runs
 // done; a refusal reports through the toast stack the hook owns and changes
 // nothing server-side, so it never refreshes. Surfaces spread `toasts` onto
 // <Toasts>, so no surface can mount a grouping write without its reports.
 export interface GroupWrites {
-  // the first session anchors, the second joins or merges into its group
+  // the first session anchors, the second joins its group alone
   group: (anchorId: string, otherId: string, done?: () => void) => void
   rename: (groupId: string, name: string) => void
   recolor: (groupId: string, color: number) => void

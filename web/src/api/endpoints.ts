@@ -130,8 +130,12 @@ export const sessions = {
   // free of running turns and open dialogs
   chain: (id: string, req: ChainRequest) => post<Chain>(withID(id, '/chain'), req),
   // group joins or merges this session with another one; the path session is
-  // the anchor, so its name and color win a merge unless it is unnamed
+  // the anchor, so its name and color win a merge unless it is unnamed.
+  // groupMany moves every named session into the anchor's group in one write,
+  // each leaving its former group behind while members left behind keep theirs
   group: (id: string, otherId: string) => post<Group>(withID(id, '/group'), { otherId }),
+  groupMany: (id: string, others: readonly string[]) =>
+    post<Group>(withID(id, '/group'), { others }),
   interrupt: (id: string) => post<{ stopped?: string }>(withID(id, '/interrupt')),
   // mode jumps straight to a named level, upstream's cycle stays server-side
   setMode: (id: string, mode: string) => post<ModeReply>(withID(id, '/mode'), { mode }),

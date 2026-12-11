@@ -629,6 +629,77 @@ describe('SessionsHome', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('drags a selected card with its whole selection', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+      session({ sessionId: '01C', title: 'gamma' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+
+    await vi.waitFor(() => expect(sessionCards()).toHaveLength(3))
+    // alpha and beta go selected, then the beta card drags both of them
+    await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select beta for tiling' }))
+
+    const cards = sessionCards()
+    const source = cards[1] // beta, the grabbed selected card
+    const target = cards[2] // gamma, outside the selection
+
+    act(() => {
+      source.dispatchEvent(dragEvent('dragstart'))
+    })
+    await act(async () => {})
+    act(() => {
+      target.dispatchEvent(dragEvent('dragover'))
+    })
+    expect(target.className).toContain('group-target')
+
+    act(() => {
+      target.dispatchEvent(dragEvent('drop'))
+      source.dispatchEvent(new Event('dragend', { bubbles: true }))
+    })
+    // every selected session joins the anchor's group in one batch write, the
+    // grabbed card leading and the anchor itself never riding along
+    await vi.waitFor(() => {
+      expect(groupPosts).toEqual([
+        { path: '/api/sessions/01C/group', body: { others: ['01B', '01A'] } },
+      ])
+    })
+  })
+
+  it('drags a selection onto one of its own cards', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+
+    await vi.waitFor(() => expect(sessionCards()).toHaveLength(2))
+    await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Select beta for tiling' }))
+
+    const cards = sessionCards()
+    const source = cards[1] // beta, the grabbed selected card
+    const target = cards[0] // alpha, also selected: it anchors without joining twice
+
+    act(() => {
+      source.dispatchEvent(dragEvent('dragstart'))
+    })
+    await act(async () => {})
+    act(() => {
+      target.dispatchEvent(dragEvent('drop'))
+      source.dispatchEvent(new Event('dragend', { bubbles: true }))
+    })
+    // the whole selection groups in one write; alpha anchors without riding
+    // along, and a lone rider keeps the single-session pair form
+    await vi.waitFor(() => {
+      expect(groupPosts).toEqual([{ path: '/api/sessions/01A/group', body: { otherId: '01B' } }])
+    })
+  })
+
   it('never takes a group drop on an ended card', async () => {
     sessionsReply = [
       session({ sessionId: '01A' }),

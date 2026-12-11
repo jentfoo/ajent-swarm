@@ -718,6 +718,50 @@ describe('FocusedWorkspace', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('drags a picked selection onto one anchor row', async () => {
+    const groups: { path: string; body: unknown }[] = []
+    routes.set('/api/sessions/01CCCCCCCCCCCCCC/group', (init?: RequestInit) => {
+      groups.push({
+        path: '/api/sessions/01CCCCCCCCCCCCCC/group',
+        body: JSON.parse(String(init?.body ?? '{}')),
+      })
+      return Response.json({ id: 'grp_3', color: 1, members: [DIALOG, REVIEW] })
+    })
+    renderFocused()
+    await openSocket()
+
+    // the review and dialog rows go picked, then the dialog row drags both
+    const user = userEvent.setup()
+    const rows = railRows()
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.click(rows[1])
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+
+    act(() => {
+      rows[1].dispatchEvent(dragEvent('dragstart'))
+    })
+    // a foreign drag still highlights the unpicked working row as the target
+    await act(async () => {})
+    act(() => {
+      rows[2].dispatchEvent(dragEvent('dragover'))
+    })
+    expect(rows[2].className).toContain('group-target')
+
+    act(() => {
+      rows[2].dispatchEvent(dragEvent('drop'))
+      rows[1].dispatchEvent(new Event('dragend', { bubbles: true }))
+    })
+    // every picked session joins the anchor's group in one batch write, the
+    // grabbed row leading and the anchor itself never riding along
+    await vi.waitFor(() => {
+      expect(groups).toEqual([
+        { path: '/api/sessions/01CCCCCCCCCCCCCC/group', body: { others: [DIALOG, REVIEW] } },
+      ])
+    })
+  })
+
   it('toasts a refused group drop through the shared stack', async () => {
     routes.set('/api/sessions/01AAAAAAAAAAAAAA/group', () =>
       Response.json(

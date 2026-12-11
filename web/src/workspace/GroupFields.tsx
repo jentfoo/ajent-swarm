@@ -88,7 +88,7 @@ export function GroupFields({
     // this session anchors, so an add moves only the picked session into the
     // one being managed; ungrouped, it joins the picked session's group
     // instead. The body returns to the editor over whatever group now holds
-    groupWith(sessionId, target.sessionId, () => setMode('manage'))
+    groupWith(sessionId, [target.sessionId], () => setMode('manage'))
   }
 
   const openMember = (memberId: string) => {

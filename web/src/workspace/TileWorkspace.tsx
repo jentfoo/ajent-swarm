@@ -334,7 +334,7 @@ export default function TileWorkspace() {
         target !== drag.sessionId &&
         takesGroup(sessions.find((s) => s.sessionId === target))
       ) {
-        groupWrite(target, drag.sessionId)
+        groupWrite(target, [drag.sessionId])
       }
       return endDrag()
     }

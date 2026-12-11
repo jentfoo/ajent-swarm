@@ -103,7 +103,7 @@ export function SwitcherRows({
                   onDrop={(anchorId) => {
                     setDrag(null)
                     // the dropped-on row anchors, the dragged session joins it
-                    groupWrite(anchorId, row.sessionId)
+                    groupWrite(anchorId, [row.sessionId])
                   }}
                 />
               ))}

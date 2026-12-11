@@ -302,13 +302,117 @@ func TestGroupWith(t *testing.T) {
 		assert.Equal(t, first.UpdatedAt, store.rowOf(first.ID).UpdatedAt) // nothing wrote through
 	})
 
+	t.Run("moves_a_selection_into_the_anchors_group", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		x := chainStub(t, m, "01THIRDSESSION000000C")
+		y := chainStub(t, m, "01FOURTHSESSION00000D")
+		first, err := m.GroupWith(t.Context(), parent.SessionID(), child.SessionID())
+		require.NoError(t, err)
+		_, err = m.UpdateGroup(t.Context(), first.ID, GroupPatch{Name: ptr("the task"), Color: ptr(2)})
+		require.NoError(t, err)
+
+		// one write moves the whole carried selection into the anchor's group,
+		// keeping its name and color
+		g, err := m.GroupWith(t.Context(), parent.SessionID(), x.SessionID(), y.SessionID())
+		require.NoError(t, err)
+		assert.Equal(t, first.ID, g.ID) // the anchor's group survives with its facts
+		assert.Equal(t, "the task", g.Name)
+		assert.Equal(t, 2, g.Color)
+		assert.ElementsMatch(t, []string{
+			parent.SessionID(), child.SessionID(), x.SessionID(), y.SessionID()}, g.Members)
+		assert.ElementsMatch(t, g.Members, store.rowOf(g.ID).Members)
+	})
+
+	t.Run("ungrouped_anchor_joins_a_sole_group", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		x := chainStub(t, m, "01THIRDSESSION000000C")
+		y := chainStub(t, m, "01FOURTHSESSION00000D")
+		first, err := m.GroupWith(t.Context(), x.SessionID(), y.SessionID())
+		require.NoError(t, err)
+		_, err = m.UpdateGroup(t.Context(), first.ID, GroupPatch{Name: ptr("the task"), Color: ptr(3)})
+		require.NoError(t, err)
+
+		// the grouped side wins: an ungrouped anchor with one grouped and one
+		// ungrouped other joins that group whole, like a pair drag does
+		g, err := m.GroupWith(t.Context(), parent.SessionID(), x.SessionID(), child.SessionID())
+		require.NoError(t, err)
+		assert.Equal(t, first.ID, g.ID)
+		assert.Equal(t, "the task", g.Name)
+		assert.ElementsMatch(t, []string{
+			parent.SessionID(), child.SessionID(), x.SessionID(), y.SessionID()}, g.Members)
+
+		row := store.rowOf(g.ID)
+		assert.ElementsMatch(t, g.Members, row.Members)
+	})
+
+	t.Run("split_sides_open_one_new_group", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		x := chainStub(t, m, "01THIRDSESSION000000C")
+		y := chainStub(t, m, "01FOURTHSESSION00000D")
+		first, err := m.GroupWith(t.Context(), parent.SessionID(), child.SessionID())
+		require.NoError(t, err)
+		second, err := m.GroupWith(t.Context(), x.SessionID(), y.SessionID())
+		require.NoError(t, err)
+
+		// an ungrouped batch member with the others split across two groups
+		// opens one new group over them all instead of guessing a side
+		z := chainStub(t, m, "01FIFTHSESSION000000E")
+		g, err := m.GroupWith(t.Context(), z.SessionID(), parent.SessionID(), x.SessionID())
+		require.NoError(t, err)
+		assert.NotEqual(t, first.ID, g.ID)
+		assert.NotEqual(t, second.ID, g.ID)
+		assert.ElementsMatch(t, []string{
+			z.SessionID(), parent.SessionID(), x.SessionID()}, g.Members)
+
+		// the members left behind keep their former groups, in the registry and
+		// on disk
+		left, ok := m.Group(first.ID)
+		require.True(t, ok)
+		assert.Equal(t, []string{child.SessionID()}, left.Members)
+		left, ok = m.Group(second.ID)
+		require.True(t, ok)
+		assert.Equal(t, []string{y.SessionID()}, left.Members)
+	})
+
+	t.Run("same_group_selection_answers_without_a_write", func(t *testing.T) {
+		store := newMemGroupStore()
+		m, parent := newGroupFleet(t, store)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
+		x := chainStub(t, m, "01THIRDSESSION000000C")
+		_, err := m.GroupWith(t.Context(), parent.SessionID(), child.SessionID())
+		require.NoError(t, err)
+		first, err := m.GroupWith(t.Context(), parent.SessionID(), x.SessionID())
+		require.NoError(t, err)
+
+		// a drag whose whole selection already shares the anchor's group is a
+		// no-op that never clears an auto-group pause either
+		again, err := m.GroupWith(t.Context(), parent.SessionID(), child.SessionID(), x.SessionID())
+		require.NoError(t, err)
+		assert.Equal(t, first.ID, again.ID)
+		assert.Equal(t, first.UpdatedAt, again.UpdatedAt)
+		assert.Equal(t, first.UpdatedAt, store.rowOf(first.ID).UpdatedAt) // nothing wrote through
+	})
+
 	t.Run("refuses_self_and_unknown_sessions", func(t *testing.T) {
 		m, parent := newGroupFleet(t, nil)
+		child := chainStub(t, m, "01CHILDSESSION00000B")
 
 		_, err := m.GroupWith(t.Context(), parent.SessionID(), parent.SessionID())
 		require.ErrorIs(t, err, ErrGroupInvalid)
 
-		_, err = m.GroupWith(t.Context(), parent.SessionID(), "01MISSING000000000")
+		// a selection naming the anchor refuses too: the pair form's rule holds
+		// for any batch shape
+		_, err = m.GroupWith(t.Context(), parent.SessionID(), child.SessionID(), parent.SessionID())
+		require.ErrorIs(t, err, ErrGroupInvalid)
+
+		// one unknown member refuses the whole batch before any move lands
+		_, err = m.GroupWith(t.Context(), parent.SessionID(), child.SessionID(), "01MISSING000000000")
 		require.ErrorIs(t, err, ErrUnknownSession)
 	})
 

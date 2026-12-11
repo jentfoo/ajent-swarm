@@ -642,16 +642,24 @@ describe('theme table row pointers', () => {
 })
 
 describe('rail selection styles', () => {
-  it('keeps the accent tint exclusive to the picked state', () => {
-    // the open row uses a neutral text wash, so clearing a selection leaves no
-    // accent tint behind on the last clicked session
+  it('recesses the open row and keeps the accent for picked', () => {
+    // the open row darkens a step instead of washing lighter, so clearing a
+    // multi-selection leaves no highlight behind on the session still open
     const selected = bareCss.match(/\.rail-row\.selected \{([^}]*)\}/)
     expect(selected).not.toBeNull()
-    expect(selected![1]).toContain('var(--text)')
+    expect(selected![1]).toContain('var(--row-active)')
     expect(selected![1]).not.toContain('var(--accent)')
 
     const picked = bareCss.match(/\.rail-row\.picked \{([^}]*)\}/)
     expect(picked).not.toBeNull()
     expect(picked![1]).toContain('var(--accent)')
+  })
+
+  it('declares the recessed row token darker than the background', () => {
+    for (const tokens of [darkTokens, lightTokens]) {
+      const bg = resolved(tokens, 'bg')
+      const active = resolved(tokens, 'row-active')
+      expect(luminance(active)).toBeLessThan(luminance(bg))
+    }
   })
 })

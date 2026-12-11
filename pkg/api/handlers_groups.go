@@ -9,9 +9,11 @@ import (
 )
 
 // groupRequest is POST /api/sessions/{id}/group: the path session is the
-// anchor, the body session joins the anchor's group.
+// anchor, the body sessions join its group. otherId names one, others names a
+// whole drag's selection; naming both refuses.
 type groupRequest struct {
-	OtherID string `json:"otherId"`
+	OtherID string   `json:"otherId"`
+	Others  []string `json:"others,omitempty"`
 }
 
 // groupCreateRequest is POST /api/groups: every listed session moves into one
@@ -52,19 +54,27 @@ func writeGroupFailure(w http.ResponseWriter, err error) {
 	}
 }
 
-// handleSessionGroup groups the path's session with another one: the body
-// session moves into the anchor's group alone, leaving any former group
-// behind; an ungrouped anchor joins the body session's group instead.
+// handleSessionGroup groups the path's session with the named others: each
+// moves into the anchor's group alone, leaving any former group behind; an
+// ungrouped anchor joins a sole grouped side instead. One write carries a
+// whole drag's selection through the others form.
 func (s *apiServer) handleSessionGroup(w http.ResponseWriter, r *http.Request) {
 	var req groupRequest
 	if !readRequest(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.OtherID) == "" {
-		writeError(w, http.StatusBadRequest, codeGroupInvalid, "otherId must not be empty")
+	others := req.Others
+	if len(others) == 0 {
+		if strings.TrimSpace(req.OtherID) == "" {
+			writeError(w, http.StatusBadRequest, codeGroupInvalid, "otherId must not be empty")
+			return
+		}
+		others = []string{req.OtherID}
+	} else if strings.TrimSpace(req.OtherID) != "" {
+		writeError(w, http.StatusBadRequest, codeGroupInvalid, "name either otherId or others")
 		return
 	}
-	group, err := s.fleet.GroupWith(r.Context(), r.PathValue("id"), req.OtherID)
+	group, err := s.fleet.GroupWith(r.Context(), r.PathValue("id"), others...)
 	if err != nil {
 		writeGroupFailure(w, err)
 		return

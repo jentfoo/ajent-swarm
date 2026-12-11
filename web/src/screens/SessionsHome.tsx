@@ -336,7 +336,9 @@ export default function SessionsHome() {
 // SessionCard is one grid tile: label with a rename control, badges and the
 // quick actions. Renaming writes swarm's stored display title only. A held
 // drag onto another card groups them, the dropped-on card anchors like every
-// surface's drop; ended cards neither lift nor take a drop.
+// surface's drop; a drag lifted from a selected card carries the whole
+// selection, so dropping it applies the anchor's group to every selected
+// session in one write. Ended cards neither lift nor take a drop.
 function SessionCard({
   status: s,
   home,
@@ -358,7 +360,7 @@ function SessionCard({
   onSelectGesture: (ev: MouseEvent) => boolean // ctrl/cmd and shift selection
   bulkIds?: readonly string[] // the whole selection, only when this card is in it
   onContextMenuSelect: () => void // picks this card when it is not selected
-  onGroup: (anchorId: string, draggedId: string) => void
+  onGroup: (anchorId: string, draggedIds: readonly string[]) => void
 }) {
   const stateClass = s.state === ChildState.Online ? 'ok' : childEnded(s.state) ? 'danger' : 'warn'
   const label = displayName(s, home)
@@ -383,7 +385,7 @@ function SessionCard({
   // an ended card takes no drop, the switcher's canDrop rule again
   const { dragging } = useSessionDrag()
   const [groupOver, setGroupOver] = useState(false)
-  const droppable = !ended && dragging !== null && dragging !== s.sessionId
+  const droppable = !ended && dragging !== null && dragging.lead !== s.sessionId
 
   // a modifier click selects only when it lands on the card itself: buttons,
   // inputs and labels keep their native gestures under the same press, while
@@ -402,14 +404,20 @@ function SessionCard({
     if (ev.target !== ev.currentTarget) return
     ev.dataTransfer.setData('text/plain', s.sessionId) // Firefox drags need data
     ev.dataTransfer.effectAllowed = 'link'
-    sessionDrag.begin(s.sessionId)
+    // a grab on a selected card carries the whole selection with it
+    sessionDrag.begin(s.sessionId, bulkIds)
   }
 
   const onCardDrop = (ev: DragEvent<HTMLDivElement>) => {
     if (!droppable || dragging === null) return
     ev.preventDefault()
-    // the dropped-on card anchors, the dragged session joins its group
-    onGroup(s.sessionId, dragging)
+    // the dropped-on card anchors; a carried selection moves whole into its
+    // group, every named session leaving its former group behind. The anchor
+    // itself is already there as the path's session, so it never rides along
+    onGroup(
+      s.sessionId,
+      dragging.ids.filter((id) => id !== s.sessionId),
+    )
     setGroupOver(false)
     sessionDrag.end()
   }

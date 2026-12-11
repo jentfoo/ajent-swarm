@@ -235,64 +235,92 @@ func (m *Manager) joinGroupLocked(groupID string, sessionIDs []string) *groupRun
 	return run
 }
 
-// GroupWith groups the anchor session with the other one. Neither grouped
-// creates a group, one grouped has the ungrouped one join, and both grouped
-// moves only the other into the anchor's group, its former group keeping the
-// members left behind. The same pair already in one group answers without a
-// write. At least one session must be live: a pair of ended rows could only
-// form a group the prune dissolves at once.
-func (m *Manager) GroupWith(_ context.Context, anchor, other string) (Group, error) {
-	if strings.TrimSpace(anchor) == "" || strings.TrimSpace(other) == "" {
+// GroupWith groups the anchor session with every named other one. Neither
+// grouped creates a group, one grouped has the ungrouped side join, and both
+// grouped moves only the others into the anchor's group, its former group
+// keeping the members left behind. An ungrouped anchor whose grouped others
+// share exactly one group joins that group whole; a batch split across groups
+// opens one new group over them all rather than guessing a side. A batch
+// already inside one group answers without a write. At least one session in
+// the batch must be live: ended rows could only form a group the prune
+// dissolves at once.
+func (m *Manager) GroupWith(_ context.Context, anchor string, others ...string) (Group, error) {
+	anchor = strings.TrimSpace(anchor)
+	if anchor == "" {
 		return Group{}, ErrGroupInvalid
 	}
-	if anchor == other {
-		return Group{}, fmt.Errorf("%w: a session cannot group with itself", ErrGroupInvalid)
+	ids := make([]string, 0, len(others))
+	seen := make(map[string]struct{}, len(others))
+	for _, other := range others {
+		other = strings.TrimSpace(other)
+		if other == "" || other == anchor {
+			return Group{}, fmt.Errorf("%w: a session cannot group with itself", ErrGroupInvalid)
+		}
+		if _, ok := seen[other]; ok {
+			continue // duplicates name one session
+		}
+		seen[other] = struct{}{}
+		ids = append(ids, other)
 	}
+	slices.Sort(ids) // id order, the same one the store reads back
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	// a session without a listing row cannot be grouped
 	listed, live := m.listingLocked()
-	if !listed[anchor] || !listed[other] {
+	if !listed[anchor] || slices.ContainsFunc(ids, func(id string) bool { return !listed[id] }) {
 		return Group{}, ErrUnknownSession
 	}
-	if !live[anchor] && !live[other] {
-		return Group{}, fmt.Errorf("%w: both sessions have ended", ErrGroupInvalid)
+	if !live[anchor] && !slices.ContainsFunc(ids, func(id string) bool { return live[id] }) {
+		return Group{}, fmt.Errorf("%w: every session has ended", ErrGroupInvalid)
 	}
 	// dead groups reclaim before the cap counts them, and a dead anchor
 	// group reads ungrouped, the way the listing already shows it
 	m.pruneGroupsWithLocked(listed, live)
 
-	anchorGroup, otherGroup := m.groupOf[anchor], m.groupOf[other]
+	// the distinct former groups of the batch's grouped others: one side is
+	// joined whole, several sides split the answer
+	sole := ""
+	split := false
+	for _, id := range ids {
+		if gid := m.groupOf[id]; gid != "" && gid != sole {
+			if sole != "" {
+				split = true
+				break
+			}
+			sole = gid
+		}
+	}
+
 	var run *groupRun
 	changed := false
-	switch {
-	case anchorGroup != "" && anchorGroup == otherGroup:
-		run = m.groups[anchorGroup] // already one group: no write
-	case anchorGroup != "" && otherGroup != "":
-		run = m.joinGroupLocked(anchorGroup, []string{other})
+	if anchorGroup := m.groupOf[anchor]; anchorGroup != "" {
+		run = m.groups[anchorGroup]
+		// every other already inside answers without a write, any one outside
+		// moves the whole batch in at once
+		if slices.ContainsFunc(ids, func(id string) bool { _, ok := run.members[id]; return !ok }) {
+			run = m.joinGroupLocked(anchorGroup, ids)
+			changed = true
+		}
+	} else if sole != "" && !split {
+		// the grouped side wins when it is one group: an ungrouped anchor joins
+		// it whole, like a pair drag does
+		run = m.joinGroupLocked(sole, append([]string{anchor}, ids...))
 		changed = true
-	case anchorGroup != "":
-		run = m.joinGroupLocked(anchorGroup, []string{other})
-		changed = true
-	case otherGroup != "":
-		run = m.joinGroupLocked(otherGroup, []string{anchor})
-		changed = true
-	default:
+	} else {
+		// no grouped other, or several sides: one new group opens over them all
 		if len(m.groups) >= maxGroups {
 			return Group{}, ErrTooManyGroups
 		}
-		members := []string{anchor, other}
-		slices.Sort(members) // id order, the same one the store reads back
-		run = m.newGroupLocked(members)
+		run = m.newGroupLocked(append([]string{anchor}, ids...))
 		changed = true
 	}
 	// every mutation prunes: a move that empties the former group reclaims
 	// it at once
 	if changed {
 		// a real manual group says auto may return, a same-group no-op does not
-		m.resumeAutoGroupLocked(anchor, other)
+		m.resumeAutoGroupLocked(append([]string{anchor}, ids...)...)
 	}
 	m.pruneGroupsWithLocked(listed, live)
 	return run.snapshot(), nil

@@ -38,6 +38,9 @@
   --bg: #101216;
   --surface: #171a20;
   --surface-2: #1e232b;
+  /* the open rail row recesses a step instead of highlighting, so a cleared
+     multi-selection leaves no lighter shade behind on the session still open */
+  --row-active: #0b0d11;
   --border: #2a313c;
   --text: #e6e9ef;
   --muted: #98a2b3;
@@ -77,6 +80,9 @@
   --bg: #f6f7f9;
   --surface: #ffffff;
   --surface-2: #eff1f5;
+  /* the open rail row darkens a step in light mode, never lightens like a
+     selection highlight */
+  --row-active: #e6e8ec;
   --border: #d8dde5;
   --text: #1c2430;
   --muted: #5b6675;
@@ -1794,15 +1800,17 @@ label {
 .rail-row:active {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
-/* the open row uses a neutral text wash, never the accent: the blue tint
-   belongs to the picked selection alone, so clearing it leaves no blue behind */
+/* the open row recesses a step below its neighbors instead of washing lighter:
+   the accent tint belongs to the picked selection alone, so clearing it leaves
+   no highlight behind on the session the main pane still shows */
 .rail-row.selected {
-  background: color-mix(in srgb, var(--text) 7%, var(--bg));
+  background: var(--row-active);
 }
+/* a grouped open row recesses its own tint, so the cluster keeps its hue */
 .rail-row.selected.grouped {
   background: color-mix(
     in srgb,
-    var(--text) 7%,
+    var(--row-active) 60%,
     color-mix(in srgb, var(--group-color) 7%, var(--bg))
   );
 }

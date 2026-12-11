@@ -261,6 +261,54 @@ func TestGroupEndpoints(t *testing.T) {
 		requireCoded(h, http.StatusBadRequest, codeInvalidRequest, code, body)
 	})
 
+	t.Run("post_groups_a_drag_selection_into_the_anchors_group", func(t *testing.T) {
+		h := newSessionAPI(t)
+		h.addSession(parent, fleettest.Options{})
+		h.addSession(child, fleettest.Options{})
+		h.addSession(other, fleettest.Options{})
+		fourth := h.addSession("01FOURTHSESSION00000D", fleettest.Options{})
+		first := requireGroup(t, h, parent, child)
+		requireGroup(t, h, other, fourth.SessionID())
+
+		// one write moves every named session into the anchor's group; the
+		// batch carries a duplicate, which names one session
+		code, g := post[fleet.Group](h, sessionGroup, map[string]any{
+			"others": []string{other, fourth.SessionID(), other},
+		})
+		require.Equal(t, http.StatusOK, code)
+		assert.Equal(t, first.ID, g.ID) // the anchor's group survives with its facts
+		assert.ElementsMatch(t,
+			[]string{parent, child, other, fourth.SessionID()}, g.Members)
+
+		// the emptied former groups folded off every row at once
+		code, rows := get[[]fleet.Status](h, "/api/sessions")
+		require.Equal(t, http.StatusOK, code)
+		for _, row := range rows {
+			switch row.SessionID {
+			case parent, child, other, fourth.SessionID():
+				assert.Equal(t, first.ID, row.GroupID)
+			}
+		}
+
+		// a selection naming the anchor refuses instead of guessing
+		code, body := post[errorBody](h, sessionGroup, map[string]any{
+			"others": []string{child, parent},
+		})
+		requireCoded(h, http.StatusBadRequest, codeGroupInvalid, code, body)
+
+		// one unknown member refuses the whole batch before any move lands
+		code, body = post[errorBody](h, sessionGroup, map[string]any{
+			"others": []string{"01MISSING000000000"},
+		})
+		requireCoded(h, http.StatusNotFound, codeSessionNotFound, code, body)
+
+		// both forms together refuse rather than guess the batch
+		code, body = post[errorBody](h, sessionGroup, map[string]any{
+			"otherId": child, "others": []string{other},
+		})
+		requireCoded(h, http.StatusBadRequest, codeGroupInvalid, code, body)
+	})
+
 	t.Run("post_refuses_unknown_sessions_and_itself", func(t *testing.T) {
 		h := newSessionAPI(t)
 		p := h.addSession(parent, fleettest.Options{})
@@ -280,7 +328,7 @@ func TestGroupEndpoints(t *testing.T) {
 		awaitSessionState(h, child, fleet.ChildExited)
 		code, body = post[errorBody](h, sessionGroup, map[string]any{"otherId": child})
 		requireCoded(h, http.StatusBadRequest, codeGroupInvalid, code, body)
-		assert.Contains(t, body.Message, "both sessions have ended")
+		assert.Contains(t, body.Message, "every session has ended")
 	})
 
 	t.Run("strict_json_refuses_unknown_fields_and_empty_bodies", func(t *testing.T) {

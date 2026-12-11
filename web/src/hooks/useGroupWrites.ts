@@ -16,8 +16,9 @@ import { tildePath } from '../session/names'
 // nothing server-side, so it never refreshes. Surfaces spread `toasts` onto
 // <Toasts>, so no surface can mount a grouping write without its reports.
 export interface GroupWrites {
-  // the first session anchors, the second joins its group alone
-  group: (anchorId: string, otherId: string, done?: () => void) => void
+  // the anchor keeps its group and every named session joins it alone: one id
+  // pairs through the single write, a carried selection moves in one batch
+  group: (anchorId: string, others: readonly string[], done?: () => void) => void
   // every named session moves into one new group, former groups keep the rest
   groupSessions: (sessionIds: string[], done?: () => void) => void
   rename: (groupId: string, name: string) => void
@@ -45,8 +46,18 @@ export function useGroupWrites(): GroupWrites {
   )
 
   const group = useCallback(
-    (anchorId: string, otherId: string, done?: () => void) =>
-      run('Grouping the sessions failed.', () => sessionAPI.group(anchorId, otherId), done),
+    (anchorId: string, others: readonly string[], done?: () => void) =>
+      run(
+        'Grouping the sessions failed.',
+        () => {
+          // one rider keeps the pair write; a carried selection moves whole in
+          // one batch, so every member lands together or the refusal explains
+          return others.length === 1
+            ? sessionAPI.group(anchorId, others[0])
+            : sessionAPI.groupMany(anchorId, others)
+        },
+        done,
+      ),
     [run],
   )
   const groupSessions = useCallback(

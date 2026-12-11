@@ -53,8 +53,9 @@ function innerControl(ev: MouseEvent): boolean {
 // whatever their live state. Rows are tabbable buttons with an inline
 // check-off on actionable ones, matching the j/k shortcuts and mobile's
 // switcher rows. Dragging one row onto another groups them: the dropped-on
-// row anchors the join or merge, and the rail never reorders beyond the
-// shared clustering. The selected session persists in the layout profile,
+// row anchors the join or merge, a drag lifted from a picked row carries the
+// whole selection, and the rail never reorders beyond the shared clustering.
+// The selected session persists in the layout profile,
 // recently viewed sessions stay warm in the store, so swapping rows is instant.
 export default function FocusedWorkspace() {
   const { sessions, sessionsLoaded } = useSwarm()
@@ -148,7 +149,7 @@ export default function FocusedWorkspace() {
   // the open view takes a foreign drop like a rail row: the viewed session is
   // the anchor, so grouping never needs a second stop in the rail
   const [mainOver, setMainOver] = useState(false)
-  const mainDroppable = dragging !== null && selected !== undefined && dragging !== selected
+  const mainDroppable = dragging !== null && selected !== undefined && dragging.lead !== selected
   const { menu, openSessionMenu, closeSessionMenu } = useSessionMenu()
   const now = useNow(15_000)
   // grouping writes report through their own stack
@@ -288,7 +289,7 @@ export default function FocusedWorkspace() {
     const row = sessions.find((s) => s.sessionId === item.sessionId)
     const label = nameFor(item.sessionId)
     // a drag never marks its own row as the target: self-drops cannot happen
-    const droppable = dragging !== null && dragging !== item.sessionId
+    const droppable = dragging !== null && dragging.lead !== item.sessionId
     return (
       <div
         key={`${item.sessionId}:${item.pid}`}
@@ -312,7 +313,8 @@ export default function FocusedWorkspace() {
           if (ev.target !== ev.currentTarget) return
           ev.dataTransfer.setData('text/plain', item.sessionId) // Firefox drags need data
           ev.dataTransfer.effectAllowed = 'link'
-          sessionDrag.begin(item.sessionId)
+          // a grab on a picked row carries the whole selection with it
+          sessionDrag.begin(item.sessionId, picked ? selectedSessionIds : undefined)
         }}
         onDragEnd={() => {
           setGroupOver(null)
@@ -334,10 +336,15 @@ export default function FocusedWorkspace() {
           if (groupOver === item.sessionId) setGroupOver(null)
         }}
         onDrop={(ev) => {
-          if (!droppable) return
+          if (!droppable || dragging === null) return
           ev.preventDefault()
-          // the dropped-on row anchors, the dragged session joins its group
-          groupWrite(item.sessionId, dragging)
+          // the dropped-on row anchors; a carried selection moves whole into
+          // its group, every named session leaving its former group behind.
+          // The anchor itself is already there as the path's session
+          groupWrite(
+            item.sessionId,
+            dragging.ids.filter((id) => id !== item.sessionId),
+          )
           setGroupOver(null)
           sessionDrag.end()
         }}
@@ -509,8 +516,12 @@ export default function FocusedWorkspace() {
         onDrop={(ev) => {
           if (!mainDroppable || dragging === null || selected === undefined) return
           ev.preventDefault()
-          // the viewed session anchors, the dragged row joins its group
-          groupWrite(selected, dragging)
+          // the viewed session anchors; a carried selection moves whole into
+          // its group, every named session leaving its former group behind
+          groupWrite(
+            selected,
+            dragging.ids.filter((id) => id !== selected),
+          )
           setMainOver(false)
           sessionDrag.end()
         }}

@@ -640,3 +640,18 @@ describe('theme table row pointers', () => {
     expect(bareCss).not.toContain('.jobs-table tbody tr')
   })
 })
+
+describe('rail selection styles', () => {
+  it('keeps the accent tint exclusive to the picked state', () => {
+    // the open row uses a neutral text wash, so clearing a selection leaves no
+    // accent tint behind on the last clicked session
+    const selected = bareCss.match(/\.rail-row\.selected \{([^}]*)\}/)
+    expect(selected).not.toBeNull()
+    expect(selected![1]).toContain('var(--text)')
+    expect(selected![1]).not.toContain('var(--accent)')
+
+    const picked = bareCss.match(/\.rail-row\.picked \{([^}]*)\}/)
+    expect(picked).not.toBeNull()
+    expect(picked![1]).toContain('var(--accent)')
+  })
+})

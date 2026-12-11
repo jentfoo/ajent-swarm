@@ -6,8 +6,11 @@ const focusBindings: [string, string][] = [
   ['Enter', 'open the highlighted row'],
   ['r', 'mark reviewed'],
   ['1 – 9', 'jump by position'],
-  ['Esc', 'interrupt the stream, else focus the rail'],
+  ['Esc', 'interrupt the stream, clear a selection, else focus the rail'],
   ['Esc ×2', 'while idle, open the rewind picker'],
+  ['Ctrl/⌘+click', 'toggle rows into a selection'],
+  ['Shift+click', 'range from the last clicked row'],
+  ['right-click', 'act on the selection through the menu'],
   ['drag', 'drop a row on another to group them'],
   ['?', 'toggle this overlay'],
 ]

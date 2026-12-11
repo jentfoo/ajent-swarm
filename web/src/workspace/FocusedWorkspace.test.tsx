@@ -854,6 +854,275 @@ describe('FocusedWorkspace', () => {
     expect(restored).toEqual(['Needs input (2)', 'Waiting (1)', 'Working (1)'])
   })
 
+  it('ctrl-click toggles rows without opening them', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+    expect(mainHeading()).toBeNull()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.click(rows[1])
+    await user.keyboard('[/ControlLeft]')
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'true')
+    expect(rows[1]).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+    expect(mainHeading()).toBeNull()
+
+    // the same gesture drops the first row again
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.keyboard('[/ControlLeft]')
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+  })
+
+  it('shift-click readjusts the range from its anchor', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.keyboard('[/ControlLeft][ShiftLeft>]')
+    await user.click(rows[2])
+    await user.keyboard('[/ShiftLeft]')
+    expect(rows.map((row) => row.getAttribute('aria-pressed'))).toEqual(['true', 'true', 'true'])
+
+    // a second shift press moves the range end back, replacing the old range
+    await user.keyboard('[ShiftLeft>]')
+    await user.click(rows[1])
+    await user.keyboard('[/ShiftLeft]')
+    expect(rows.map((row) => row.getAttribute('aria-pressed'))).toEqual(['true', 'true', 'false'])
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+  })
+
+  it('right-clicks an unpicked row into a single-selection menu', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.click(rows[1])
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+
+    // the third row takes the selection alone, the first two drop out
+    fireEvent.contextMenu(rows[2], { clientX: 10, clientY: 10 })
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
+    expect(rows[1]).toHaveAttribute('aria-pressed', 'false')
+    expect(rows[2]).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('menuitem', { name: 'Group…' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitem', { name: 'Group 2 sessions' })).toBeNull()
+  })
+
+  it('right-clicks a picked row into the bulk menu', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.click(rows[1])
+    await user.keyboard('[/ControlLeft]')
+
+    fireEvent.contextMenu(rows[1], { clientX: 10, clientY: 10 })
+    expect(screen.getByRole('menuitem', { name: 'Group 2 sessions' })).toBeInTheDocument()
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'true')
+    expect(rows[1]).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('clears the selection on a click outside the rows', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    // a click on blank rail space drops the selection
+    fireEvent.click(rail())
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+  })
+
+  it('clears the selection on a right-click outside the rows', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    fireEvent.contextMenu(rail(), { clientX: 10, clientY: 10 })
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+  })
+
+  it('clears the selection from the footer button', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }))
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
+    expect(rows[0]).not.toHaveClass('picked')
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+  })
+
+  it('hides the keyboard cursor outline after a pointer click', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    // the keyboard cursor starts outlined, a pointer click moves it without
+    // leaving the accent outline behind
+    expect(rows[0]).toHaveAttribute('data-cursor-keyboard', 'true')
+    await user.click(rows[1])
+    expect(rows[1]).not.toHaveAttribute('data-cursor-keyboard')
+
+    // j brings the outline back on the newly cursor row
+    await user.keyboard('j')
+    expect(rows[2]).toHaveAttribute('data-cursor-keyboard', 'true')
+  })
+
+  it('clears the selection on escape before moving the caret', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+  })
+
+  it('picks the row alone when a row opens', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.click(rows[1])
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+
+    await user.click(rows[2])
+    await waitFor(() => expect(mainHeading()).toHaveTextContent('worker session'))
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
+    expect(rows[1]).toHaveAttribute('aria-pressed', 'false')
+    expect(rows[2]).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+  })
+
+  it('anchors a shift range on a plain click', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    // opening a row is the first selection gesture, so the next shift ranges
+    // from it instead of selecting the far row alone
+    await user.click(rows[0])
+    await user.keyboard('[ShiftLeft>]')
+    await user.click(rows[2])
+    await user.keyboard('[/ShiftLeft]')
+    expect(rows.map((row) => row.getAttribute('aria-pressed'))).toEqual(['true', 'true', 'true'])
+    expect(screen.getByText('3 selected')).toBeInTheDocument()
+  })
+
+  it('anchors a ctrl toggle on a plain click', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.click(rows[0])
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[2])
+    await user.keyboard('[/ControlLeft]')
+    expect(rows.map((row) => row.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'true'])
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+  })
+
+  it('anchors a shift range on a keyboard open', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    // Enter opens and picks the cursor row, so a later shift ranges from it
+    rows[0].focus()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(mainHeading()).toHaveTextContent('review session'))
+
+    await user.keyboard('[ShiftLeft>]')
+    await user.click(rows[2])
+    await user.keyboard('[/ShiftLeft]')
+    expect(rows.map((row) => row.getAttribute('aria-pressed'))).toEqual(['true', 'true', 'true'])
+    expect(screen.getByText('3 selected')).toBeInTheDocument()
+  })
+
+  it('prunes the selection when a picked row leaves the rail', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    await user.keyboard('[ControlLeft>]')
+    await user.click(rows[0])
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    // the picked row's attention entry leaves the digest
+    attention = attentionRows().filter((row) => row.sessionId !== REVIEW)
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    await waitFor(() => expect(screen.queryByText('1 selected')).not.toBeInTheDocument())
+    expect(railRows().some((row) => row.dataset.sessionId === REVIEW)).toBe(false)
+  })
+
+  it('stands row activation down behind an open menu', async () => {
+    renderFocused()
+    await openSocket()
+    const user = userEvent.setup()
+    const rows = railRows()
+
+    // the caret sits on a row while the menu holds the overlay layer: Enter
+    // belongs to the layer, the row neither opens nor picks under it
+    rows[0].focus()
+    fireEvent.contextMenu(rows[1], { clientX: 10, clientY: 10 })
+    expect(await screen.findByRole('menu')).toBeInTheDocument()
+    await user.keyboard('{Enter}')
+    expect(mainHeading()).toBeNull()
+    expect(rows[0]).not.toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+  })
+
   it('keeps pins across a reload in pin order', async () => {
     localStorage.setItem(
       'swarm.workspace.v1',

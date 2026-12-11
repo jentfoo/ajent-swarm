@@ -507,3 +507,50 @@ test('the history search holds its geometry over long prompts', async ({ page })
   expect((await row.textContent())!.length).toBeLessThan(200)
   expect(await row.textContent()).toContain('…')
 })
+
+test('a rail multi-selection groups and dissolves through the menu', async ({ page }) => {
+  // jsdom synthesizes modifiers, so the real pointer gestures only prove out
+  // here: ctrl-clicks build the selection, one right-click acts on all of it
+  await signIn(page)
+
+  // two fresh launches in their own directories, so nothing auto-groups and
+  // the manual selection is the thing under test; each id is captured from
+  // the launch navigation so the rows stay addressable however the rail sorts
+  const ids: string[] = []
+  for (const dir of [`${workspace}/select-a`, `${workspace}/select-b`]) {
+    await page.getByRole('button', { name: 'Launch session' }).click()
+    await page.getByLabel('Working directory').selectOption('')
+    await page.getByLabel('Directory path').fill(dir)
+    await page.getByRole('button', { name: 'Launch', exact: true }).click()
+    await expect(page).toHaveURL(/\/s\//, { timeout: 30_000 })
+    ids.push(page.url().split('/s/')[1]!)
+    await page.getByRole('link', { name: 'Sessions' }).click()
+  }
+
+  await page.goto(`${url}/focused`)
+  const rowOf = (id: string) => page.locator(`.rail-row[data-session-id="${id}"]`)
+  await expect(rowOf(ids[0])).toBeVisible({ timeout: 30_000 })
+  await expect(rowOf(ids[1])).toBeVisible()
+
+  // ctrl-click toggles each row into the selection without opening either
+  await rowOf(ids[0]).click({ modifiers: ['Control'] })
+  await rowOf(ids[1]).click({ modifiers: ['Control'] })
+  await expect(rowOf(ids[0])).toHaveAttribute('aria-pressed', 'true')
+  await expect(rowOf(ids[1])).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('2 selected')).toBeVisible()
+  // a ctrl-clicked row never opened anything, the main pane stays empty
+  expect(page.locator('.workspace-main .session-header')).toHaveCount(0)
+
+  // the menu over a picked row speaks for the whole selection
+  await rowOf(ids[0]).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Group 2 sessions' }).click()
+  await expect(rowOf(ids[0]).locator('.group-dot')).toHaveCount(1, { timeout: 30_000 })
+  await expect(rowOf(ids[1]).locator('.group-dot')).toHaveCount(1)
+
+  // dissolution rides the same selection and arms like every destructive verb
+  await rowOf(ids[0]).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Dissolve 1 group' }).click()
+  await page.getByRole('menuitem', { name: 'Dissolve?' }).click()
+  await expect(rowOf(ids[0]).locator('.group-dot')).toHaveCount(0, { timeout: 30_000 })
+  await expect(rowOf(ids[1]).locator('.group-dot')).toHaveCount(0)
+})

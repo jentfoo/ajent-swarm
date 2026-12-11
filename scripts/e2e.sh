@@ -45,10 +45,12 @@ cp bin/ajent-swarm bin/e2e-swarm
 
 export SWARM_USER=$(id -un)
 export SWARM_WORKSPACE=$(mktemp -d /tmp/swarm-e2e-ws.XXXXXX)
-# three extra empty launch targets: sessions run from one directory auto-group at
-# launch, the drag smoke needs rows no directory mate has grouped yet, and the
-# third stays empty for the auto-group toast smoke.
-mkdir -p "$SWARM_WORKSPACE/drag-a" "$SWARM_WORKSPACE/drag-b" "$SWARM_WORKSPACE/auto-group"
+# five extra empty launch targets: sessions run from one directory auto-group at
+# launch, the drag smoke needs rows no directory mate has grouped yet, the
+# third stays empty for the auto-group toast smoke, and the multi-select smoke
+# needs two more that no directory mate can group ahead of a manual pick
+mkdir -p "$SWARM_WORKSPACE/drag-a" "$SWARM_WORKSPACE/drag-b" \
+  "$SWARM_WORKSPACE/auto-group" "$SWARM_WORKSPACE/select-a" "$SWARM_WORKSPACE/select-b"
 
 HOME_DIR=$(mktemp -d /tmp/swarm-e2e-home.XXXXXX)
 mkdir -p "$HOME_DIR"

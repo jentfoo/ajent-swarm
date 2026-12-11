@@ -1,5 +1,5 @@
-import { useCallback, useMemo, useState } from 'react'
-import type { DragEvent, FormEvent } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import type { DragEvent, FormEvent, MouseEvent } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { ChildState, childEnded } from '../api/types'
@@ -8,6 +8,7 @@ import { useArmedConfirm } from '../hooks/useArmedConfirm'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useLaunchFacts } from '../hooks/useLaunchFacts'
 import { useLaunchForm, type LaunchTarget } from '../hooks/useLaunchForm'
+import { useListSelection, linearRange } from '../hooks/useListSelection'
 import { useResume } from '../hooks/useResume'
 import { useStop } from '../hooks/useStop'
 import { useSwarm } from '../providers/swarm'
@@ -32,6 +33,41 @@ import { useGroupWrites } from '../hooks/useGroupWrites'
 
 type SessionStateFilter = 'all' | 'needs-input' | 'running' | 'ended'
 
+// gridColumns reads the rendered first row's card count, so a shift range
+// follows the grid the cards actually form instead of the flat roster order.
+// jsdom lays every card at the same top, which degrades to one row and the
+// linear default.
+function gridColumns(grid: HTMLElement): number {
+  const cards = [...grid.children] as HTMLElement[]
+  if (cards.length === 0) return 1
+  const top = cards[0].offsetTop
+  return cards.filter((card) => card.offsetTop === top).length
+}
+
+// gridRange is the rectangular span between two cells of a fixed-column grid
+function gridRange(
+  anchor: string,
+  key: string,
+  order: readonly string[],
+  columns: number,
+): string[] {
+  const from = order.indexOf(anchor)
+  const to = order.indexOf(key)
+  if (from < 0 || to < 0) return linearRange(anchor, key, order)
+  const rowFrom = Math.min(Math.floor(from / columns), Math.floor(to / columns))
+  const rowTo = Math.max(Math.floor(from / columns), Math.floor(to / columns))
+  const colFrom = Math.min(from % columns, to % columns)
+  const colTo = Math.max(from % columns, to % columns)
+  const keys: string[] = []
+  for (let row = rowFrom; row <= rowTo; row++) {
+    for (let col = colFrom; col <= colTo; col++) {
+      const at = row * columns + col
+      if (at < order.length) keys.push(order[at])
+    }
+  }
+  return keys
+}
+
 // no-match copy per state choice; 'all' never empties the grid on its own
 const stateEmptyCopy: Record<SessionStateFilter, string> = {
   all: '',
@@ -42,11 +78,12 @@ const stateEmptyCopy: Record<SessionStateFilter, string> = {
 
 // SessionsHome is the live instance grid: state, workspace and seat badges
 // beside quick actions per session, with a compact launch panel. Checkboxes
-// multi-select sessions for tiling and for the context menu's bulk actions, an
-// exited card stays listed with one-click resume and every live card keeps its
-// explicit stop. The text and state filters and the urgency-first sort narrow
-// the grid locally only: hidden cards keep their selection, selection rides
-// the full roster.
+// multi-select sessions for tiling and for the context menu's bulk actions, and
+// ctrl/cmd-clicked cards and shift-clicked ranges over the rendered grid do
+// the same; an exited card stays listed with one-click resume and every live
+// card keeps its explicit stop. The text and state filters and the
+// urgency-first sort narrow the grid locally only: hidden cards keep their
+// selection, selection rides the full roster.
 export default function SessionsHome() {
   const { sessions, sessionsLoaded } = useSwarm()
   const auth = useAuth()
@@ -55,8 +92,6 @@ export default function SessionsHome() {
   const { needs, waiting, working } = useWorkspace()
   useDocumentTitle('Sessions')
   const [launching, setLaunching] = useState(false)
-  // selection is by row key, Open workspace tiles them directly
-  const [selected, setSelected] = useState<string[]>([])
   // local view state: the grid narrows, selection and actions never do
   const [filter, setFilter] = useState('')
   const [stateFilter, setStateFilter] = useState<SessionStateFilter>('all')
@@ -64,27 +99,7 @@ export default function SessionsHome() {
   const navigate = useNavigate()
   // grouping writes report through their own stack like the rail's drops
   const { group: groupWrite, toasts } = useGroupWrites()
-
-  // selection keys ride instance identity and read through the live roster:
-  // an instance that vanished prunes its key from every read, so it can never
-  // tile or read as still selected
-  const selectedKeys = useMemo(() => {
-    if (selected.length === 0) return selected
-    const live = new Set(sessions.map((s) => instanceKey(s.sessionId, s.pid)))
-    return selected.filter((key) => live.has(key))
-  }, [selected, sessions])
-
-  // the selection's session ids, twins collapsed: a context menu opened over
-  // a selected card acts on every selected session, and one id per session
-  // keeps a twin from naming its row twice
-  const selectedSessionIds = useMemo(() => {
-    const idsOf = new Map(sessions.map((s) => [instanceKey(s.sessionId, s.pid), s.sessionId]))
-    return [
-      ...new Set(
-        selectedKeys.map((key) => idsOf.get(key)).filter((id): id is string => id !== undefined),
-      ),
-    ]
-  }, [selectedKeys, sessions])
+  const gridRef = useRef<HTMLDivElement>(null)
 
   const query = normalizeQuery(filter)
 
@@ -129,9 +144,37 @@ export default function SessionsHome() {
   }, [sessions, query, home, stateFilter, urgencyFirst, itemsByKey])
 
   // Select all visible adds these keys to the selection, hidden rows keep theirs
-  const visibleKeys = visible.map((s) => instanceKey(s.sessionId, s.pid))
-  const canSelectVisible = visibleKeys.some((key) => !selectedKeys.includes(key))
-  const selectVisible = () => setSelected((sel) => [...new Set([...sel, ...visibleKeys])])
+  const visibleKeys = useMemo(() => visible.map((s) => instanceKey(s.sessionId, s.pid)), [visible])
+  // the whole roster keeps selection through filters, only an instance that
+  // leaves prunes its key
+  const allKeys = useMemo(() => sessions.map((s) => instanceKey(s.sessionId, s.pid)), [sessions])
+  // a shift range follows the grid the cards actually form: the rendered
+  // first row's width tells the columns apart from the flat roster order
+  const rangeBetween = useCallback((anchor: string, key: string, order: readonly string[]) => {
+    const grid = gridRef.current
+    const columns = grid === null ? 1 : gridColumns(grid)
+    return columns <= 1 ? linearRange(anchor, key, order) : gridRange(anchor, key, order, columns)
+  }, [])
+  const selection = useListSelection(visibleKeys, allKeys, {
+    rangeBetween,
+    dismissSelector: '.session-card',
+  })
+
+  // the selection's session ids, twins collapsed: a context menu opened over
+  // a selected card acts on every selected session, and one id per session
+  // keeps a twin from naming its row twice
+  const selectedSessionIds = useMemo(() => {
+    const idsOf = new Map(sessions.map((s) => [instanceKey(s.sessionId, s.pid), s.sessionId]))
+    return [
+      ...new Set(
+        selection.selectedKeys
+          .map((key) => idsOf.get(key))
+          .filter((id): id is string => id !== undefined),
+      ),
+    ]
+  }, [selection.selectedKeys, sessions])
+  const canSelectVisible = visibleKeys.some((key) => !selection.isSelected(key))
+  const selectVisible = () => selection.add(visibleKeys)
   const clearFilters = () => {
     setFilter('')
     setStateFilter('all')
@@ -151,22 +194,18 @@ export default function SessionsHome() {
   // the roster feeds the member counts unnamed dots report
   const groupCounts = useMemo(() => groupMemberCounts(sessions), [sessions])
 
-  const toggleSelected = useCallback((key: string) => {
-    setSelected((sel) => (sel.includes(key) ? sel.filter((k) => k !== key) : [...sel, key]))
-  }, [])
-
   // With a selection the workspace opens tile mode seeded with exactly those
   // sessions, without one it lands in the focused workspace as usual. Twin
   // rows repeat their session id so both tile.
   const openWorkspace = () => {
-    if (selectedKeys.length > 0) {
+    if (selection.selectedKeys.length > 0) {
       const idsOf = new Map(sessions.map((s) => [instanceKey(s.sessionId, s.pid), s.sessionId]))
-      const ids = selectedKeys
+      const ids = selection.selectedKeys
         .map((k) => idsOf.get(k))
         .filter((id): id is string => id !== undefined)
         .map(encodeURIComponent)
       navigate(`/tile?open=${ids.join(',')}`)
-      setSelected([])
+      selection.clear()
       return
     }
     navigate('/focused')
@@ -182,16 +221,18 @@ export default function SessionsHome() {
             Select all visible
           </button>
         )}
-        {selectedKeys.length > 0 && (
+        {selection.selectedKeys.length > 0 && (
           <>
-            <span className="muted">{selectedKeys.length} selected</span>
-            <button type="button" className="accent" onClick={() => setSelected([])}>
+            <span className="muted">{selection.selectedKeys.length} selected</span>
+            <button type="button" className="accent" onClick={selection.clear}>
               Clear selection
             </button>
           </>
         )}
         <button type="button" onClick={openWorkspace}>
-          {selectedKeys.length > 0 ? `Tile ${selectedKeys.length} selected` : 'Open workspace'}
+          {selection.selectedKeys.length > 0
+            ? `Tile ${selection.selectedKeys.length} selected`
+            : 'Open workspace'}
         </button>
         <button type="button" onClick={() => setLaunching((v) => !v)}>
           {launching ? 'Close' : 'Launch session'}
@@ -248,9 +289,22 @@ export default function SessionsHome() {
           </button>
         </p>
       ) : (
-        <div className="grid">
+        <div
+          className="grid"
+          ref={gridRef}
+          onContextMenu={(ev) => {
+            // blank grid space owns no session menu: clear the selection and
+            // keep the browser's menu out of the surface; a portal's event is
+            // not the grid's
+            if (!ev.currentTarget.contains(ev.target as Node)) return
+            if ((ev.target as Element).closest('.session-card') !== null) return
+            ev.preventDefault()
+            selection.clear()
+          }}
+        >
           {visible.map((s) => {
             const key = instanceKey(s.sessionId, s.pid)
+            const selected = selection.isSelected(key)
             return (
               <SessionCard
                 key={key}
@@ -258,10 +312,16 @@ export default function SessionsHome() {
                 home={home}
                 twin={twinIds.has(s.sessionId)}
                 groupCounts={groupCounts}
-                selected={selectedKeys.includes(key)}
-                onSelect={() => toggleSelected(key)}
+                selected={selected}
+                onSelect={(extendRange) =>
+                  extendRange ? selection.extendTo(key) : selection.toggle(key)
+                }
+                onSelectGesture={(ev) => selection.modifierClick(key, ev)}
                 // only a selected card's menu speaks for the whole selection
-                bulkIds={selectedKeys.includes(key) ? selectedSessionIds : undefined}
+                bulkIds={selected ? selectedSessionIds : undefined}
+                onContextMenuSelect={() => {
+                  if (!selected) selection.pick(key)
+                }}
                 onGroup={groupWrite}
               />
             )
@@ -284,7 +344,9 @@ function SessionCard({
   groupCounts,
   selected,
   onSelect,
+  onSelectGesture,
   bulkIds,
+  onContextMenuSelect,
   onGroup,
 }: {
   status: SessionStatus
@@ -292,8 +354,10 @@ function SessionCard({
   twin: boolean // another live row serves the same session id
   groupCounts: ReadonlyMap<string, number> // unnamed dots' member counts
   selected: boolean
-  onSelect: () => void
+  onSelect: (extendRange: boolean) => void
+  onSelectGesture: (ev: MouseEvent) => boolean // ctrl/cmd and shift selection
   bulkIds?: readonly string[] // the whole selection, only when this card is in it
+  onContextMenuSelect: () => void // picks this card when it is not selected
   onGroup: (anchorId: string, draggedId: string) => void
 }) {
   const stateClass = s.state === ChildState.Online ? 'ok' : childEnded(s.state) ? 'danger' : 'warn'
@@ -321,6 +385,17 @@ function SessionCard({
   const [groupOver, setGroupOver] = useState(false)
   const droppable = !ended && dragging !== null && dragging !== s.sessionId
 
+  // a modifier click selects only when it lands on the card itself: buttons,
+  // inputs and labels keep their native gestures under the same press, while
+  // a link press becomes a selection instead of a new tab
+  const bodyGesture = (ev: MouseEvent) => {
+    const el = ev.target as Element | null
+    // a portal (the rename editor) bubbles through the React tree but not the
+    // DOM, so its presses never count as card-body gestures
+    if (el === null || !ev.currentTarget.contains(el)) return false
+    return el.closest('button, input, select, textarea, label, [role="button"]') === null
+  }
+
   const onCardDragStart = (ev: DragEvent<HTMLDivElement>) => {
     // inner controls own their gestures: a checkbox or link press never starts
     // a card drag
@@ -343,7 +418,7 @@ function SessionCard({
     <div
       className={`card session-card ${ended ? 'ended' : ''} ${
         s.groupId !== undefined ? 'grouped' : ''
-      } ${groupOver ? 'group-target' : ''}`}
+      } ${selected ? 'selected' : ''} ${groupOver ? 'group-target' : ''}`}
       style={groupColorStyle(s.groupId, s.groupColor)}
       draggable={!ended}
       onDragStart={onCardDragStart}
@@ -362,14 +437,30 @@ function SessionCard({
         if (groupOver && !ev.currentTarget.contains(ev.relatedTarget as Node)) setGroupOver(false)
       }}
       onDrop={onCardDrop}
-      onContextMenu={(ev) => openSessionMenu(ev, s.sessionId, bulkIds)}
+      onMouseDown={(ev) => {
+        // the press never text-selects; its click carries the selection gesture
+        if ((ev.shiftKey || ev.ctrlKey || ev.metaKey) && bodyGesture(ev)) ev.preventDefault()
+      }}
+      onClick={(ev) => {
+        if (bodyGesture(ev) && onSelectGesture(ev)) ev.preventDefault()
+      }}
+      onContextMenu={(ev) => {
+        if (!ev.currentTarget.contains(ev.target as Node)) return
+        onContextMenuSelect()
+        openSessionMenu(ev, s.sessionId, bulkIds)
+      }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.4em' }}>
         <input
           type="checkbox"
           aria-label={`Select ${label}${twin ? ` (pid ${s.pid ?? 0})` : ''} for tiling`}
           checked={selected}
-          onChange={onSelect}
+          onChange={(ev) => {
+            // the press's own event carries the modifiers, so a shifted
+            // checkbox press ranges from the anchor like the card body does
+            const native = ev.nativeEvent as { shiftKey?: boolean }
+            onSelect(native.shiftKey === true)
+          }}
         />
         {/* the group dot sits between the checkbox and the name */}
         {s.groupId !== undefined && (

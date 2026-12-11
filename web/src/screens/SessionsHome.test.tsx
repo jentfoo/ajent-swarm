@@ -138,6 +138,15 @@ describe('SessionsHome', () => {
     )
   }
 
+  // chipsOf is a card's non-interactive body region, so a modifier click there
+  // exercises the card's own selection gesture without touching inner controls
+  function chipsOf(label: string): HTMLElement {
+    const card = screen
+      .getByRole('checkbox', { name: `Select ${label} for tiling` })
+      .closest('.card')!
+    return card.querySelector('.chips') as HTMLElement
+  }
+
   it('titles the tab after the route', () => {
     renderHome()
 
@@ -259,6 +268,204 @@ describe('SessionsHome', () => {
 
     expect(screen.getByRole('menuitem', { name: 'Group…' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Group 2 sessions' })).toBeNull()
+  })
+
+  it('selects and deselects through ctrl-click on the card body', async () => {
+    sessionsReply = [session({ sessionId: '01A' }), session({ sessionId: '01B' })]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('01A')
+
+    const chips = chipsOf('01A')
+    await user.keyboard('[ControlLeft>]')
+    await user.click(chips)
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByRole('checkbox', { name: 'Select 01A for tiling' })).toBeChecked()
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    // the same gesture drops it again
+    await user.keyboard('[ControlLeft>]')
+    await user.click(chips)
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByRole('checkbox', { name: 'Select 01A for tiling' })).not.toBeChecked()
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+  })
+
+  it('extends a shift-clicked range from its anchor', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+      session({ sessionId: '01C', title: 'gamma' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    // the anchor is ctrl-clicked, the far end shift-clicked: every row between
+    // joins in grid order no matter which side of the anchor it falls on
+    await user.keyboard('[ControlLeft>]')
+    await user.click(chipsOf('alpha'))
+    await user.keyboard('[/ControlLeft][ShiftLeft>]')
+    await user.click(chipsOf('gamma'))
+    await user.keyboard('[/ShiftLeft]')
+    expect(screen.getByText('3 selected')).toBeInTheDocument()
+
+    // a fresh anchor mid-grid bounds the next range from its own start
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }))
+    await user.keyboard('[ControlLeft>]')
+    await user.click(chipsOf('beta'))
+    await user.keyboard('[/ControlLeft][ShiftLeft>]')
+    await user.click(chipsOf('gamma'))
+    await user.keyboard('[/ShiftLeft]')
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+  })
+
+  it('ranges from a checkbox selection when shift-clicking', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+      session({ sessionId: '01C', title: 'gamma' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    // the first pick rides its checkbox, no modifier involved, and still
+    // anchors the next range
+    await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    // a shifted press on a later row's checkbox ranges through grid order; its
+    // own toggle stands down so the range alone places the mark
+    await user.keyboard('[ShiftLeft>]')
+    await user.click(screen.getByRole('checkbox', { name: 'Select gamma for tiling' }))
+    await user.keyboard('[/ShiftLeft]')
+    expect(screen.getByText('3 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select beta for tiling' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select gamma for tiling' })).toBeChecked()
+
+    // the pick reads on the cards themselves, not just the small checkboxes
+    const card = screen.getByRole('checkbox', { name: 'Select alpha for tiling' }).closest('.card')!
+    expect(card).toHaveClass('selected')
+  })
+
+  it('keeps a modifier press on an inner control from selecting', async () => {
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByRole('button', { name: 'Stop' })
+
+    // the button's own gesture wins, the row never joins a selection
+    await user.keyboard('[ControlLeft>]')
+    await user.click(screen.getByRole('button', { name: 'Stop' }))
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByRole('button', { name: 'Stop?' })).toBeInTheDocument()
+    expect(stopPosts()).toHaveLength(0)
+    expect(screen.queryByText(/selected/)).not.toBeInTheDocument()
+  })
+
+  it('right-clicks an unselected card into its own selection', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    // beta takes the selection alone, so the menu speaks for beta only
+    fireEvent.contextMenu(screen.getByText('beta').closest('.card')!, {
+      clientX: 10,
+      clientY: 10,
+    })
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select beta for tiling' })).toBeChecked()
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: 'Group…' })).toBeInTheDocument()
+  })
+
+  it('clears the selection on a click outside the cards', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    // a click inside a card keeps the selection, one on the page clears it
+    fireEvent.click(screen.getByText('alpha').closest('.card')!)
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    fireEvent.click(document.body)
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).not.toBeChecked()
+  })
+
+  it('clears the selection on a right-click outside the cards', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+
+    fireEvent.contextMenu(document.querySelector('.grid')!, { clientX: 10, clientY: 10 })
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).not.toBeChecked()
+  })
+
+  it('selects from a modifier click on the card title', async () => {
+    sessionsReply = [session({ sessionId: '01A', title: 'alpha' })]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    // a link press with ctrl selects instead of navigating, the card body's
+    // gesture covers the title too
+    await user.keyboard('[ControlLeft>]')
+    await user.click(screen.getByRole('link', { name: /alpha/ }))
+    await user.keyboard('[/ControlLeft]')
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeChecked()
+    expect(screen.getByText('1 selected')).toBeInTheDocument()
+  })
+
+  it('ranges over the grid columns, not the flat order', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', title: 'alpha' }),
+      session({ sessionId: '01B', title: 'beta' }),
+      session({ sessionId: '01C', title: 'gamma' }),
+      session({ sessionId: '01D', title: 'delta' }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    // two rendered columns: alpha and beta share the first row, gamma and
+    // delta the second, so alpha -> gamma is the rectangle's first column
+    const cards = [...document.querySelectorAll<HTMLElement>('.session-card')]
+    const tops = [0, 0, 100, 100]
+    cards.forEach((card, at) => Object.defineProperty(card, 'offsetTop', { value: tops[at] }))
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
+    await user.keyboard('[ShiftLeft>]')
+    await user.click(screen.getByRole('checkbox', { name: 'Select gamma for tiling' }))
+    await user.keyboard('[/ShiftLeft]')
+
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select beta for tiling' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select gamma for tiling' })).toBeChecked()
+    expect(screen.getByRole('checkbox', { name: 'Select delta for tiling' })).not.toBeChecked()
   })
 
   it('seeds the launch form with the most recent workspace', async () => {

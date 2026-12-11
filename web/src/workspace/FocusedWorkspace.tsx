@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent } from 'react'
 import { useSearchParams } from 'react-router'
 
 import { useSwarm } from '../providers/swarm'
 import { useAuth } from '../providers/auth'
 import { useWorkspace } from '../providers/workspace'
 import { useNow } from '../hooks/useNow'
+import { useListSelection } from '../hooks/useListSelection'
 import SessionView from '../screens/SessionView'
 import { RenameControl } from '../session/RenameControl'
 import { tildePath } from '../session/names'
 import { relativeTime } from '../session/rewind'
 import { useSessionNamer } from '../session/useSessionLabel'
 import { sessionDrag, useSessionDrag } from '../ui/dndContext'
+import { overlayOpen } from '../ui/overlayStack'
 import { CheckIcon } from '../ui/icons'
 import { GroupDot } from '../ui/GroupDot'
 import { groupColorStyle, groupMemberCounts } from '../ui/groups'
@@ -31,6 +34,17 @@ import {
   sessionBadgeOf,
 } from './attention'
 import type { AttentionItem, GroupStackPos } from './attention'
+
+// innerControl reports whether a press landed on one of the row's own controls,
+// which keep their native gesture under every modifier
+function innerControl(ev: MouseEvent): boolean {
+  const el = ev.target as Element | null
+  // a portal (the rename editor) bubbles through the React tree but not the
+  // DOM, so its presses never count as row-body gestures
+  if (el === null || !ev.currentTarget.contains(el)) return true
+  const control = el.closest('a, button, input, select, textarea, label, [role="button"]')
+  return control !== null && control !== ev.currentTarget
+}
 
 // FocusedWorkspace answers "what needs me right now": a ranked rail split
 // in three queues (states wanting a human answer above, idle agents
@@ -95,7 +109,28 @@ export default function FocusedWorkspace() {
     () => [...pinnedRows, ...unpinned.needs, ...unpinned.waiting, ...unpinned.working],
     [pinnedRows, unpinned],
   )
+  // the rail is a linear list, so ranges follow row order; the whole roster
+  // stays selected through queue moves and only a row that leaves prunes
+  const rowKeys = useMemo(() => rows.map((item) => instanceKey(item.sessionId, item.pid)), [rows])
+  const selection = useListSelection(rowKeys, rowKeys, { dismissSelector: '[data-session-id]' })
+  // the selection's session ids, twins collapsed: a context menu opened over
+  // a picked row acts on every picked session
+  const selectedSessionIds = useMemo(() => {
+    const idsOf = new Map(
+      rows.map((item) => [instanceKey(item.sessionId, item.pid), item.sessionId]),
+    )
+    return [
+      ...new Set(
+        selection.selectedKeys
+          .map((key) => idsOf.get(key))
+          .filter((id): id is string => id !== undefined),
+      ),
+    ]
+  }, [rows, selection.selectedKeys])
   const [cursorId, setCursorId] = useState<string | null>(selected ?? rows[0]?.sessionId ?? null)
+  // the cursor outline is a keyboard affordance: a pointer click moves the
+  // cursor without leaving an accent outline that reads like a selection
+  const [cursorByKeyboard, setCursorByKeyboard] = useState(true)
 
   // The cursor follows reality through the rows: a row no longer listed
   // (acked, exited) snaps the cursor to the first one, and the selected
@@ -172,6 +207,7 @@ export default function FocusedWorkspace() {
     (sessionId: string, keyboard = false) => {
       selectFocusedSession(sessionId)
       setCursorId(sessionId)
+      setCursorByKeyboard(keyboard)
       if (!keyboard) {
         pendingFocusRef.current = null // pointer selection never moves focus
         return
@@ -185,20 +221,39 @@ export default function FocusedWorkspace() {
   )
 
   useWorkspaceKeys({
-    onNext: () => setCursorId(rows[Math.min(cursorIndex + 1, rows.length - 1)]?.sessionId ?? null),
-    onPrevious: () => setCursorId(rows[Math.max(cursorIndex - 1, 0)]?.sessionId ?? null),
+    onNext: () => {
+      setCursorByKeyboard(true)
+      setCursorId(rows[Math.min(cursorIndex + 1, rows.length - 1)]?.sessionId ?? null)
+    },
+    onPrevious: () => {
+      setCursorByKeyboard(true)
+      setCursorId(rows[Math.max(cursorIndex - 1, 0)]?.sessionId ?? null)
+    },
     // the workspace Enter is keyboard activation: it hands focus over too
     onOpen: () => {
-      if (cursor) open(cursor, true)
+      const item = rows[cursorIndex]
+      if (!item) return
+      selection.pick(instanceKey(item.sessionId, item.pid))
+      open(item.sessionId, true)
     },
     onReview: () => {
+      setCursorByKeyboard(true)
       const item = rows[cursorIndex]
       if (item) acknowledgeItem(item)
     },
-    onDigit: (position) => setCursorId(rows[position - 1]?.sessionId ?? cursor),
+    onDigit: (position) => {
+      setCursorByKeyboard(true)
+      setCursorId(rows[position - 1]?.sessionId ?? cursor)
+    },
     // Escape reaches here only when the viewed session claimed nothing: an
     // interrupt wins first, otherwise the rail row takes the caret
     onEscape: () => {
+      // a selection clears first; only an empty one hands the caret back to the
+      // cursor row
+      if (selection.selectedKeys.length > 0) {
+        selection.clear()
+        return
+      }
       railRef.current?.querySelector<HTMLElement>('[data-cursor="true"]')?.focus()
     },
     onShortcuts: () => setShowShortcuts(true),
@@ -224,8 +279,10 @@ export default function FocusedWorkspace() {
   ).filter((section) => section.rows.length > 0)
 
   const renderRow = (item: AttentionItem, pos: GroupStackPos | undefined) => {
+    const key = instanceKey(item.sessionId, item.pid)
     const isCursor = item.sessionId === cursor
     const isSelected = item.sessionId === selected
+    const picked = selection.isSelected(key)
     // the stored swarm title leads, its workspace path sits below in small
     // muted text so long titles keep the whole line
     const row = sessions.find((s) => s.sessionId === item.sessionId)
@@ -238,11 +295,15 @@ export default function FocusedWorkspace() {
         role="button"
         tabIndex={0}
         className={`rail-row kind-${item.kind} ${isSelected ? 'selected' : ''} ${
-          item.groupId !== undefined ? 'grouped' : ''
-        } ${groupOver === item.sessionId ? 'group-target' : ''}`}
+          picked ? 'picked' : ''
+        } ${item.groupId !== undefined ? 'grouped' : ''} ${
+          groupOver === item.sessionId ? 'group-target' : ''
+        }`}
+        aria-pressed={picked}
         style={groupColorStyle(item.groupId, item.groupColor)}
         data-group-pos={pos}
         data-cursor={isCursor || undefined}
+        data-cursor-keyboard={isCursor && cursorByKeyboard ? true : undefined}
         data-session-id={item.sessionId}
         draggable
         onDragStart={(ev) => {
@@ -280,15 +341,42 @@ export default function FocusedWorkspace() {
           setGroupOver(null)
           sessionDrag.end()
         }}
-        onClick={() => open(item.sessionId)}
-        onContextMenu={(ev) => openSessionMenu(ev, item.sessionId)}
+        onMouseDown={(ev) => {
+          // a modifier press never text-selects the row; inner controls keep
+          // their own gesture
+          if ((ev.shiftKey || ev.ctrlKey || ev.metaKey) && !innerControl(ev)) ev.preventDefault()
+        }}
+        onClick={(ev) => {
+          if (!ev.currentTarget.contains(ev.target as Node)) return
+          // shift ranges from the anchor, ctrl/cmd toggles the row alone; a
+          // plain click picks the row alone and opens the session, so the
+          // next shift or ctrl gesture starts from it
+          if (selection.modifierClick(key, ev)) {
+            ev.preventDefault()
+            return
+          }
+          selection.pick(key)
+          open(item.sessionId)
+        }}
+        onContextMenu={(ev) => {
+          if (!ev.currentTarget.contains(ev.target as Node)) return
+          // a press on an unpicked row makes it the whole selection, so the
+          // menu speaks for that row alone; a picked row keeps every pick
+          const ids = picked ? selectedSessionIds : [item.sessionId]
+          if (!picked) selection.pick(key)
+          openSessionMenu(ev, item.sessionId, ids)
+        }}
         onKeyDown={(ev) => {
           // a tabbable row activates itself like the native button it imitates
           // preventDefault stands the global Enter binding down, inner controls
-          // keep their own activation; keyboard activation hands focus over
+          // keep their own activation; keyboard activation hands focus over.
+          // Rows are page content: an open overlay layer owns the keys, the
+          // same stand-down the global bindings take
+          if (overlayOpen()) return
           if (ev.target !== ev.currentTarget) return
           if (ev.key !== 'Enter' && ev.key !== ' ') return
           ev.preventDefault()
+          selection.pick(key)
           open(item.sessionId, true)
         }}
       >
@@ -349,7 +437,20 @@ export default function FocusedWorkspace() {
   return (
     <div className="workspace focused-workspace">
       <div className="focus-rail">
-        <div className="rail-scroll" ref={railRef} aria-label="Focus queue">
+        <div
+          className="rail-scroll"
+          ref={railRef}
+          aria-label="Focus queue"
+          onContextMenu={(ev) => {
+            // blank rail space owns no session menu: clear the selection and
+            // keep the browser's menu out of the surface; a portal's event is
+            // not the rail's
+            if (!ev.currentTarget.contains(ev.target as Node)) return
+            if ((ev.target as Element).closest('[data-session-id]') !== null) return
+            ev.preventDefault()
+            selection.clear()
+          }}
+        >
           {railSections.length === 0 ? (
             !sessionsLoaded ? (
               // an empty rail claims nothing before the first roster commits
@@ -381,6 +482,14 @@ export default function FocusedWorkspace() {
         {/* the launch grouping switch lives at the rail's foot, outside the
             scroll port, exactly where its effects show up as colored rows */}
         <div className="rail-footer">
+          {selection.selectedKeys.length > 0 && (
+            <div className="rail-selection">
+              <span className="muted">{selection.selectedKeys.length} selected</span>
+              <button type="button" onClick={selection.clear}>
+                Clear selection
+              </button>
+            </div>
+          )}
           <AutoGroupToggle />
         </div>
       </div>

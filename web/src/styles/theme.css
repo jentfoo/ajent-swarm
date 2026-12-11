@@ -1794,11 +1794,53 @@ label {
 .rail-row:active {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
+/* the open row uses a neutral text wash, never the accent: the blue tint
+   belongs to the picked selection alone, so clearing it leaves no blue behind */
 .rail-row.selected {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  background: color-mix(in srgb, var(--text) 7%, var(--bg));
 }
-.rail-row[data-cursor='true'] {
+.rail-row.selected.grouped {
+  background: color-mix(
+    in srgb,
+    var(--text) 7%,
+    color-mix(in srgb, var(--group-color) 7%, var(--bg))
+  );
+}
+/* a multi-selected row reads beside the focused one: the wider accent wash and
+   inset bar keep a pick distinct from the open session's softer fill */
+.rail-row.picked {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.rail-row.picked.grouped {
+  background: color-mix(
+    in srgb,
+    var(--accent) 18%,
+    color-mix(in srgb, var(--group-color) 7%, var(--bg))
+  );
+}
+/* the open row stays a step stronger than the rest of the pick, so a
+   multi-selection never hides which session the main pane shows */
+.rail-row.picked.selected {
+  background: color-mix(in srgb, var(--accent) 24%, var(--bg));
+}
+.rail-row.picked.selected.grouped {
+  background: color-mix(
+    in srgb,
+    var(--accent) 24%,
+    color-mix(in srgb, var(--group-color) 7%, var(--bg))
+  );
+}
+/* the selection count sits above the launch switch in the rail's foot */
+.rail-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--unit) * 2);
+  margin-bottom: calc(var(--unit) * 2);
+}
+.rail-row[data-cursor-keyboard='true'] {
   outline: 1px solid var(--accent);
 }
 .rail-row.kind-needs-input {
@@ -3835,6 +3877,20 @@ label {
 .session-card.grouped {
   --group-tint-base: var(--surface);
   background: color-mix(in srgb, var(--group-color) 7%, var(--group-tint-base));
+}
+
+/* a picked card reads at a glance, the rail row's selection fill; it sits
+   after the group tint so both marks keep their meaning on one card */
+.session-card.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+.session-card.selected.grouped {
+  background: color-mix(
+    in srgb,
+    var(--accent) 10%,
+    color-mix(in srgb, var(--group-color) 7%, var(--group-tint-base))
+  );
 }
 
 /* the group dot leads the name on every surface; the row carries

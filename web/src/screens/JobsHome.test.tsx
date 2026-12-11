@@ -444,6 +444,9 @@ describe('JobsHome', () => {
   it('focuses the filter on / outside an input', async () => {
     renderJobs()
     await screen.findByText('nightly sweep')
+    // findBy* can return between a commit and its passive flush; settle so
+    // ListFilter's hotkey binding is in place before the press
+    await act(async () => {})
 
     fireEvent.keyDown(document.body, { key: '/' })
 

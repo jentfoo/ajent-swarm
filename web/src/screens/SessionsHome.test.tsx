@@ -774,6 +774,9 @@ describe('SessionsHome', () => {
     sessionsReply = [session()]
     renderHome()
     await screen.findByText('01A')
+    // findBy* can return between a commit and its passive flush; settle so
+    // ListFilter's hotkey binding is in place before the press
+    await act(async () => {})
 
     fireEvent.keyDown(document.body, { key: '/' })
 

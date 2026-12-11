@@ -919,7 +919,8 @@ describe('FocusedWorkspace', () => {
     await user.click(rows[0])
     await user.keyboard('[/ControlLeft]')
     expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    // one pick alone reads no count chrome
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
   })
 
   it('shift-click readjusts the range from its anchor', async () => {
@@ -990,12 +991,11 @@ describe('FocusedWorkspace', () => {
     await user.keyboard('[ControlLeft>]')
     await user.click(rows[0])
     await user.keyboard('[/ControlLeft]')
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'true')
 
     // a click on blank rail space drops the selection
     fireEvent.click(rail())
     expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
   })
 
   it('clears the selection on a right-click outside the rows', async () => {
@@ -1007,11 +1007,10 @@ describe('FocusedWorkspace', () => {
     await user.keyboard('[ControlLeft>]')
     await user.click(rows[0])
     await user.keyboard('[/ControlLeft]')
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'true')
 
     fireEvent.contextMenu(rail(), { clientX: 10, clientY: 10 })
     expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
   })
 
   it('clears the selection from the footer button', async () => {
@@ -1022,13 +1021,15 @@ describe('FocusedWorkspace', () => {
 
     await user.keyboard('[ControlLeft>]')
     await user.click(rows[0])
+    await user.click(rows[1])
     await user.keyboard('[/ControlLeft]')
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByText('2 selected')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Clear selection' }))
     expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
+    expect(rows[1]).toHaveAttribute('aria-pressed', 'false')
     expect(rows[0]).not.toHaveClass('picked')
-    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+    expect(screen.queryByText('2 selected')).not.toBeInTheDocument()
   })
 
   it('hides the keyboard cursor outline after a pointer click', async () => {
@@ -1057,11 +1058,10 @@ describe('FocusedWorkspace', () => {
     await user.keyboard('[ControlLeft>]')
     await user.click(rows[0])
     await user.keyboard('[/ControlLeft]')
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(rows[0]).toHaveAttribute('aria-pressed', 'true')
 
     await user.keyboard('{Escape}')
     expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
   })
 
   it('picks the row alone when a row opens', async () => {
@@ -1079,9 +1079,10 @@ describe('FocusedWorkspace', () => {
     await user.click(rows[2])
     await waitFor(() => expect(mainHeading()).toHaveTextContent('worker session'))
     expect(rows[0]).toHaveAttribute('aria-pressed', 'false')
+    // a single pick reads no count chrome
     expect(rows[1]).toHaveAttribute('aria-pressed', 'false')
     expect(rows[2]).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
   })
 
   it('anchors a shift range on a plain click', async () => {
@@ -1140,13 +1141,15 @@ describe('FocusedWorkspace', () => {
 
     await user.keyboard('[ControlLeft>]')
     await user.click(rows[0])
+    await user.click(rows[1])
+    await user.click(rows[2])
     await user.keyboard('[/ControlLeft]')
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByText('3 selected')).toBeInTheDocument()
 
     // the picked row's attention entry leaves the digest
     attention = attentionRows().filter((row) => row.sessionId !== REVIEW)
     act(() => document.dispatchEvent(new Event('visibilitychange')))
-    await waitFor(() => expect(screen.queryByText('1 selected')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText('3 selected')).not.toBeInTheDocument())
     expect(railRows().some((row) => row.dataset.sessionId === REVIEW)).toBe(false)
   })
 

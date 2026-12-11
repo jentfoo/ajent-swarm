@@ -220,6 +220,10 @@ describe('SessionsHome', () => {
     expect(screen.getByRole('button', { name: 'Open workspace' })).toBeInTheDocument()
 
     await user.click(screen.getByRole('checkbox', { name: 'Select 01A for tiling' }))
+    // one pick alone reads no count chrome
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Clear selection' })).not.toBeInTheDocument()
+
     await user.click(screen.getByRole('checkbox', { name: 'Select 01B for tiling' }))
     const tile = screen.getByRole('button', { name: 'Tile 2 selected' })
 
@@ -281,7 +285,8 @@ describe('SessionsHome', () => {
     await user.click(chips)
     await user.keyboard('[/ControlLeft]')
     expect(screen.getByRole('checkbox', { name: 'Select 01A for tiling' })).toBeChecked()
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    // one pick alone reads no count chrome
+    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
 
     // the same gesture drops it again
     await user.keyboard('[ControlLeft>]')
@@ -333,7 +338,7 @@ describe('SessionsHome', () => {
     // the first pick rides its checkbox, no modifier involved, and still
     // anchors the next range
     await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeChecked()
 
     // a shifted press on a later row's checkbox ranges through grid order; its
     // own toggle stands down so the range alone places the mark
@@ -374,7 +379,7 @@ describe('SessionsHome', () => {
     await screen.findByText('alpha')
 
     await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeChecked()
 
     // beta takes the selection alone, so the menu speaks for beta only
     fireEvent.contextMenu(screen.getByText('beta').closest('.card')!, {
@@ -383,7 +388,6 @@ describe('SessionsHome', () => {
     })
     expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'Select beta for tiling' })).toBeChecked()
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Group…' })).toBeInTheDocument()
   })
 
@@ -397,13 +401,12 @@ describe('SessionsHome', () => {
     await screen.findByText('alpha')
 
     await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeChecked()
 
     // a click inside a card keeps the selection, one on the page clears it
     fireEvent.click(screen.getByText('alpha').closest('.card')!)
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeChecked()
     fireEvent.click(document.body)
-    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).not.toBeChecked()
   })
 
@@ -417,10 +420,9 @@ describe('SessionsHome', () => {
     await screen.findByText('alpha')
 
     await user.click(screen.getByRole('checkbox', { name: 'Select alpha for tiling' }))
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeChecked()
 
     fireEvent.contextMenu(document.querySelector('.grid')!, { clientX: 10, clientY: 10 })
-    expect(screen.queryByText('1 selected')).not.toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).not.toBeChecked()
   })
 
@@ -436,7 +438,6 @@ describe('SessionsHome', () => {
     await user.click(screen.getByRole('link', { name: /alpha/ }))
     await user.keyboard('[/ControlLeft]')
     expect(screen.getByRole('checkbox', { name: 'Select alpha for tiling' })).toBeChecked()
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
   })
 
   it('ranges over the grid columns, not the flat order', async () => {
@@ -965,7 +966,7 @@ describe('SessionsHome', () => {
     await screen.findByText('01A')
 
     await user.click(screen.getByRole('checkbox', { name: 'Select 01A for tiling' }))
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select 01A for tiling' })).toBeChecked()
 
     // a poll drops the instance entirely: the stale selection key goes with it
     sessionsReply = [session({ sessionId: '01B' })]
@@ -1132,7 +1133,7 @@ describe('SessionsHome', () => {
 
     // the row a filter will hide is selected first, its key must survive
     await user.click(screen.getByRole('checkbox', { name: 'Select zebra for tiling' }))
-    expect(screen.getByText('1 selected')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Select zebra for tiling' })).toBeChecked()
 
     await user.type(screen.getByRole('searchbox', { name: 'Filter sessions' }), 'alp')
     expect(

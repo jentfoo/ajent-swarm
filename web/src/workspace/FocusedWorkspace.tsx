@@ -489,7 +489,7 @@ export default function FocusedWorkspace() {
         {/* the launch grouping switch lives at the rail's foot, outside the
             scroll port, exactly where its effects show up as colored rows */}
         <div className="rail-footer">
-          {selection.selectedKeys.length > 0 && (
+          {selection.selectedKeys.length > 1 && (
             <div className="rail-selection">
               <span className="muted">{selection.selectedKeys.length} selected</span>
               <button type="button" onClick={selection.clear}>

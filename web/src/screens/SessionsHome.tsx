@@ -221,7 +221,7 @@ export default function SessionsHome() {
             Select all visible
           </button>
         )}
-        {selection.selectedKeys.length > 0 && (
+        {selection.selectedKeys.length > 1 && (
           <>
             <span className="muted">{selection.selectedKeys.length} selected</span>
             <button type="button" className="accent" onClick={selection.clear}>

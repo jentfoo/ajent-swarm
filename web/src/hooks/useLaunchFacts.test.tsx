@@ -7,8 +7,9 @@ import { SwarmProvider } from '../providers/swarm'
 import { MockWebSocket } from '../test/mockWebSocket'
 
 // The launch-facts hook under the real provider stack with fetch stubs shaped
-// like the Go handlers answer: workspaces rank most recently used first, and
-// refused reads leave that section empty instead of throwing.
+// like the Go handlers answer: workspaces rank most recently used first,
+// refused reads leave that section empty instead of throwing, and only the
+// newest saved-sessions read may commit.
 describe('useLaunchFacts', () => {
   let sockets: MockWebSocket[]
 
@@ -34,6 +35,41 @@ describe('useLaunchFacts', () => {
   function renderFacts() {
     return renderHook(() => useLaunchFacts(), {
       wrapper: ({ children }) => <SwarmProvider>{children}</SwarmProvider>,
+    })
+  }
+
+  // parkSavedReads stubs fetch with roster on /api/sessions and parks every
+  // saved-sessions reply until released: abort is ignored, so a superseded
+  // reply can still land late, which is what the commit guard must reject.
+  function parkSavedReads(roster: () => SessionStatus[]) {
+    const signals: Array<AbortSignal | null | undefined> = []
+    const parked: Array<(res: Response) => void> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const path = String(url).split('?')[0]
+        if (path === '/api/sessions') return Promise.resolve(Response.json(roster()))
+        if (path === '/api/saved-sessions') {
+          signals.push(init?.signal)
+          return new Promise<Response>((resolve) => {
+            parked.push(resolve)
+          })
+        }
+        if (path === '/api/models/options' || path === '/api/attention') {
+          return Promise.resolve(Response.json([]))
+        }
+        throw new Error(`unexpected fetch ${String(url)}`)
+      }),
+    )
+    return { signals, parked }
+  }
+
+  // flush advances fake timers inside act, optionally delivering one parked
+  // reply first, so the resulting state updates settle within act
+  function flush(ms = 0, deliver?: () => void) {
+    return act(async () => {
+      deliver?.()
+      await vi.advanceTimersByTimeAsync(ms)
     })
   }
 
@@ -140,6 +176,86 @@ describe('useLaunchFacts', () => {
     expect(result.current.saved).toEqual([{ id: '02A', target: '02A', workspace: '/saved/three' }])
   })
 
+  it('commits only the newest read', async () => {
+    vi.useFakeTimers()
+    try {
+      let roster = [row({ sessionId: '01A' })]
+      const { signals, parked } = parkSavedReads(() => roster)
+      const { result } = renderFacts()
+      await flush()
+      expect(parked).toHaveLength(1)
+
+      // the roster changes and re-reads while the first read is still parked
+      roster = [row({ sessionId: '01A' }), row({ sessionId: '01B' })]
+      await flush(2_000)
+      expect(parked).toHaveLength(2)
+      // the superseded read is aborted outright and never commits over it
+      expect(signals[0]?.aborted).toBe(true)
+
+      // the newest reply lands first and commits
+      const fresh = [savedRow({ id: '02B', target: '02B', workspace: '/new' })]
+      await flush(0, () => parked[1](Response.json(fresh)))
+      expect(result.current.saved).toEqual(fresh)
+
+      // the stale reply landing late never overwrites the newer listing
+      const stale = [savedRow({ id: '02A', target: '02A', workspace: '/old' })]
+      await flush(0, () => parked[0](Response.json(stale)))
+      expect(result.current.saved).toEqual(fresh)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refresh supersedes a parked read', async () => {
+    vi.useFakeTimers()
+    try {
+      const { signals, parked } = parkSavedReads(() => [row({ sessionId: '01A' })])
+      const { result } = renderFacts()
+      await flush()
+      expect(parked).toHaveLength(1)
+
+      // pull-to-refresh re-reads in place without awaiting the parked read
+      await flush(0, () => void result.current.refreshSaved())
+      expect(parked).toHaveLength(2)
+      expect(signals[0]?.aborted).toBe(true)
+
+      // the refresh reply commits, the stale membership reply never does
+      const fresh = [savedRow({ id: '02B', target: '02B', workspace: '/new' })]
+      await flush(0, () => parked[1](Response.json(fresh)))
+      expect(result.current.saved).toEqual(fresh)
+
+      const stale = [savedRow({ id: '02A', target: '02A', workspace: '/old' })]
+      await flush(0, () => parked[0](Response.json(stale)))
+      expect(result.current.saved).toEqual(fresh)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('older reply dropped after refusal', async () => {
+    vi.useFakeTimers()
+    try {
+      let roster = [row({ sessionId: '01A' })]
+      const { parked } = parkSavedReads(() => roster)
+      const { result } = renderFacts()
+      await flush()
+      expect(parked).toHaveLength(1)
+
+      roster = [row({ sessionId: '01A' }), row({ sessionId: '01B' })]
+      await flush(2_000)
+      expect(parked).toHaveLength(2)
+
+      // the newest read refuses, then the older successful reply lands late:
+      // the listing stays empty rather than reviving the pre-change rows
+      await flush(0, () => parked[1](Response.json({ error: 'internal_error' }, { status: 500 })))
+      const stale = [savedRow({ id: '02A', target: '02A', workspace: '/old' })]
+      await flush(0, () => parked[0](Response.json(stale)))
+      expect(result.current.saved).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('re-reads the listing only on live membership changes', async () => {
     vi.useFakeTimers()
     try {
@@ -161,27 +277,19 @@ describe('useLaunchFacts', () => {
           (args: unknown[]) => String(args[0]).split('?')[0] === '/api/saved-sessions',
         ).length
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0)
-      })
+      await flush()
       expect(savedCalls()).toBe(1)
 
       // a poll that only refreshes facts re-serves the cache
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_000)
-      })
+      await flush(2_000)
       expect(savedCalls()).toBe(1)
 
       // an exit or launch changes membership and lands one re-read
       roster = [row({ sessionId: '01A', state: 'exited' }), row({ sessionId: '01B' })]
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_000)
-      })
+      await flush(2_000)
       expect(savedCalls()).toBe(2)
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_000)
-      })
+      await flush(2_000)
       expect(savedCalls()).toBe(2)
     } finally {
       vi.useRealTimers()

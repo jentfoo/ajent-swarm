@@ -59,7 +59,7 @@ export const fleet = {
   // Server-side attention acknowledgments: one check-off settles every device.
   ackAttention: (req: AttentionAck) => post<void>('/api/attention/ack', req),
   launch: (req: LaunchRequest) => post<LaunchResult>('/api/sessions', req),
-  saved: () => get<SavedSession[]>('/api/saved-sessions'),
+  saved: (signal?: AbortSignal) => get<SavedSession[]>('/api/saved-sessions', { signal }),
   // Offline transcript read for a recorded session, before continues the walk
   // back in time from a previous page's cursor.
   savedEntries: (id: string, before = '', limit = 200) => {

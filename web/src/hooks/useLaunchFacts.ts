@@ -50,14 +50,21 @@ export function useLaunchFacts(): LaunchFacts {
   const [saved, setSaved] = useState<SavedSession[]>([])
   const [models, setModels] = useState<ModelState[]>([])
 
-  // unmount flips the guard so a reply landing after it never touches state
-  const savedAliveRef = useRef(true)
+  // each read aborts its predecessor and only the newest may commit: a reply
+  // resolving after a newer read must never overwrite the newer listing
+  const savedSeqRef = useRef(0)
+  const savedAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => () => savedAbortRef.current?.abort(), [])
 
   const refreshSaved = useCallback(() => {
+    const seq = ++savedSeqRef.current
+    savedAbortRef.current?.abort()
+    const controller = new AbortController()
+    savedAbortRef.current = controller
     return fleet
-      .saved()
+      .saved(controller.signal)
       .then((rows) => {
-        if (savedAliveRef.current) setSaved(rows)
+        if (!controller.signal.aborted && seq === savedSeqRef.current) setSaved(rows)
       })
       .catch(() => {
         // keep the current rows, a refused read retries on the next pull
@@ -80,15 +87,11 @@ export function useLaunchFacts(): LaunchFacts {
   )
   const seenSigRef = useRef<string | null>(null)
   useEffect(() => {
-    savedAliveRef.current = true
     if (!sessionsLoaded) return
     const seen = seenSigRef.current
     seenSigRef.current = liveSig
     if (seen !== null && seen === liveSig) return
     void refreshSaved()
-    return () => {
-      savedAliveRef.current = false
-    }
   }, [refreshSaved, sessionsLoaded, liveSig])
 
   useEffect(() => {

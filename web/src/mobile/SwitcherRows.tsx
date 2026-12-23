@@ -211,8 +211,9 @@ function SwitchRow({
           onDragEnd,
         },
   )
-  // the check-off resolves live from the digest so a settled row never offers one
-  const item = itemFor(row.sessionId)
+  // the check-off resolves live from the row's own digest instance: a settled
+  // row never offers one and a twin never borrows its sibling's item
+  const item = itemFor(row.sessionId, row.pid)
   const canCheckOff = row.checkOff && item !== undefined && isActionable(item.kind)
   // a row the listing drops mid-drag still ends it, no row keeps a stale
   // target highlight; the ref keeps the once-registered cleanup current

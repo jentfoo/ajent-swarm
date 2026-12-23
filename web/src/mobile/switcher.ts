@@ -8,11 +8,11 @@
 import { childEnded, type SavedSession, type SessionStatus } from '../api/types'
 import {
   anchorChained,
+  attentionItemFor,
   attentionQueue,
   attentionSectionTitles,
   clusterGrouped,
   compareAttention,
-  instanceKey,
   isActionable,
   sessionBadgeOf,
   type AttentionItem,
@@ -72,19 +72,16 @@ const sectionOrder: readonly SwitcherSection[] = ['pinned', 'needs', 'waiting', 
 
 // buildSwitcherRows folds the listing and attention items into launcher rows.
 // Attention is optional: a missing digest merely drops badges and reasons
-// until its next poll. Digests pair with their own instance when both sides
-// know the pid, otherwise any digest for the session stands in.
+// until its next poll.
 export function buildSwitcherRows(
   sessions: readonly SessionStatus[],
   labelFor: (s: SessionStatus) => string,
   items?: readonly AttentionItem[],
   pinnedSessionIds?: readonly string[],
 ): SwitcherRow[] {
-  const byInstance = new Map(items?.map((i) => [instanceKey(i.sessionId, i.pid), i]))
-  const bySession = new Map(items?.map((i) => [i.sessionId, i]))
+  const digestItems = items ?? []
   const digestFor = (s: SessionStatus): AttentionItem | undefined =>
-    (s.pid !== undefined ? byInstance.get(instanceKey(s.sessionId, s.pid)) : undefined) ??
-    bySession.get(s.sessionId)
+    attentionItemFor(digestItems, s.sessionId, s.pid)
 
   const alive: AliveRow[] = []
   const exited: SwitcherRow[] = []

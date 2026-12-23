@@ -12,6 +12,7 @@ import { useLayoutProfile } from '../workspace/layoutProfile'
 import type { LayoutProfile, TileLayout, WorkspaceMode } from '../workspace/layoutProfile'
 import {
   ackBodyFor,
+  attentionItemFor,
   deriveItem,
   failedChainOf,
   noticeEligible,
@@ -70,7 +71,9 @@ interface WorkspaceContextValue {
   needsInputCount: number
   // the dwell-gated needs-input count routes compose into their tab titles
   titleCount: number
-  itemFor(sessionId: string): AttentionItem | undefined
+  // itemFor resolves one session's digest item: the instance's own when the
+  // caller knows its pid, else the session's first row while the digest lags.
+  itemFor(sessionId: string, pid?: number): AttentionItem | undefined
 
   // Acknowledgments by acting or explicit check-off. Either way the ledger is
   // server state: one POST settles every device, this one on the refresh that
@@ -169,7 +172,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [wantedChains, chainRecords])
 
   const itemFor = useCallback(
-    (sessionId: string) => items.find((i) => i.sessionId === sessionId),
+    (sessionId: string, pid?: number) => attentionItemFor(items, sessionId, pid),
     [items],
   )
 

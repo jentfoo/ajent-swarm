@@ -22,6 +22,19 @@ export function instanceKey(sessionId: string, pid?: number): string {
   return `${sessionId}:${pid ?? 0}`
 }
 
+// attentionItemFor resolves one listing row's digest item: the instance's
+// own row when the listing knows its pid, else the session's first row while
+// the digest lags behind a restart.
+export function attentionItemFor(
+  items: readonly AttentionItem[],
+  sessionId: string,
+  pid?: number,
+): AttentionItem | undefined {
+  const own =
+    pid !== undefined ? items.find((i) => i.sessionId === sessionId && i.pid === pid) : undefined
+  return own ?? items.find((i) => i.sessionId === sessionId)
+}
+
 // isActionable marks the attention kinds a check-off can settle.
 export function isActionable(kind: AttentionKind): boolean {
   return kind === 'needs-input' || kind === 'needs-review'

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkspaceProvider, useWorkspace } from './workspace'
 import { AuthProvider } from './auth'
 import { SwarmProvider, useSwarm } from './swarm'
+import type { AttentionItem } from '../workspace/attention'
 import type { AttentionRow } from '../api/types'
 
 // The acknowledgment wiring at the wire boundary: a dialog acknowledgment
@@ -22,17 +23,21 @@ function digestRow(overrides: Partial<AttentionRow> & { sessionId: string }): At
   }
 }
 
-// AckProbe hands the provider's dialog acknowledgment over, so tests post one
-// like an answered dialog does without mounting a session surface.
+// ProviderProbe hands the provider's dialog acknowledgment and digest lookup
+// over, so tests use them without mounting a session surface.
 let ackDialog: (sessionId: string, dialogId: number) => void = () => {
   throw new Error('provider not mounted')
 }
+let itemFor: (sessionId: string, pid?: number) => AttentionItem | undefined = () => {
+  throw new Error('provider not mounted')
+}
 
-function AckProbe() {
-  const { acknowledgeDialog } = useWorkspace()
+function ProviderProbe() {
+  const { acknowledgeDialog, itemFor: lookup } = useWorkspace()
   useEffect(() => {
     ackDialog = acknowledgeDialog
-  }, [acknowledgeDialog])
+    itemFor = lookup
+  }, [acknowledgeDialog, lookup])
   return null
 }
 
@@ -75,7 +80,7 @@ describe('WorkspaceProvider acknowledgments', () => {
         <AuthProvider>
           <SwarmProvider>
             <WorkspaceProvider>
-              <AckProbe />
+              <ProviderProbe />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -149,6 +154,64 @@ describe('WorkspaceProvider acknowledgments', () => {
     await vi.waitFor(() => {
       expect(ackBodies).toEqual(['{"sessionId":"ended","dialogId":5}'])
     })
+  })
+})
+
+describe('WorkspaceProvider item lookup', () => {
+  let attention: AttentionRow[]
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const path = String(url).split('?')[0]
+        if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+        if (path === '/api/sessions') return Response.json([])
+        if (path === '/api/attention') return Response.json(attention)
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  async function renderLookup() {
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SwarmProvider>
+            <WorkspaceProvider>
+              <ProviderProbe />
+            </WorkspaceProvider>
+          </SwarmProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+    await act(async () => {}) // settle the mount fetches, the digest is in
+  }
+
+  it('resolves twin instances by pid', async () => {
+    attention = [
+      digestRow({ sessionId: 'twin', pid: 202, kind: 'awaiting' }),
+      digestRow({
+        sessionId: 'twin',
+        pid: 101,
+        openInteractions: 1,
+        kind: 'needs-input',
+        reason: 'allow write?',
+        dialogId: 3,
+      }),
+    ]
+    await renderLookup()
+
+    expect(itemFor('twin', 101)?.kind).toBe('needs-input')
+    expect(itemFor('twin', 202)?.kind).toBe('awaiting')
+    // an absent or unknown pid stands in on the session's first row
+    expect(itemFor('twin')?.pid).toBe(202)
+    expect(itemFor('twin', 303)?.pid).toBe(202)
+    expect(itemFor('gone')).toBeUndefined()
   })
 })
 

@@ -5,6 +5,7 @@ import {
   ackBodyFor,
   anchorChained,
   attendBadgePath,
+  attentionItemFor,
   chainNoticeOf,
   clusterGrouped,
   compareAttention,
@@ -724,6 +725,37 @@ describe('explicit check-off', () => {
     expect(
       ackBodyFor(deriveItem(row({ sessionId: 'sw2', running: true, kind: 'working' }))),
     ).toBeUndefined()
+  })
+})
+
+describe('attentionItemFor', () => {
+  const items = [
+    deriveItem(row({ sessionId: 'twin', pid: 202, kind: 'awaiting' })),
+    deriveItem(
+      row({
+        sessionId: 'twin',
+        pid: 101,
+        openInteractions: 1,
+        kind: 'needs-input',
+        reason: 'allow write?',
+        dialogId: 3,
+      }),
+    ),
+    deriveItem(row({ sessionId: 'solo', pid: 7 })),
+  ]
+
+  it('resolves own instance first', () => {
+    expect(attentionItemFor(items, 'twin', 101)?.kind).toBe('needs-input')
+    expect(attentionItemFor(items, 'twin', 202)?.kind).toBe('awaiting')
+    expect(attentionItemFor(items, 'solo', 7)?.sessionId).toBe('solo')
+  })
+
+  it('falls back to session row', () => {
+    // a pid the digest does not know yet takes the session's first row
+    expect(attentionItemFor(items, 'twin', 303)?.pid).toBe(202)
+    // a listing row without a pid reads the session's first row too
+    expect(attentionItemFor(items, 'twin')?.pid).toBe(202)
+    expect(attentionItemFor(items, 'gone')).toBeUndefined()
   })
 })
 

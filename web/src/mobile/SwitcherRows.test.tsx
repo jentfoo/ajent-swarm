@@ -119,6 +119,34 @@ const settledDialog = () => [
   },
 ]
 
+// twinRow is one digest row for a twin instance of the session 'twin', the
+// shape GET /api/attention answers with.
+function twinRow(pid: number, overrides: Record<string, unknown> = {}) {
+  return {
+    sessionId: 'twin',
+    pid,
+    openInteractions: 0,
+    running: false,
+    idle: true,
+    kind: 'awaiting',
+    reason: 'waiting for a prompt',
+    ...overrides,
+  }
+}
+
+// twinDialog is twinRow holding one open dialog.
+function twinDialog(pid: number, dialogId: number, prompt: string) {
+  return twinRow(pid, {
+    openInteractions: 1,
+    kind: 'needs-input',
+    reason: prompt,
+    dialogId,
+    dialogPrompt: prompt,
+    dialogAt: 1_000,
+    since: 1_000,
+  })
+}
+
 describe('SwitcherRows', () => {
   // live rows carry a drag config, so any stray move resolves the element
   // under the pointer: answer nothing until a drag test names a row
@@ -413,6 +441,101 @@ describe('SwitcherRows', () => {
     await vi.waitFor(() => {
       expect(screen.queryByRole('button', { name: /reviewed/ })).not.toBeInTheDocument()
     })
+  })
+
+  it('checks each twin row off against its own dialog', async () => {
+    const ackBodies: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const path = String(url).split('?')[0]
+        if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+        if (path === '/api/attention') return Response.json(attention)
+        if (path === '/api/attention/ack') {
+          ackBodies.push(String(init?.body))
+          return new Response(null, { status: 204 })
+        }
+        return Response.json([])
+      }),
+    )
+
+    // twin two's digest row leads, so a session-id lookup would aim every
+    // twin row's check-off at whichever instance the digest lists first
+    attention = [twinDialog(202, 7, 'Deploy now?'), twinDialog(101, 3, 'Allow write access?')]
+    renderRows([
+      row({
+        sessionId: 'twin',
+        pid: 101,
+        label: 'twin one',
+        status: 'input',
+        section: 'needs',
+        reason: 'Allow write access?',
+        checkOff: true,
+      }),
+      row({
+        sessionId: 'twin',
+        pid: 202,
+        label: 'twin two',
+        status: 'input',
+        section: 'needs',
+        reason: 'Deploy now?',
+        checkOff: true,
+      }),
+    ])
+
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Mark twin one reviewed' }))
+    await user.click(await screen.findByRole('button', { name: 'Mark twin two reviewed' }))
+
+    // each row settles its own instance's dialog, never the digest's first row
+    await vi.waitFor(() => {
+      expect(ackBodies).toEqual([
+        '{"sessionId":"twin","pid":101,"dialogId":3}',
+        '{"sessionId":"twin","pid":202,"dialogId":7}',
+      ])
+    })
+  })
+
+  it('keeps the dialog-less twin row check-off free', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const path = String(url).split('?')[0]
+        if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+        if (path === '/api/attention') return Response.json(attention)
+        return Response.json([])
+      }),
+    )
+
+    // the waiting twin's digest row leads, so a session-id lookup would lend
+    // its neutral item to the dialog row and hide the check-off; twin two's
+    // stale row still claims one, its own idle instance refuses it live
+    attention = [twinRow(202), twinDialog(101, 3, 'Allow write access?')]
+    renderRows([
+      row({
+        sessionId: 'twin',
+        pid: 101,
+        label: 'twin one',
+        status: 'input',
+        section: 'needs',
+        reason: 'Allow write access?',
+        checkOff: true,
+      }),
+      row({
+        sessionId: 'twin',
+        pid: 202,
+        label: 'twin two',
+        status: 'idle',
+        section: 'working',
+        checkOff: true,
+      }),
+    ])
+
+    // the dialog twin keeps its check-off, the waiting twin never grows one
+    expect(
+      await screen.findByRole('button', { name: 'Mark twin one reviewed' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mark twin two reviewed' })).not.toBeInTheDocument()
   })
 
   it('badges queued prompts beside the status', async () => {

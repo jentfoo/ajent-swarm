@@ -270,6 +270,25 @@ describe('buildSwitcherRows', () => {
     expect(second!.status).toBe('waiting')
   })
 
+  it('scopes twin check-offs to their instance', () => {
+    const rows = buildSwitcherRows(
+      [
+        session({ sessionId: 'twin', pid: 101 }),
+        session({ sessionId: 'twin', pid: 202, running: true, idle: false }),
+      ],
+      labelFor,
+      [
+        { ...item('awaiting'), sessionId: 'twin', pid: 202 },
+        { ...item('needs-input'), sessionId: 'twin', pid: 101, since: 7 },
+      ],
+    )
+    // only the dialog twin's row may be acknowledged
+    expect(rows.map((r) => [r.pid, r.checkOff])).toEqual([
+      [101, true],
+      [202, false],
+    ])
+  })
+
   it('falls back to listing facts without a digest', () => {
     const rows = buildSwitcherRows(
       [session({ sessionId: 'a', running: true, idle: false }), session({ sessionId: 'b' })],

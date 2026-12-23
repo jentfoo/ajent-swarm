@@ -354,9 +354,15 @@ describe('SessionStore', () => {
   it('drops snapshot reads that raced a session exit', async () => {
     store.acquire('s1')
     const ws = openSocket()
-    ws.message({ type: 'init', sessionId: 's1', state: ctlSnapshot('s1'), entries: [] })
+    ws.message({
+      type: 'init',
+      sessionId: 's1',
+      state: { ...ctlSnapshot('s1'), parkedRows: [{ id: 'q1', text: 'run the tests' }] },
+      entries: [],
+    })
     ws.message(eventFrame('s1', 'turn.start', 1, { model: 'm' }))
     ws.message(eventFrame('s1', 'status', 2, { spinning: true }))
+    expect(store.peek('s1').snapshot.parkedRows).toEqual([{ id: 'q1', text: 'run the tests' }])
 
     // Hold the poll's response until the session has exited mid-turn.
     let respond!: (res: Response) => void
@@ -368,13 +374,24 @@ describe('SessionStore', () => {
     // the exit closed the turn itself: no turn.end ever arrives
     expect(store.peek('s1').snapshot.running).toBe(false)
     expect(store.peek('s1').snapshot.spinning).toBe(false)
+    expect(store.peek('s1').snapshot.parkedRows).toEqual([])
 
     // the fleet's final view still carries the busy facts at a fresh stamp
-    // landing it must not resurrect them
-    respond(Response.json({ ...ctlSnapshot('s1'), seq: 3, running: true, spinning: true }))
+    // landing it must not resurrect them, and the pre-exit park list it read
+    // must not come back either: no later poll exists to correct either
+    respond(
+      Response.json({
+        ...ctlSnapshot('s1'),
+        seq: 3,
+        running: true,
+        spinning: true,
+        parkedRows: [{ id: 'q1', text: 'run the tests' }],
+      }),
+    )
     await vi.advanceTimersByTimeAsync(0)
     expect(store.peek('s1').snapshot.running).toBe(false)
     expect(store.peek('s1').snapshot.spinning).toBe(false)
+    expect(store.peek('s1').snapshot.parkedRows).toEqual([])
 
     // the turn-end resnapshot the exit scheduled stays settled too
     vi.mocked(fetch).mockImplementation(() => Promise.resolve(Response.json(ctlSnapshot('s1'))))

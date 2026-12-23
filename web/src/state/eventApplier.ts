@@ -5,7 +5,8 @@
 //   - events apply only above the watermark (ephemeral) and dedupe by entry
 //     id (committed)
 //   - a snapshot applies its event-covered fields only when stamped at or
-//     above the applied watermark, poll-only facts always merge
+//     above the applied watermark, poll-only facts always merge; an exit is
+//     final though: a raced read restores nothing the exit cleared
 //   - keyed families replace wholesale, empty text removes a row
 //   - dialogs are state: rebuilt from snapshots, cleared when absent
 //   - dialogs pending at an exit stay put as read-only context: nothing can
@@ -883,8 +884,10 @@ function markOutput(state: AppliedSessionState, counts: boolean): AppliedSession
 }
 
 // applyResnapshot merges one REST snapshot. Poll-only facts (workspace, cwd,
-// usage totals, seat) merge unconditionally: releases and swarm's own claims
-// spend no event number, so a resnapshot is where SeatBadge learns either.
+// usage totals, seat, park list) merge unconditionally: releases and swarm's
+// own claims spend no event number, so a resnapshot is where SeatBadge learns
+// either. An exit is final though: a read that raced it merges only those
+// facts, never anything the exit cleared.
 // A stamp at or above our watermark means the read folded every event this
 // client has seen, so the dialog set and name/spinner/queue families merge
 // too: a late response can never empty a dialog, drop the live turn's
@@ -899,18 +902,18 @@ function applyResnapshot(state: AppliedSessionState, snap: CtlState): AppliedSes
     cwd: snap.cwd,
     usage: snap.usage,
     seat: snap.seat,
-    // Parks change without spending an event number, so the park list is
-    // poll-only too; absent means the server holds none. The one-shot mark
-    // rides the same merge.
-    parkedRows: snap.parkedRows ?? [],
     oneshot: snap.oneshot,
   }
-  if (!fresh) return next
   // An exit is final for turn state: a read that raced it can still carry the
-  // pre-exit running/spinner facts, and no later poll exists to correct them.
-  // Only the poll-only facts above keep merging, so dialogs pending at the
-  // exit survive as read-only context instead of clearing or resurrecting.
+  // pre-exit running/spinner facts or park list, and ended sessions stop
+  // polling, so nothing would ever correct a restored one. Only the poll-only
+  // facts above keep merging, so dialogs pending at the exit survive as
+  // read-only context instead of clearing or resurrecting.
   if (state.exitReason !== undefined) return next
+  // Parks change without spending an event number, so the park list is
+  // poll-only too; absent means the server holds none.
+  next.snapshot = { ...next.snapshot, parkedRows: snap.parkedRows ?? [] }
+  if (!fresh) return next
 
   next.snapshot = {
     ...next.snapshot,

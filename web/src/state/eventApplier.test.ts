@@ -1010,6 +1010,28 @@ describe('applierReducer mid-turn exit', () => {
     })
     expect(s.snapshot.usage.turns).toBe(9)
   })
+
+  it('keeps a raced resnapshot from restoring parked rows', () => {
+    let s = apply(
+      initialSessionState(),
+      { type: 'snapshot', state: snap({ parkedRows: [{ id: 'q1', text: 'run the tests' }] }) },
+      { type: 'pendingSubmitted', pendingId: 'q1', text: 'run the tests', parked: true },
+      ev('session.exit', 2, { reason: 'done' }),
+    )
+    expect(s.pendings[0]?.state).toBe('dropped')
+    expect(s.snapshot.parkedRows).toEqual([])
+
+    // the read raced the exit: its park list predates the clearing, and ended
+    // sessions never poll again, so landing it would strand the rows forever
+    const raced = { seq: 2, parkedRows: [{ id: 'q1', text: 'run the tests' }] }
+    s = apply(s, { type: 'snapshot', state: snap(raced) })
+    expect(s.snapshot.parkedRows).toEqual([])
+    expect(s.pendings[0]?.state).toBe('dropped')
+
+    // a stale-stamped read restores nothing either
+    s = apply(s, { type: 'snapshot', state: snap({ ...raced, seq: 1 }) })
+    expect(s.snapshot.parkedRows).toEqual([])
+  })
 })
 
 describe('applierReducer content revision', () => {

@@ -614,10 +614,16 @@ function carriesFiles(ev: DragEvent): boolean {
 }
 
 // readInline renders one small text file as a fenced block with the filename
-// prefixed above, answering null for binary-looking bytes so the caller
-// uploads them instead of landing garbage in the draft.
+// prefixed above, answering null when there is no inline representation:
+// binary-looking bytes or an unreadable file, so the caller uploads instead
+// of landing garbage in the draft or losing the file outright.
 async function readInline(file: File): Promise<string | null> {
-  const text = await file.text()
+  let text: string
+  try {
+    text = await file.text()
+  } catch {
+    return null // a refused read is not a refused attach, the upload decides
+  }
   if (text.includes('\u0000')) return null
   return `\`${file.name}\`:\n\`\`\`\n${text.replace(/\n$/, '')}\n\`\`\``
 }

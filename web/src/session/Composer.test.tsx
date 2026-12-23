@@ -67,6 +67,16 @@ function uploadsFetch(reply: (name: string) => Response) {
 const refused = (message: string) =>
   Response.json({ error: 'internal_error', message }, { status: 500 })
 
+// unreadableFile fakes a picked file that refuses to read, the way a
+// picker reports a file already gone from the disk.
+function unreadableFile(name: string, type: string): File {
+  const file = new File(['gone'], name, { type })
+  Object.defineProperty(file, 'text', {
+    value: () => Promise.reject(new DOMException('gone', 'NotReadableError')),
+  })
+  return file
+}
+
 // wireUploads holds every attachment POST until a test releases it, naming
 // the file each one carries so a test can release them in any order.
 function wireUploads() {
@@ -2220,6 +2230,42 @@ describe('Composer attachments', () => {
 
     await waitFor(() => expect(uploads).toHaveLength(1))
     await waitFor(() => expect(onChange).toHaveBeenCalledWith('@/state/blob.txt'))
+  })
+
+  it('unreadable_text_falls_back_to_upload', async () => {
+    const user = userEvent.setup()
+    const { fetchSpy, uploads } = uploadsFetch(() => Response.json({ path: '/state/gone.txt' }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const onChange = vi.fn()
+    render(Harness({ onChange }))
+
+    const file = unreadableFile('gone.txt', 'text/plain')
+    await user.upload(screen.getByTestId('attach-input'), file)
+
+    // the inline read failed, so the upload still carries the file through
+    await waitFor(() => expect(uploads).toHaveLength(1))
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith('@/state/gone.txt'))
+    expect(screen.getByTitle('@/state/gone.txt')).toHaveTextContent('gone.txt')
+    expect(screen.getByText('Attached')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('failed_read_with_refused_upload', async () => {
+    const user = userEvent.setup()
+    const { fetchSpy } = uploadsFetch(() => refused('disk full'))
+    vi.stubGlobal('fetch', fetchSpy)
+    const onChange = vi.fn()
+    render(Harness({ onChange }))
+
+    const file = unreadableFile('gone.txt', 'text/plain')
+    await user.upload(screen.getByTestId('attach-input'), file)
+
+    // the fallback was tried first, so the refusal is the upload's own
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/Could not attach gone\.txt/)
+    expect(alert).toHaveTextContent(/disk full/)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('list', { name: 'Attachments' })).toHaveTextContent('Failed')
   })
 
   // dropped fires a file drop on the composer and reports whether the composer

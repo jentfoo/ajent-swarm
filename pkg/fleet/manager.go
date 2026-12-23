@@ -67,9 +67,11 @@ type Options struct {
 	SavedSessions func() ([]session.Listed, error)
 
 	// Child launching: AjentBin and ChildrenDir must both be set for Launch
-	// to work. ChildStore persistence enables orphan re-adoption across
-	// restarts and retains external sessions in the listing, KillOnExit opts
-	// into terminating running children at Stop.
+	// to work. AjentBin must be absolute or a PATH name, never relative: the
+	// child runs from its workspace and would resolve the path there.
+	// ChildStore persistence enables orphan re-adoption across restarts and
+	// retains external sessions in the listing, KillOnExit opts into
+	// terminating running children at Stop.
 	AjentBin    string
 	ChildrenDir string
 	ChildStore  ChildStore

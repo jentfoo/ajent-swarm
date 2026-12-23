@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -14,17 +15,27 @@ const probeTimeout = 5 * time.Second
 
 // locateAjent resolves the binary path and verifies it answers --version,
 // returning the reported version so a missing or ancient binary fails loudly
-// before any session launches.
+// before any session launches. The returned path is absolute, so every launch
+// runs the binary the probe checked from any working directory.
 func locateAjent(ctx context.Context, flagValue string) (path string, version string, err error) {
 	bin := flagValue
 	if bin == "" {
-		bin, err = exec.LookPath("ajent")
-		if err != nil {
+		bin = "ajent"
+	}
+	found, err := exec.LookPath(bin)
+	if err != nil {
+		if flagValue == "" {
 			return "", "", errors.New("ajent binary not found in PATH; pass --ajent-bin")
 		}
-	} else if _, err = exec.LookPath(bin); err != nil {
 		return "", "", fmt.Errorf("--ajent-bin %s: %w", bin, err)
 	}
+	// children launch from their workspace, so pin the binary the probe
+	// checked to the service's working directory
+	abs, err := filepath.Abs(found)
+	if err != nil {
+		return "", "", fmt.Errorf("ajent binary %s: %w", bin, err)
+	}
+	bin = abs
 
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()

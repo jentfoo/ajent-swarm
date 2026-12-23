@@ -78,3 +78,39 @@ func TestLocateAjent(t *testing.T) {
 		})
 	}
 }
+
+func TestLocateAjentRelativePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell scripts are unix only")
+	}
+
+	dir := t.TempDir()
+	// match os.Getwd, which relative flags resolve against
+	dir, err := filepath.EvalSymlinks(dir)
+	require.NoError(t, err)
+	binDir := filepath.Join(dir, "bin")
+	require.NoError(t, os.MkdirAll(binDir, 0o700))
+	writeScript(t, binDir, "ajent", `echo "ajent version v1.2.3"`)
+	want := filepath.Join(binDir, "ajent")
+
+	tests := []struct {
+		name string
+		flag string
+	}{
+		{name: "dot_slashed", flag: "./bin/ajent"},
+		{name: "nested", flag: "bin/ajent"},
+		{name: "path_name", flag: "ajent"},
+		{name: "empty_defaults_to_path", flag: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PATH", binDir)
+			t.Chdir(dir)
+
+			path, version, err := locateAjent(t.Context(), tt.flag)
+			require.NoError(t, err)
+			assert.Equal(t, "v1.2.3", version)
+			assert.Equal(t, want, path)
+		})
+	}
+}

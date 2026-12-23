@@ -8,13 +8,14 @@ import { usePullToRefresh } from './usePullToRefresh'
 
 // The launcher's pull gesture against a real ancestor scroller: a release past
 // the threshold at the very top fires once and shows a refreshing state, while
-// short drags, scrolled pages, dead row wrappers, extra fingers and an open
-// overlay layer stay silent.
+// short drags, scrolled pages, dead row wrappers, extra fingers anywhere on the
+// page, foreign-finger lifts and an open overlay layer stay silent.
 
 // Harness mirrors the launcher's shape: the ref'd surface sits inside the page
-// scroller, rows ride their own container. deadRows styles that container as a
-// scroll wrapper whose content fits, the shape the unscoped sheet rule gave
-// the launcher's rows.
+// scroller, rows ride their own container, and an outside node stands for the
+// tab bar where a second finger can land unseen by the surface. deadRows
+// styles that container as a scroll wrapper whose content fits, the shape the
+// unscoped sheet rule gave the launcher's rows.
 function Harness({
   onRefresh,
   deadRows = false,
@@ -38,6 +39,7 @@ function Harness({
 
   return (
     <>
+      <div data-testid="outside" />
       <div ref={scroller} data-testid="scroller" style={{ overflowY: 'auto' }}>
         <div ref={surface} data-testid="surface">
           <div data-testid="rows" style={deadRows ? { overflowY: 'auto' } : undefined}>
@@ -51,10 +53,10 @@ function Harness({
 }
 
 // pullGesture rides one finger down (or up) and lifts it again
-function pullGesture(el: HTMLElement, fromY: number, toY: number) {
-  fireEvent.touchStart(el, { touches: [{ clientY: fromY }] })
-  if (toY !== fromY) fireEvent.touchMove(el, { touches: [{ clientY: toY }] })
-  fireEvent.touchEnd(el, { touches: [], changedTouches: [{ clientY: toY }] })
+function pullGesture(el: HTMLElement, fromY: number, toY: number, id = 0) {
+  fireEvent.touchStart(el, { touches: [{ identifier: id, clientY: fromY }] })
+  if (toY !== fromY) fireEvent.touchMove(el, { touches: [{ identifier: id, clientY: toY }] })
+  fireEvent.touchEnd(el, { touches: [], changedTouches: [{ identifier: id, clientY: toY }] })
 }
 
 // Layer mounts one registered overlay element, the seam ModalShell,
@@ -229,6 +231,128 @@ describe('usePullToRefresh', () => {
     fireEvent.touchEnd(row, { touches: [{ clientY: 200 }], changedTouches: [{ clientY: 400 }] })
 
     expect(onRefresh).not.toHaveBeenCalled()
+  })
+
+  it('second finger outside cancels', async () => {
+    const onRefresh = vi.fn(async () => {})
+
+    render(<Harness onRefresh={onRefresh} />)
+
+    // one finger seeds the gesture, a second landing on the tab bar voids it
+    // even though the surface never sees that touchstart
+    const row = screen.getByTestId('row')
+    fireEvent.touchStart(row, { touches: [{ identifier: 1, clientY: 200 }] })
+    fireEvent.touchStart(screen.getByTestId('outside'), {
+      touches: [
+        { identifier: 1, clientY: 200 },
+        { identifier: 2, clientY: 600 },
+      ],
+    })
+    fireEvent.touchEnd(screen.getByTestId('outside'), {
+      touches: [{ identifier: 1, clientY: 200 }],
+      changedTouches: [{ identifier: 2, clientY: 600 }],
+    })
+
+    // the surviving finger keeps dragging and lifts past the threshold
+    fireEvent.touchMove(row, { touches: [{ identifier: 1, clientY: 400 }] })
+    fireEvent.touchEnd(row, { touches: [], changedTouches: [{ identifier: 1, clientY: 400 }] })
+
+    expect(onRefresh).not.toHaveBeenCalled()
+  })
+
+  it('multi-touch move voids', async () => {
+    const onRefresh = vi.fn(async () => {})
+
+    render(<Harness onRefresh={onRefresh} />)
+
+    // a move naming two fingers voids even if the second finger's touchstart
+    // went unseen, and the pull cannot resume on the remaining finger
+    const row = screen.getByTestId('row')
+    fireEvent.touchStart(row, { touches: [{ identifier: 1, clientY: 200 }] })
+    fireEvent.touchMove(row, {
+      touches: [
+        { identifier: 1, clientY: 240 },
+        { identifier: 2, clientY: 300 },
+      ],
+    })
+    fireEvent.touchMove(row, { touches: [{ identifier: 1, clientY: 400 }] })
+    fireEvent.touchEnd(row, { touches: [], changedTouches: [{ identifier: 1, clientY: 400 }] })
+
+    expect(onRefresh).not.toHaveBeenCalled()
+  })
+
+  it('release needs the seeded finger', async () => {
+    const onRefresh = vi.fn(async () => {})
+
+    render(<Harness onRefresh={onRefresh} />)
+
+    // a different finger's lift never resolves the gesture
+    const row = screen.getByTestId('row')
+    fireEvent.touchStart(row, { touches: [{ identifier: 1, clientY: 200 }] })
+    fireEvent.touchMove(row, { touches: [{ identifier: 1, clientY: 320 }] })
+    fireEvent.touchEnd(row, {
+      touches: [{ identifier: 1, clientY: 320 }],
+      changedTouches: [{ identifier: 2, clientY: 320 }],
+    })
+    expect(onRefresh).not.toHaveBeenCalled()
+
+    // the seeded finger lifting with every touch gone fires once
+    fireEvent.touchEnd(row, { touches: [], changedTouches: [{ identifier: 1, clientY: 320 }] })
+    await settle()
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('release needs every finger up', async () => {
+    const onRefresh = vi.fn(async () => {})
+
+    render(<Harness onRefresh={onRefresh} />)
+
+    // a lift that leaves a finger down never releases, whatever its pull
+    const row = screen.getByTestId('row')
+    fireEvent.touchStart(row, { touches: [{ identifier: 1, clientY: 200 }] })
+    fireEvent.touchMove(row, { touches: [{ identifier: 1, clientY: 320 }] })
+    fireEvent.touchEnd(row, {
+      touches: [{ identifier: 2, clientY: 500 }],
+      changedTouches: [{ identifier: 1, clientY: 320 }],
+    })
+
+    expect(onRefresh).not.toHaveBeenCalled()
+  })
+
+  it('cancel voids the release', async () => {
+    const onRefresh = vi.fn(async () => {})
+
+    render(<Harness onRefresh={onRefresh} />)
+
+    // a canceled touch never becomes a deliberate release, and its stale
+    // lift lands on nothing
+    const row = screen.getByTestId('row')
+    fireEvent.touchStart(row, { touches: [{ identifier: 1, clientY: 200 }] })
+    fireEvent.touchMove(row, { touches: [{ identifier: 1, clientY: 320 }] })
+    fireEvent.touchCancel(row, { touches: [], changedTouches: [{ identifier: 1, clientY: 320 }] })
+    fireEvent.touchEnd(row, { touches: [], changedTouches: [{ identifier: 1, clientY: 320 }] })
+    expect(onRefresh).not.toHaveBeenCalled()
+
+    // nothing carries over, a clean pull still plays
+    pullGesture(row, 200, 300)
+    await settle()
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores pulls starting outside', async () => {
+    const onRefresh = vi.fn(async () => {})
+
+    render(<Harness onRefresh={onRefresh} />)
+
+    // the surface bounds where a gesture may start, a pull on the tab bar
+    // neither seeds nor refreshes
+    pullGesture(screen.getByTestId('outside'), 200, 400)
+    expect(onRefresh).not.toHaveBeenCalled()
+
+    // the window listeners stay live for touches inside the surface
+    pullGesture(screen.getByTestId('row'), 200, 300)
+    await settle()
+    expect(onRefresh).toHaveBeenCalledTimes(1)
   })
 
   it('stays silent behind a layer', async () => {

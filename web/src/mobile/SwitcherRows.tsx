@@ -9,6 +9,7 @@ import { GroupDot } from '../ui/GroupDot'
 import { groupColorStyle, groupMemberCounts } from '../ui/groups'
 import { StatusBadge } from '../session/StatusBadge'
 import { OneshotBadge } from '../session/OneshotBadge'
+import { NewerFormatBadge } from '../session/NewerFormatBadge'
 import { useSessionNamer } from '../session/useSessionLabel'
 import { useResume } from '../hooks/useResume'
 import { useStop } from '../hooks/useStop'
@@ -251,6 +252,8 @@ function SwitchRow({
           <StatusBadge status={row.status} />
           {/* the glyph alone fits the row, ended or alive */}
           {row.oneshot === true && <OneshotBadge compact />}
+          {/* a blocked recording explains the resume the row refuses */}
+          {row.blocked === true && <NewerFormatBadge />}
           {row.queued > 0 && <span className="badge">{row.queued} queued</span>}
         </span>
         {/* the path sub-line mirrors the desktop rail row: full tilde-folded
@@ -300,13 +303,13 @@ function SwitchRow({
 
 // RowActions is the row's trailing edge: the keyboard entry's Open control in
 // its focus-reveal slot, the state's own verb -- armed Stop on live rows,
-// Resume on ended ones with a recorded workspace (the menu carries neither) --
-// and the ⋯ trigger opening the shared session menu at the button, so agent
-// settings, rename and the chain entries never depend on a held gesture. A
-// live one-shot carries no Stop, it exits with its turn. It swallows clicks
-// and pointer-downs so tapping or holding an action never reads as the row's
-// own open or long-press gestures. A refused resume or stop reports on its own
-// line under the row.
+// Resume on ended ones with a recorded workspace the running ajent can resume
+// (the menu carries neither) -- and the ⋯ trigger opening the shared session
+// menu at the button, so agent settings, rename and the chain entries never
+// depend on a held gesture. A live one-shot carries no Stop, it exits with its
+// turn. It swallows clicks and pointer-downs so tapping or holding an action
+// never reads as the row's own open or long-press gestures. A refused resume
+// or stop reports on its own line under the row.
 function RowActions({
   row,
   onOpen,
@@ -339,7 +342,8 @@ function RowActions({
           </button>
         </span>
         {row.status === 'ended' ? (
-          row.workspace && (
+          row.workspace &&
+          !row.blocked && (
             <button
               type="button"
               disabled={resumingId !== null}

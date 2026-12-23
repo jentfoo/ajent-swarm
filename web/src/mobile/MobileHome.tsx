@@ -8,6 +8,7 @@ import { useLaunchForm } from '../hooks/useLaunchForm'
 import { useResume } from '../hooks/useResume'
 import { useAuth } from '../providers/auth'
 import { useSwarm } from '../providers/swarm'
+import { NewerFormatBadge } from '../session/NewerFormatBadge'
 import { displayName, tildePath } from '../session/names'
 import { relativeTime } from '../session/rewind'
 import { ModelSelect, WorkspaceSelect } from '../ui/LaunchFormFields'
@@ -22,9 +23,9 @@ import { useSwitcherRows } from './useSwitcherRows'
 export default function MobileHome() {
   const navigate = useNavigate()
   useDocumentTitle('Sessions')
-  const rows = useSwitcherRows()
-  const { refreshSessions } = useSwarm()
   const facts = useLaunchFacts()
+  const rows = useSwitcherRows(facts.saved)
+  const { refreshSessions } = useSwarm()
 
   // pull-to-refresh re-reads both listings in parallel, each keeps its own
   // error story, so a refusal only means stale rows until the next poll. The
@@ -180,7 +181,11 @@ function SavedResume({
       setMissing('No recorded workspace for this session; launch manually.')
       return
     }
-    void resume(row.workspace, row.target, { model: row.model, commandPrefix: row.commandPrefix })
+    void resume(row.workspace, row.target, {
+      model: row.model,
+      commandPrefix: row.commandPrefix,
+      blocked: row.blocked,
+    })
   }
 
   return (
@@ -197,7 +202,7 @@ function SavedResume({
           <div key={row.id} className="saved-row card" data-testid={`saved-${row.id}`}>
             <span className="switch-top">
               <span className="switch-name">{label}</span>
-              {row.blocked && <span className="badge danger">newer format</span>}
+              {row.blocked && <NewerFormatBadge />}
               {row.live && <span className="badge accent">live</span>}
             </span>
             <span className="muted saved-meta">

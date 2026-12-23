@@ -268,6 +268,40 @@ describe('MobileHome', () => {
     })
   })
 
+  it('refuses blocked recordings on the switcher and saved rows', async () => {
+    fetcher.mockImplementation(async (url: string | URL) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/me')
+        return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+      if (path === '/api/sessions') return Response.json(liveRow())
+      if (path === '/api/attention' || path === '/api/models/options') return Response.json([])
+      if (path === '/api/saved-sessions') {
+        return Response.json([
+          {
+            id: ENDED,
+            target: ENDED,
+            workspace: '/home/you/old',
+            updatedMs: 0,
+            messages: 1,
+            blocked: true,
+            live: false,
+          },
+        ])
+      }
+      throw new Error(`unexpected fetch ${String(url)}`)
+    })
+
+    renderHome()
+    // the ended switcher row marks the recording and drops its resume action
+    expect(await screen.findAllByText('newer format')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+
+    // the saved-resume list disables the same recording's button
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Launch…' }))
+    expect(await screen.findAllByText('newer format')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeDisabled()
+  })
+
   it('refreshes both listings on pull down', async () => {
     // the pull's saved re-read holds until released, so the refreshing state
     // is observable rather than a transient flash

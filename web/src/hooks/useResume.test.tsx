@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { useResume } from './useResume'
+import { blockedResumeReason, useResume } from './useResume'
 import { AuthProvider } from '../providers/auth'
 
 // The shared resume path against fetch stubs shaped like the Go handlers
@@ -26,6 +26,9 @@ function Harness({ onResumed }: { onResumed?: (sessionId: string) => void | Prom
         }
       >
         resume with options
+      </button>
+      <button type="button" onClick={() => void resume('/w', '01T', { blocked: true })}>
+        resume blocked
       </button>
       <span data-testid="resuming">{resumingId ?? ''}</span>
       <span data-testid="error">{error}</span>
@@ -179,6 +182,32 @@ describe('useResume', () => {
       expect(launches).toEqual([{ workspace: '/w', mode: 'resume', target: '01T' }])
       expect(screen.getByTestId('path')).toHaveTextContent('/s/01R')
     })
+  })
+
+  it('explains a blocked recording and refuses it before launch', async () => {
+    // the shared rule the surfaces render, pinned here with the refusal
+    expect(blockedResumeReason({ blocked: true })).toMatch(/newer format/)
+    expect(blockedResumeReason({ blocked: false })).toBe('')
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const path = String(url)
+        if (path === '/api/me') {
+          return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+        }
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderHarness()
+
+    await user.click(screen.getByRole('button', { name: 'resume blocked' }))
+
+    expect(await screen.findByTestId('error')).toHaveTextContent('newer format')
+    expect(screen.getByTestId('path')).toHaveTextContent('/')
+    expect(launches).toEqual([])
   })
 
   it('reports to onResumed instead of navigating', async () => {

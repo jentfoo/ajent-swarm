@@ -3,9 +3,18 @@ import { useNavigate } from 'react-router'
 
 import { describeError } from '../api/errors'
 import { fleet } from '../api/endpoints'
-import type { LaunchRequest } from '../api/types'
+import type { LaunchRequest, SavedSession } from '../api/types'
 import { useAuth } from '../providers/auth'
 import { reportLaunchGroup } from './reportLaunchGroup'
+
+// The refusal copy for a recording newer than the running ajent reads.
+const blockedResumeCopy = 'Recorded in a newer format, so this session cannot be resumed.'
+
+// blockedResumeReason explains a refused resume, empty when one may proceed.
+// Surfaces render it in place of the action; resume() refuses the same way.
+export function blockedResumeReason(row: Pick<SavedSession, 'blocked'>): string {
+  return row.blocked ? blockedResumeCopy : ''
+}
 
 // ResumeOptions are the launch options a manual resume passes back, so the
 // relaunched session runs the way it was launched. Ajent restores the model
@@ -13,6 +22,7 @@ import { reportLaunchGroup } from './reportLaunchGroup'
 export interface ResumeOptions {
   model?: string
   commandPrefix?: string
+  blocked?: boolean // recorded in a newer format the running ajent cannot resume
 }
 
 // useResume is the one resume path for an ended session: launch headless
@@ -45,12 +55,20 @@ export function useResume(onResumed?: (sessionId: string) => void | Promise<void
 
   const resume = useCallback(
     async (workspace: string, target: string, options?: ResumeOptions): Promise<void> => {
+      // the shared blocked rule: refuse before launch, never a late refusal
+      if (options?.blocked === true) {
+        setError(blockedResumeCopy)
+        return
+      }
       if (inflightRef.current) return
       inflightRef.current = true
       setResumingId(target)
       setError('')
       try {
-        const req: LaunchRequest = { workspace, mode: 'resume', target, ...options }
+        // blocked is the refusal flag, never a launch field: the request keeps
+        // the strict launch shape
+        const { model, commandPrefix } = options ?? {}
+        const req: LaunchRequest = { workspace, mode: 'resume', target, model, commandPrefix }
         const res = await fleet.launch(req)
         reportLaunchGroup(res, homeRef.current)
         if (onResumedRef.current !== undefined) await onResumedRef.current(res.sessionId)

@@ -5,7 +5,7 @@
 // split the desktop focus rail renders), and a trailing Recent section of ended
 // runs so a fresh exit stays one tap from resume: at least minEndedRows
 // always, plus every exit inside the recent window however many ran.
-import { childEnded, type SessionStatus } from '../api/types'
+import { childEnded, type SavedSession, type SessionStatus } from '../api/types'
 import {
   anchorChained,
   attentionQueue,
@@ -49,6 +49,7 @@ export interface SwitcherRow {
   workspace?: string // carried from the listing, the resume target directory
   exitedAt?: number // unix milliseconds, ended sessions
   oneshot?: boolean // a one-shot (cli prompted) run
+  blocked?: boolean // newer-format recording, folded in from the saved listing
   model?: string // launch facts the resume path hands back
   commandPrefix?: string
   chainedOn?: string // the session this row waits behind, drives Working anchoring
@@ -174,6 +175,17 @@ function capEnded(rows: readonly SwitcherRow[]): SwitcherRow[] {
     kept++
   }
   return rows.slice(0, kept)
+}
+
+// markBlockedRecordings folds the saved listing's blocked fact into the rows,
+// matched by recording id, the session id both listings key on. Only true is
+// ever set: the listing has no blocked fact to clear one with.
+export function markBlockedRecordings(
+  rows: readonly SwitcherRow[],
+  saved: readonly SavedSession[],
+): SwitcherRow[] {
+  const blocked = new Set(saved.filter((r) => r.blocked).map((r) => r.id))
+  return rows.map((r) => (blocked.has(r.sessionId) ? { ...r, blocked: true } : r))
 }
 
 // switcherRoute picks the mobile route for one switcher row: ended sessions

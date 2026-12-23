@@ -632,6 +632,17 @@ describe('SwitcherRows', () => {
     expect(screen.getAllByRole('button', { name: /^More actions for/ })).toHaveLength(3)
   })
 
+  it('refuses resume on a blocked ended row and marks it', async () => {
+    stubFacts()
+    renderRows([endedRow({ sessionId: '01C', label: 'old', blocked: true })])
+    await screen.findByText('old')
+
+    // the badge names the cause and the row drops the action the backend
+    // cannot perform, the same rule the saved-resume list applies
+    expect(screen.getByText('newer format')).toHaveClass('badge', 'danger')
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+  })
+
   it('resumes an ended row into the live session', async () => {
     const fetchSpy = vi.fn(async (url: string | URL, init?: RequestInit) => {
       const path = String(url).split('?')[0]

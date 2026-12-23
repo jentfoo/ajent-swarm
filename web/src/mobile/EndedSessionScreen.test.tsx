@@ -263,4 +263,18 @@ describe('EndedSessionScreen resume', () => {
     expect(await screen.findByText(/launch manually/)).toBeInTheDocument()
     expect(launches).toEqual([])
   })
+
+  it('refuses a blocked recording with the reason up front', async () => {
+    savedRow = { ...baseRow(), blocked: true }
+    renderRead()
+
+    // the mount lookup arms the button: the reason shows before any tap and
+    // the action never fires, however often it is pressed
+    expect(await screen.findByText(/newer format/)).toHaveClass('error-text')
+    const resume = screen.getByTestId('resume-ended')
+    expect(resume).toBeDisabled()
+
+    await userEvent.setup().click(resume)
+    expect(launches).toEqual([])
+  })
 })

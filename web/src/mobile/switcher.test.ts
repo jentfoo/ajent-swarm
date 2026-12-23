@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { buildSwitcherRows, groupSwitcherRows, switcherRoute } from './switcher'
+import {
+  buildSwitcherRows,
+  groupSwitcherRows,
+  markBlockedRecordings,
+  switcherRoute,
+} from './switcher'
 import type { SwitcherRow } from './switcher'
 import { rankAttention } from '../workspace/attention'
 import type { AttentionItem } from '../workspace/attention'
-import { ChildState, type SessionStatus } from '../api/types'
+import { ChildState, type SavedSession, type SessionStatus } from '../api/types'
 
 function session(overrides: Partial<SessionStatus> = {}): SessionStatus {
   return {
@@ -610,5 +615,50 @@ describe('groupSwitcherRows', () => {
       'keep-2',
       'keep-3',
     ])
+  })
+})
+
+describe('markBlockedRecordings', () => {
+  function saved(overrides: Partial<SavedSession> = {}): SavedSession {
+    return {
+      id: '01A',
+      target: '01A',
+      workspace: '/w',
+      updatedMs: 0,
+      messages: 1,
+      blocked: true,
+      live: false,
+      ...overrides,
+    }
+  }
+
+  it('marks rows whose saved recording is blocked', () => {
+    const [marked] = markBlockedRecordings([row({ sessionId: '01A' })], [saved()])
+    expect(marked!.blocked).toBe(true)
+    // the rest of the row rides along unchanged
+    expect(marked!.sessionId).toBe('01A')
+    expect(marked!.label).toBe('project')
+  })
+
+  it('matches by the recording id both listings key on', () => {
+    const rows = [row({ sessionId: '01ID' }), row({ sessionId: '01B', label: 'other' })]
+    const [byId, other] = markBlockedRecordings(rows, [saved({ id: '01ID', target: 'nightly' })])
+    expect(byId!.blocked).toBe(true)
+    expect(other!.blocked ?? false).toBe(false)
+  })
+
+  it('leaves unblocked and unlisted rows alone', () => {
+    const rows = [row({ sessionId: '01A' }), row({ sessionId: '01B', label: 'other' })]
+    const marked = markBlockedRecordings(rows, [
+      saved({ id: '01A', blocked: false }),
+      saved({ id: '01C' }),
+    ])
+    expect(marked.map((r) => r.blocked ?? false)).toEqual([false, false])
+  })
+
+  it('never clears a mark the listing cannot restate', () => {
+    // only true is ever set: an empty saved listing must not unblock a row
+    const marked = markBlockedRecordings([row({ sessionId: '01A', blocked: true })], [])
+    expect(marked[0]!.blocked).toBe(true)
   })
 })

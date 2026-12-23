@@ -434,6 +434,8 @@ func TestJobs(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, RunSkipped, skipped.Status)
 		assert.NotEmpty(t, skipped.Error)
+		require.NotNil(t, skipped.FinishedAt)
+		assert.False(t, skipped.FinishedAt.Before(skipped.StartedAt))
 
 		// once the live run settles, the fire goes through again
 		live.ID = runID
@@ -489,6 +491,36 @@ func TestJobs(t *testing.T) {
 		row, err := st.RunByID(ctx, run2)
 		require.NoError(t, err)
 		assert.Contains(t, row.Error, "global run limit")
+		require.NotNil(t, row.FinishedAt)
+	})
+
+	t.Run("preskipped_row_stores_finish", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		slot := time.Unix(10000, 0)
+		id, err := st.CreateJob(ctx, sampleJob("preskipped"))
+		require.NoError(t, err)
+		jobID := id
+		j := sampleJob("preskipped")
+		j.ID = jobID
+		j.NextRunAt = &slot
+		require.NoError(t, st.UpdateJob(ctx, j))
+
+		// the scheduler's skip shape: a terminal row with no finish time yet
+		run := Run{JobID: &jobID, Trigger: TriggerSchedule, Status: RunSkipped,
+			StartedAt: slot, Error: "skipped: one-shot missed its slot"}
+		runID, status, claimed, err := st.StartScheduledFire(ctx, jobID, slot, nil,
+			false, 4, run)
+		require.NoError(t, err)
+		require.True(t, claimed)
+		assert.Equal(t, RunSkipped, status)
+
+		got, err := st.RunByID(ctx, runID)
+		require.NoError(t, err)
+		assert.Equal(t, RunSkipped, got.Status)
+		require.NotNil(t, got.FinishedAt)
+		assert.False(t, got.FinishedAt.Before(got.StartedAt))
 	})
 
 	t.Run("manual_run_guards", func(t *testing.T) {

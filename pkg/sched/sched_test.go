@@ -459,6 +459,7 @@ func TestScheduler(t *testing.T) {
 
 		run := h.waitForRun(id, store.RunSkipped)
 		assert.Contains(t, run.Error, "missed")
+		require.NotNil(t, run.FinishedAt)
 
 		// the schedule advanced to a future slot instead of firing late
 		j := h.jobByID(id)
@@ -511,6 +512,7 @@ func TestScheduler(t *testing.T) {
 		})
 		skipped := h.waitForRun(id2, store.RunSkipped)
 		assert.Contains(t, skipped.Error, "one-shot missed")
+		require.NotNil(t, skipped.FinishedAt)
 	})
 
 	t.Run("global_run_limit", func(t *testing.T) {
@@ -534,6 +536,7 @@ func TestScheduler(t *testing.T) {
 		})
 		run := h.waitForRun(second, store.RunSkipped)
 		assert.Contains(t, run.Error, "global run limit")
+		require.NotNil(t, run.FinishedAt)
 	})
 
 	t.Run("manual_fire_disabled_job", func(t *testing.T) {
@@ -677,6 +680,7 @@ func TestScheduler(t *testing.T) {
 		run := h.waitForRun(id, store.RunSkipped)
 		assert.Contains(t, run.Error, "still busy")
 		assert.Empty(t, run.SessionID)
+		require.NotNil(t, run.FinishedAt)
 
 		// the schedule advanced: the next slot will try again instead of re-deciding
 		require.NotNil(t, h.jobByID(id).NextRunAt)
@@ -902,6 +906,7 @@ func TestScheduler(t *testing.T) {
 			run := h.waitForRun(id, store.RunSkipped)
 			assert.Contains(t, run.Error, "exited 3")
 			assert.Empty(t, run.SessionID)
+			require.NotNil(t, run.FinishedAt)
 		})
 
 		t.Run("error_gate_runs_on_failure", func(t *testing.T) {

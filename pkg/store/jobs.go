@@ -291,7 +291,8 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 // concurrent triggers never double-fire. The claimed slot must still equal
 // expectedNext, a lost claim returns claimed false without touching anything.
 // A job whose skip-if-running policy finds a live previous run, or a fire past
-// maxConcurrent live runs overall, records status skipped with the reason.
+// maxConcurrent live runs overall, records status skipped with the reason. A
+// terminal row stores its finish time even when the caller left it unset.
 func (s *Store) StartScheduledFire(ctx context.Context, jobID int64,
 	expectedNext time.Time, newNext *time.Time, enforceOverlap bool,
 	maxConcurrent int, run Run,
@@ -390,7 +391,14 @@ func countLiveRunsTx(ctx context.Context, tx *sql.Tx, jobID int64) (int64, error
 }
 
 // insertRunTx inserts one run row inside a transaction and returns its id.
+// A terminal row is stored complete: a missing finish time is stamped at
+// insertion, so a skip never reads as still running.
 func insertRunTx(ctx context.Context, tx *sql.Tx, r Run) (int64, error) {
+	live := r.Status == RunRunning || r.Status == RunAwaitingInput
+	if !live && r.FinishedAt == nil {
+		fin := time.Now()
+		r.FinishedAt = &fin
+	}
 	const q = `INSERT INTO runs (job_id, session_id, prompt, trigger, status,
         started_at, finished_at, error)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`

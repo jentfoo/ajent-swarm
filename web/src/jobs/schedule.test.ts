@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  formatDuration,
   formatEvery,
   formatTimestamp,
   intervalToSeconds,
@@ -168,6 +169,40 @@ describe('relativeTimestamp', () => {
     expect(relativeTimestamp(new Date(NOW + 5_000).toISOString(), NOW)).toBe('0s ago')
     expect(relativeTimestamp('not a date', NOW)).toBe('—')
     expect(relativeTimestamp(undefined, NOW)).toBe('—')
+  })
+})
+
+describe('formatDuration', () => {
+  const NOW = Date.parse('2026-11-05T12:00:00Z')
+  const ago = (secs: number): string => new Date(NOW - secs * 1000).toISOString()
+
+  it('renders finished spans without a suffix', () => {
+    expect(formatDuration({ status: 'ok', startedAt: ago(74), finishedAt: ago(14) }, NOW)).toBe(
+      '1m 0s',
+    )
+    // a stale live status still reads the stored finish
+    expect(
+      formatDuration({ status: 'running', startedAt: ago(74), finishedAt: ago(14) }, NOW),
+    ).toBe('1m 0s')
+  })
+
+  it('renders elapsed time for live runs', () => {
+    expect(formatDuration({ status: 'running', startedAt: ago(74) }, NOW)).toBe('1m 14s…')
+    expect(formatDuration({ status: 'awaiting_input', startedAt: ago(5) }, NOW)).toBe('5s…')
+  })
+
+  it('reads a terminal run without a finish stamp as unknown', () => {
+    expect(formatDuration({ status: 'ok', startedAt: ago(74) }, NOW)).toBe('—')
+    expect(formatDuration({ status: 'skipped', startedAt: ago(74) }, NOW)).toBe('—')
+    expect(formatDuration({ status: 'failed', startedAt: ago(74) }, NOW)).toBe('—')
+    expect(formatDuration({ status: 'timeout', startedAt: ago(74) }, NOW)).toBe('—')
+  })
+
+  it('falls back for unreadable stamps', () => {
+    expect(
+      formatDuration({ status: 'ok', startedAt: 'not a date', finishedAt: ago(14) }, NOW),
+    ).toBe('—')
+    expect(formatDuration({ status: 'ok', startedAt: ago(74), finishedAt: 'junk' }, NOW)).toBe('0s')
   })
 })
 

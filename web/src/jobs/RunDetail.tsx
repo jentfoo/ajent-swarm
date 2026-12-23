@@ -74,7 +74,7 @@ function RunFacts({ run }: { run: Run }) {
       <dt>Finished</dt>
       <dd>{formatTimestamp(run.finishedAt)}</dd>
       <dt>Duration</dt>
-      <dd>{formatDuration(run.startedAt, run.finishedAt)}</dd>
+      <dd>{formatDuration(run)}</dd>
       <dt>Trigger</dt>
       <dd>{run.trigger}</dd>
     </dl>

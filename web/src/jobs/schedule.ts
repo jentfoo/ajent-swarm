@@ -2,7 +2,7 @@
 // semantics live server-side (POST /api/jobs/preview), this module only
 // renders what a job row, a preview reply or a run row already carries.
 
-import type { Job, ScheduleKind } from '../api/types'
+import type { Job, Run, ScheduleKind } from '../api/types'
 import { relativeTime } from '../session/rewind'
 
 export const intervalUnits = ['seconds', 'minutes', 'hours', 'days'] as const
@@ -143,15 +143,21 @@ export function relativeTimestamp(iso: string | undefined, now: number = Date.no
   return label === '' ? '—' : label
 }
 
-// formatDuration renders a run's wall-clock span as e.g. 2m 14s, unfinished
-// runs report elapsed time so far.
-export function formatDuration(startedAt: string, finishedAt?: string): string {
-  const start = new Date(startedAt).getTime()
+// formatDuration renders a run's wall-clock span as e.g. 2m 14s. A live run
+// reports elapsed time so far, a terminal row without a finish stamp (a skip
+// recorded before the stamp existed) reads as unknown instead of ticking on.
+export function formatDuration(
+  run: Pick<Run, 'startedAt' | 'finishedAt' | 'status'>,
+  now: number = Date.now(),
+): string {
+  const start = new Date(run.startedAt).getTime()
   if (Number.isNaN(start)) return '—'
-  const endRaw = finishedAt ? new Date(finishedAt).getTime() : Date.now()
+  // only the backend's live statuses may lack a finish stamp
+  if (!run.finishedAt && run.status !== 'running' && run.status !== 'awaiting_input') return '—'
+  const endRaw = run.finishedAt ? new Date(run.finishedAt).getTime() : now
   const end = Number.isNaN(endRaw) ? start : endRaw
   let secs = Math.max(0, Math.round((end - start) / 1000))
-  const suffix = finishedAt ? '' : '…'
+  const suffix = run.finishedAt ? '' : '…'
   if (secs < 60) return `${secs}s${suffix}`
   const hours = Math.floor(secs / 3600)
   secs %= 3600

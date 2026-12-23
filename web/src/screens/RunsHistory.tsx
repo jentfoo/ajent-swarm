@@ -351,7 +351,7 @@ function runRowFacts(run: Run, job: string, now: number): RunRowFacts {
     startedLabel: relativeTimestamp(run.startedAt, now),
     startedTitle: formatTimestamp(run.startedAt),
     status: { label: run.status, className: runStatusClass(run.status) },
-    durationText: formatDuration(run.startedAt, run.finishedAt),
+    durationText: formatDuration(run, now),
     prompt: run.prompt ?? '',
     error: run.error ?? '',
   }

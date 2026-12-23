@@ -279,6 +279,7 @@ func (s *Scheduler) skipDue(j store.Job, slot time.Time, reason string) {
 	now := time.Now()
 	run := s.baseRun(j, store.TriggerSchedule, now)
 	run.Status = store.RunSkipped
+	run.FinishedAt = &now // terminal at birth: nothing ran, start and end coincide
 	run.Error = reason
 	if id, _, claimed := s.claimFire(j, slot, now, run); claimed {
 		s.log.Info("run skipped", "job", j.Name, "reason", reason,

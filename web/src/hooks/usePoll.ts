@@ -4,7 +4,9 @@ import { useEffect, useRef } from 'react'
 // visible, refreshing immediately when the tab regains focus. Backgrounded
 // mobile tabs throttle timers and drop sockets, so hidden ticks are skipped
 // unless backgroundMs is set, which keeps a slower cadence alive while hidden
-// (what the attention digest needs to raise notifications).
+// (what the attention digest needs to raise notifications). A mount that
+// starts hidden opens on the background cadence when one is requested, never
+// at foreground speed until a visibility change.
 export function usePoll(fn: () => void, intervalMs: number, backgroundMs?: number) {
   const ref = useRef(fn)
   useEffect(() => {
@@ -27,19 +29,16 @@ export function usePoll(fn: () => void, intervalMs: number, backgroundMs?: numbe
       timer = setInterval(tick, every)
     }
 
+    const cadence = () =>
+      document.visibilityState === 'visible' ? intervalMs : (backgroundMs ?? intervalMs)
+
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        tick()
-        start(intervalMs)
-      } else {
-        // Backgrounded tabs throttle timers, a slower poll keeps running only
-        // for callers that asked for it.
-        start(backgroundMs ?? intervalMs)
-      }
+      if (document.visibilityState === 'visible') tick() // a regained tab refreshes now
+      start(cadence())
     }
 
     tick() // initial load must not wait out the first interval
-    start(intervalMs)
+    start(cadence()) // a hidden mount opens on the background cadence
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       if (timer !== null) clearInterval(timer)

@@ -100,18 +100,27 @@ func TestSession(t *testing.T) {
 func TestLogout(t *testing.T) {
 	t.Parallel()
 
-	svc, _, _ := newTestAuth(t)
-	ctx := t.Context()
-	require.NoError(t, svc.EnsureUser(ctx, "jent"))
-	require.NoError(t, svc.SetPassword(ctx, "hunter2"))
+	t.Run("revokes_the_session", func(t *testing.T) {
+		svc, _, _ := newTestAuth(t)
+		ctx := t.Context()
+		require.NoError(t, svc.EnsureUser(ctx, "jent"))
+		require.NoError(t, svc.SetPassword(ctx, "hunter2"))
 
-	token, err := svc.Login(ctx, "jent", "hunter2")
-	require.NoError(t, err)
+		token, err := svc.Login(ctx, "jent", "hunter2")
+		require.NoError(t, err)
 
-	require.NoError(t, svc.Logout(ctx, token))
+		require.NoError(t, svc.Logout(ctx, token))
 
-	_, _, err = svc.Session(ctx, token)
-	require.ErrorIs(t, err, ErrInvalidSession)
+		_, _, err = svc.Session(ctx, token)
+		require.ErrorIs(t, err, ErrInvalidSession)
+	})
+
+	t.Run("propagates_store_failure", func(t *testing.T) {
+		svc, st, _ := newTestAuth(t)
+		require.NoError(t, st.Close()) // the closed store fails like a transient fault
+
+		require.Error(t, svc.Logout(t.Context(), "some-token"))
+	})
 }
 
 func TestLogin(t *testing.T) {

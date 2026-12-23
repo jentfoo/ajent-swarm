@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jentfoo/ajent-swarm/pkg/auth"
+	"github.com/jentfoo/ajent-swarm/pkg/store"
 )
 
 func TestAuthHandlers(t *testing.T) {
@@ -99,6 +101,44 @@ func TestAuthHandlers(t *testing.T) {
 
 			code, _ = callJSON[struct{}](t, client, base, http.MethodGet, "/api/me", nil)
 			assert.Equal(t, http.StatusUnauthorized, code)
+		})
+	})
+
+	t.Run("logout_revocation", func(t *testing.T) {
+		t.Run("failed_deletion_answers_500", func(t *testing.T) {
+			// the store only has to outlive the service constructor, closing it
+			// makes the handler's delete fail like a transient store fault
+			st, err := store.Open(filepath.Join(t.TempDir(), store.FileName))
+			require.NoError(t, err)
+			svc, err := auth.NewService(st)
+			require.NoError(t, err)
+			require.NoError(t, st.Close())
+
+			srv := &apiServer{auth: svc}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/logout", nil)
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "some-token"})
+			rec := httptest.NewRecorder()
+			srv.handleLogout(rec, req)
+
+			assert.Equal(t, http.StatusInternalServerError, rec.Code)
+			var body errorBody
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			assert.Equal(t, codeInternalError, body.Error)
+
+			// the cookie still clears, the failure rides the status not the header
+			cleared := cookieFrom(rec.Result())
+			require.NotNil(t, cleared)
+			assert.Empty(t, cleared.Value)
+		})
+
+		t.Run("missing_cookie_stays_204", func(t *testing.T) {
+			srv := &apiServer{auth: newTestService(t)}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/logout", nil)
+			rec := httptest.NewRecorder()
+			srv.handleLogout(rec, req)
+
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+			assert.NotNil(t, cookieFrom(rec.Result()))
 		})
 	})
 

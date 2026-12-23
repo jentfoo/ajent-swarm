@@ -46,12 +46,19 @@ func (s *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleLogout deletes the session row and expires the cookie.
+// handleLogout deletes the session row and expires the cookie. The cookie
+// clears either way, a failed deletion leaves the credential live, so the
+// failure answers 500 instead of hiding behind the cleared cookie.
 func (s *apiServer) handleLogout(w http.ResponseWriter, r *http.Request) {
+	var logoutErr error
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil && c.Value != "" {
-		_ = s.auth.Logout(r.Context(), c.Value)
+		logoutErr = s.auth.Logout(r.Context(), c.Value)
 	}
 	http.SetCookie(w, s.auth.ClearSessionCookie(r))
+	if logoutErr != nil {
+		writeError(w, http.StatusInternalServerError, codeInternalError, "logout failed")
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

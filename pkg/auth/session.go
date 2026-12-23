@@ -48,7 +48,8 @@ func (s *Service) Login(ctx context.Context, username, password string) (string,
 	return raw, nil
 }
 
-// Logout removes one session by its raw token.
+// Logout removes one session by its raw token. An unknown token is not an
+// error, the credential cannot authenticate either way.
 func (s *Service) Logout(ctx context.Context, token string) error {
 	return s.st.DeleteAuthSession(ctx, hashSecret(token))
 }

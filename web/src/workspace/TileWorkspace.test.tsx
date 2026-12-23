@@ -924,7 +924,7 @@ describe('TileWorkspace', () => {
   it('batches divider moves into one commit per frame', async () => {
     const divider = await pinnedDivider()
 
-    fireEvent.pointerDown(divider, { pointerId: 1, clientX: 500, clientY: 300 })
+    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
     fireEvent.pointerMove(divider, { pointerId: 1, clientX: 600, clientY: 300 })
     fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
 
@@ -940,7 +940,7 @@ describe('TileWorkspace', () => {
   it('commits the pending move when the drag ends within a frame', async () => {
     const divider = await pinnedDivider()
 
-    fireEvent.pointerDown(divider, { pointerId: 1, clientX: 500, clientY: 300 })
+    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
     fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
     fireEvent.pointerUp(divider, { pointerId: 1, clientX: 800, clientY: 300 })
 
@@ -952,7 +952,7 @@ describe('TileWorkspace', () => {
   it('resizes the split through a divider drag', async () => {
     const divider = await pinnedDivider()
 
-    fireEvent.pointerDown(divider, { pointerId: 1, clientX: 500, clientY: 300 })
+    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
     fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
     flushFrame()
     fireEvent.pointerUp(divider, { pointerId: 1, clientX: 800, clientY: 300 })
@@ -963,7 +963,7 @@ describe('TileWorkspace', () => {
   it('stops resizing when the drag is cancelled mid-gesture', async () => {
     const divider = await pinnedDivider()
 
-    fireEvent.pointerDown(divider, { pointerId: 1, clientX: 500, clientY: 300 })
+    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
     fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
     flushFrame()
     // the system takes the pointer back: the drag ends where it last applied
@@ -978,7 +978,7 @@ describe('TileWorkspace', () => {
   it('ends the drag when the divider loses pointer capture', async () => {
     const divider = await pinnedDivider()
 
-    fireEvent.pointerDown(divider, { pointerId: 1, clientX: 500, clientY: 300 })
+    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
     fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
     // capture stolen or dropped mid-gesture is an ending like any other: the
     // pending move lands, then nothing feeds the split anymore
@@ -992,7 +992,7 @@ describe('TileWorkspace', () => {
   it('ignores another pointer while a divider drag is live', async () => {
     const divider = await pinnedDivider()
 
-    fireEvent.pointerDown(divider, { pointerId: 1, clientX: 500, clientY: 300 })
+    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
     // a second finger wandering over the divider must not move the split
     fireEvent.pointerMove(divider, { pointerId: 2, clientX: 100, clientY: 300 })
     expect(firstCellFlex()).toBe('0 0 calc(50% - 3px)')
@@ -1001,6 +1001,44 @@ describe('TileWorkspace', () => {
     flushFrame()
     fireEvent.pointerUp(divider, { pointerId: 1, clientX: 800, clientY: 300 })
     expect(storedRatio()).toBeCloseTo(0.8)
+  })
+
+  it('a second press never adopts the live drag', async () => {
+    const divider = await pinnedDivider()
+    const captured: number[] = []
+    vi.spyOn(divider, 'setPointerCapture').mockImplementation((id: number) => {
+      captured.push(id)
+    })
+
+    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
+    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
+    // a second contact pressing in mid-drag neither takes the capture nor
+    // jumps the ratio to its position
+    fireEvent.pointerDown(divider, { pointerId: 2, isPrimary: true, clientX: 100, clientY: 300 })
+    expect(captured).toEqual([1])
+    fireEvent.pointerMove(divider, { pointerId: 2, clientX: 100, clientY: 300 })
+    fireEvent.pointerUp(divider, { pointerId: 2, clientX: 100, clientY: 300 })
+    flushFrame()
+    expect(storedRatio()).toBeCloseTo(0.8)
+
+    // the first pointer's release still ends the resize
+    fireEvent.pointerUp(divider, { pointerId: 1, clientX: 800, clientY: 300 })
+    fireEvent.pointerMove(divider, { pointerId: 2, clientX: 100, clientY: 300 })
+    expect(storedRatio()).toBeCloseTo(0.8)
+  })
+
+  it('a non-primary contact never starts a resize', async () => {
+    const divider = await pinnedDivider()
+    const capture = vi.spyOn(divider, 'setPointerCapture')
+
+    // a second finger's contact (another touch held elsewhere) starts nothing
+    fireEvent.pointerDown(divider, { pointerId: 2, isPrimary: false, clientX: 800, clientY: 300 })
+    expect(capture).not.toHaveBeenCalled()
+    fireEvent.pointerMove(divider, { pointerId: 2, clientX: 800, clientY: 300 })
+    flushFrame()
+    fireEvent.pointerUp(divider, { pointerId: 2, clientX: 800, clientY: 300 })
+    expect(firstCellFlex()).toBe('0 0 calc(50% - 3px)')
+    expect(storedRatio()).toBeCloseTo(0.5)
   })
 
   it('commits a pending frame against the freshest tree', async () => {
@@ -1012,7 +1050,7 @@ describe('TileWorkspace', () => {
     }
     const divider = await pinnedDivider(stacked)
 
-    fireEvent.pointerDown(divider, { pointerId: 1, clientX: 500, clientY: 300 })
+    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
     fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
 
     const pane = within(document.querySelector('[data-pane-id="p1"]') as HTMLElement)
@@ -1029,7 +1067,7 @@ describe('TileWorkspace', () => {
   it('drops a pending frame when its divider unmounts', async () => {
     const divider = await pinnedDivider()
 
-    fireEvent.pointerDown(divider, { pointerId: 1, clientX: 500, clientY: 300 })
+    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
     fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
 
     // a plain click closes the tab with no pointerdown render first, so the

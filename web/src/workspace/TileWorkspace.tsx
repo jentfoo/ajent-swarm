@@ -462,10 +462,12 @@ function NodeView(props: NodeProps) {
 }
 
 // Divider drags to resize its split: the pointer position within the split's
-// box becomes the ratio. The gesture rides pointer capture on the divider
-// itself instead of window listeners, so a release, a pointercancel (a browser
-// or system gesture stealing the pointer) or this node unmounting mid-drag
-// can never leave a resize behind that later pointer movement keeps feeding.
+// box becomes the ratio. One pointer owns the gesture, a second contact
+// never adopts the drag or its capture and only the owner's release ends it.
+// The gesture rides pointer capture on the divider itself instead of window
+// listeners, so a release, a pointercancel (a browser or system gesture
+// stealing the pointer) or this node unmounting mid-drag can never leave a
+// resize behind that later pointer movement keeps feeding.
 // Moves coalesce into one commit per animation frame, so a drag re-renders
 // the tile tree at display rate instead of once per pointermove.
 function Divider({
@@ -495,6 +497,9 @@ function Divider({
   }
 
   const onPointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    // only a primary contact starts a resize, and a live one never adopts
+    // another pointer: the owner's release must stay the ending
+    if (!ev.isPrimary || dragRef.current !== null) return
     const box = ev.currentTarget.parentElement
     if (!box) return
     ev.preventDefault()

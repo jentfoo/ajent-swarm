@@ -107,6 +107,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
       setStartPrompt('')
       setCommand('')
       setStopParent(false)
+      setModel('')
       // the follow-up continues in the parent's directory by default
       const parent = sessions.find((s) => s.sessionId === draft.parentId)
       const parentWorkspace = parent?.workspace ?? ''

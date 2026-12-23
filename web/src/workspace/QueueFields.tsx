@@ -3,7 +3,7 @@ import type { ReactElement, ReactNode } from 'react'
 import { ChainLinkIcon } from '../ui/icons'
 import { PromptEditor, sessionSource, workspaceSource } from '../ui/PromptEditor'
 import { useAuth } from '../providers/auth'
-import { WorkspaceSelect } from '../ui/LaunchFormFields'
+import { ModelSelect, WorkspaceSelect } from '../ui/LaunchFormFields'
 import type { QueueFollowForm } from './useQueueFollowForm'
 
 // queueSubmitLabel names the submit action for both shells' footers.
@@ -112,6 +112,7 @@ export function QueueFields({
         home={home}
         customPathTestId="queue-custom-workspace"
       />
+      <ModelSelect form={form} models={form.models} />
 
       {form.error && (
         <p className="error-text" role="alert">

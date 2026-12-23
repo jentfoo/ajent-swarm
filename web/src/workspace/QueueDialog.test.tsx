@@ -8,6 +8,7 @@ import { attachPacing } from './useQueueFollowForm'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
+import type { ModelState } from '../api/types'
 
 // The follow-up dialog's contract with the wire: submit launches a fresh
 // session into the picked directory, then chains it behind the parent with
@@ -17,6 +18,15 @@ import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
 const PARENT = '01PARENTSESSION00000A'
 const CHILD = '01CHILDSESSION00000B'
 const WORKSPACE = '/repo/parent'
+
+const model = (key: string, short: string): ModelState => ({
+  key,
+  short,
+  window: 0,
+  caps: { reasoning: false, images: false, parallelToolCalls: false },
+})
+
+const REGISTRY = [model('a/sonnet', 'sonnet'), model('a/haiku', 'haiku')]
 
 // retries still count attempts, only the real 100ms re-ask gaps shrink out
 attachPacing.retryMs = 1
@@ -44,7 +54,7 @@ describe('QueueDialog', () => {
         bodies.push({ url: path, method, body: init?.body ? String(init.body) : undefined })
         if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
         if (path === '/api/saved-sessions') return Response.json([])
-        if (path === '/api/models/options') return Response.json([])
+        if (path === '/api/models/options') return Response.json(REGISTRY)
         if (path === '/api/attention') return Response.json([])
         if (path === '/api/sessions' && method === 'GET')
           return Response.json([
@@ -218,6 +228,32 @@ describe('QueueDialog', () => {
     expect(chainBody.stopParent).toBeUndefined()
     // launch lands first, the chain create names its session id
     expect(bodies.indexOf(launch!)).toBeLessThan(bodies.indexOf(create!))
+  })
+
+  it('launches the follow-up with the picked model', async () => {
+    const user = userEvent.setup()
+    renderDialog()
+    await open()
+
+    const select = screen.getByLabelText('Model')
+    expect(select).toHaveValue('')
+    // the fetched registry lists beside the default entry once it lands
+    await screen.findByRole('option', { name: 'sonnet' })
+    expect([...select.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+      'ajent default',
+      'sonnet',
+      'haiku',
+    ])
+    await user.selectOptions(select, 'a/sonnet')
+
+    await user.type(screen.getByLabelText(/Session start prompt/), 'pick it up')
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    const launch = bodies.find((b) => b.url === '/api/sessions' && b.method === 'POST')!
+    expect(JSON.parse(launch.body!).model).toBe('a/sonnet')
   })
 
   it('names the follow-up before the chain create', async () => {

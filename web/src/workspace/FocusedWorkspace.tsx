@@ -163,7 +163,13 @@ export default function FocusedWorkspace() {
       ),
     ]
   }, [roster, selection.selectedKeys])
-  const [cursorId, setCursorId] = useState<string | null>(selected ?? rows[0]?.sessionId ?? null)
+  // the keyboard cursor names one exact instance: twin rows share a session
+  // id, so the pid keeps j/k advancing through them one row at a time. While
+  // it has not moved it rests on the selected session's row, so a reload
+  // re-lands it on the viewed session once the roster commits.
+  const [cursorKey, setCursorKey] = useState<string | null>(null)
+  const activeKey =
+    cursorKey ?? rowKeys[rows.findIndex((item) => item.sessionId === selected)] ?? null
   // the cursor outline is a keyboard affordance: a pointer click moves the
   // cursor without leaving an accent outline that reads like a selection
   const [cursorByKeyboard, setCursorByKeyboard] = useState(true)
@@ -171,11 +177,8 @@ export default function FocusedWorkspace() {
   // The cursor follows reality through the rows: a row no longer listed
   // (acked, exited) snaps the cursor to the first one, and the selected
   // session stays selected -- the open view never navigates or clears.
-  const cursorIndex = Math.max(
-    0,
-    rows.findIndex((r) => r.sessionId === cursorId),
-  )
-  const cursor = rows[cursorIndex]?.sessionId ?? null
+  const cursorIndex = activeKey === null ? 0 : Math.max(0, rowKeys.indexOf(activeKey))
+  const cursor = rowKeys[cursorIndex] ?? null
 
   const railRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
@@ -240,15 +243,15 @@ export default function FocusedWorkspace() {
   }, [handoffTick, selected, focusOpenSession])
 
   const open = useCallback(
-    (sessionId: string, keyboard = false) => {
-      selectFocusedSession(sessionId)
-      setCursorId(sessionId)
+    (item: AttentionItem, keyboard = false) => {
+      selectFocusedSession(item.sessionId)
+      setCursorKey(instanceKey(item.sessionId, item.pid))
       setCursorByKeyboard(keyboard)
       if (!keyboard) {
         pendingFocusRef.current = null // pointer selection never moves focus
         return
       }
-      pendingFocusRef.current = sessionId
+      pendingFocusRef.current = item.sessionId
       // re-arming on every keyboard open, same row included, so the effect
       // above owns each attempt
       setHandoffTick((t) => t + 1)
@@ -259,18 +262,18 @@ export default function FocusedWorkspace() {
   useWorkspaceKeys({
     onNext: () => {
       setCursorByKeyboard(true)
-      setCursorId(rows[Math.min(cursorIndex + 1, rows.length - 1)]?.sessionId ?? null)
+      setCursorKey(rowKeys[Math.min(cursorIndex + 1, rows.length - 1)] ?? null)
     },
     onPrevious: () => {
       setCursorByKeyboard(true)
-      setCursorId(rows[Math.max(cursorIndex - 1, 0)]?.sessionId ?? null)
+      setCursorKey(rowKeys[Math.max(cursorIndex - 1, 0)] ?? null)
     },
     // the workspace Enter is keyboard activation: it hands focus over too
     onOpen: () => {
       const item = rows[cursorIndex]
       if (!item) return
       selection.pick(instanceKey(item.sessionId, item.pid))
-      open(item.sessionId, true)
+      open(item, true)
     },
     onReview: () => {
       setCursorByKeyboard(true)
@@ -279,7 +282,7 @@ export default function FocusedWorkspace() {
     },
     onDigit: (position) => {
       setCursorByKeyboard(true)
-      setCursorId(rows[position - 1]?.sessionId ?? cursor)
+      setCursorKey(rowKeys[position - 1] ?? cursor)
     },
     // Escape reaches here only when the viewed session claimed nothing: an
     // interrupt wins first, otherwise the rail row takes the caret
@@ -316,7 +319,8 @@ export default function FocusedWorkspace() {
 
   const renderRow = (item: AttentionItem, pos: GroupStackPos | undefined) => {
     const key = instanceKey(item.sessionId, item.pid)
-    const isCursor = item.sessionId === cursor
+    // the cursor rides the instance key, so twin rows never share one outline
+    const isCursor = key === cursor
     const isSelected = item.sessionId === selected
     const picked = selection.isSelected(key)
     // the stored swarm title leads, its workspace path sits below in small
@@ -398,7 +402,7 @@ export default function FocusedWorkspace() {
             return
           }
           selection.pick(key)
-          open(item.sessionId)
+          open(item)
         }}
         onContextMenu={(ev) => {
           if (!ev.currentTarget.contains(ev.target as Node)) return
@@ -419,7 +423,7 @@ export default function FocusedWorkspace() {
           if (ev.key !== 'Enter' && ev.key !== ' ') return
           ev.preventDefault()
           selection.pick(key)
-          open(item.sessionId, true)
+          open(item, true)
         }}
       >
         <span className="rail-top">

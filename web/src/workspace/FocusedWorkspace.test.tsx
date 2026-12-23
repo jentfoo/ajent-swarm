@@ -192,6 +192,14 @@ describe('FocusedWorkspace', () => {
     return [...rail().querySelectorAll<HTMLElement>('[data-session-id]')]
   }
 
+  // Row indexes wearing the keyboard cursor outline: twins share a session
+  // id, so the position names the exact instance holding it.
+  function cursorPositions(): number[] {
+    return railRows()
+      .map((row, i) => (row.getAttribute('data-cursor') === 'true' ? i : -1))
+      .filter((i) => i >= 0)
+  }
+
   // The hosted session's header label, what "opened in the main pane" means:
   // every live session keeps a stream subscription now, so frames say nothing
   // about selection.
@@ -1404,5 +1412,56 @@ describe('FocusedWorkspace', () => {
     expect(railRows()[0].getAttribute('data-cursor')).toBe('true')
     await user.keyboard('jjjjj')
     expect(railRows()[3].getAttribute('data-cursor')).toBe('true')
+  })
+
+  it('walks the cursor across twin rows one outline at a time', async () => {
+    // two live instances share one session id: the cursor rides the pid, so
+    // j advances onto the second twin instead of collapsing onto the first
+    attention = [...attentionRows(), { ...attentionRows()[2], pid: 9 }]
+    renderFocused()
+    await openSocket()
+    expect(railRows().map((row) => row.dataset.sessionId)).toEqual([REVIEW, DIALOG, WORKER, WORKER])
+
+    const user = userEvent.setup()
+    await user.keyboard('jj') // review -> dialog -> first worker twin
+    expect(cursorPositions()).toEqual([2])
+    await user.keyboard('j') // onto the second twin, the same session id
+    expect(cursorPositions()).toEqual([3])
+    await user.keyboard('j') // the rail end clamps
+    expect(cursorPositions()).toEqual([3])
+
+    // Enter picks the cursor row's exact instance, never its twin
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(mainHeading().textContent).toContain('worker session'))
+    expect(railRows()[3]).toHaveAttribute('aria-pressed', 'true')
+    expect(railRows()[2]).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  it('moves the cursor onto a clicked twin alone', async () => {
+    attention = [...attentionRows(), { ...attentionRows()[2], pid: 9 }]
+    renderFocused()
+    await openSocket()
+
+    const user = userEvent.setup()
+    await user.click(railRows()[3]) // the second twin, same session id
+    expect(cursorPositions()).toEqual([3])
+
+    // k steps back across the twin boundary onto the other instance
+    await user.keyboard('k')
+    expect(cursorPositions()).toEqual([2])
+  })
+
+  it('rests the cursor on the selected session after a reload', async () => {
+    localStorage.setItem(
+      'swarm.workspace.v1',
+      JSON.stringify({ focused: { selectedSessionId: DIALOG } }),
+    )
+    renderFocused()
+
+    // the cursor waits on the viewed session's row, not the rail's first; the
+    // hosted dialog session's header repeats its name, so the wait reads the
+    // rows instead of the text
+    await waitFor(() => expect(railRows()).toHaveLength(3))
+    expect(cursorPositions()).toEqual([1])
   })
 })

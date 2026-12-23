@@ -32,7 +32,8 @@ func TestRetention(t *testing.T) {
 		}
 		require.NoError(t, os.Mkdir(filepath.Join(dir, "500.dir.log"), 0o700))
 
-		pruneChildLogs(dir, time.Now().Add(-30*time.Minute), testLogger())
+		nothingHeld := func(string) bool { return false }
+		pruneChildLogs(dir, time.Now().Add(-30*time.Minute), nothingHeld, testLogger())
 
 		assert.FileExists(t, fresh)
 		assert.NoFileExists(t, stale)
@@ -40,6 +41,32 @@ func TestRetention(t *testing.T) {
 		assert.FileExists(t, freshArchive)
 		assert.NoFileExists(t, nested)
 		assert.DirExists(t, filepath.Join(dir, "500.dir.log"))
+	})
+
+	t.Run("prune_spares_live_child_logs", func(t *testing.T) {
+		dir := t.TempDir()
+		held := filepath.Join(dir, "4242.log") // a live child idle past the cutoff
+		archive := filepath.Join(dir, "4242.log.3")
+		bound := filepath.Join(dir, "01LIVELOG000000001-5152.log")
+		gone := filepath.Join(dir, "77.log") // its child exited long ago
+		goneArchive := filepath.Join(dir, "77.log.1")
+		old := time.Now().Add(-time.Hour)
+		for _, path := range []string{held, archive, bound, gone, goneArchive} {
+			require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+			require.NoError(t, os.Chtimes(path, old, old))
+		}
+		heldNames := func(name string) bool {
+			return name == "4242.log" || name == "4242.log.3" ||
+				name == "01LIVELOG000000001-5152.log"
+		}
+
+		pruneChildLogs(dir, time.Now().Add(-30*time.Minute), heldNames, testLogger())
+
+		assert.FileExists(t, held)
+		assert.FileExists(t, archive) // a live child's rotation archives stay too
+		assert.FileExists(t, bound)
+		assert.NoFileExists(t, gone)
+		assert.NoFileExists(t, goneArchive)
 	})
 
 	t.Run("rotate_child_logs_over_cap", func(t *testing.T) {

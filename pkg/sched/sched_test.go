@@ -44,6 +44,7 @@ type fakeRunner struct {
 	blockLaunch    chan struct{}        // set: Launch blocks until closed, per call
 	busyAt         map[string]time.Time // provider -> scripted activity moment
 	floors         map[string]time.Time // release floors, folded into busy at
+	heldLog        func(string) bool    // log names HoldsLog reports as still held
 }
 
 // fakeSub is one subscription the fake served: tests drive its sink and drop
@@ -119,6 +120,13 @@ func (f *fakeRunner) NoteRelease(provider string) {
 	if now := time.Now(); now.After(f.floors[provider]) {
 		f.floors[provider] = now
 	}
+}
+
+// HoldsLog answers through the scripted probe, nothing held by default.
+func (f *fakeRunner) HoldsLog(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.heldLog != nil && f.heldLog(name)
 }
 
 func newFakeRunner() *fakeRunner {
@@ -1003,5 +1011,30 @@ func TestScheduler(t *testing.T) {
 			assert.Contains(t, prompt, "Pre-run command `pwd` succeeded")
 			assert.Contains(t, prompt, wd)
 		})
+	})
+}
+
+func TestSweep(t *testing.T) {
+	t.Parallel()
+
+	t.Run("spares_live_child_logs", func(t *testing.T) {
+		dir := t.TempDir()
+		h := newHarness(t, func(o *Options) {
+			o.RetentionDays = 7
+			o.ChildrenDir = dir
+		})
+		held := filepath.Join(dir, "4242.log") // a live child idle past the cutoff
+		gone := filepath.Join(dir, "77.log")   // its child exited long ago
+		old := time.Now().AddDate(0, 0, -30)
+		for _, path := range []string{held, gone} {
+			require.NoError(t, os.WriteFile(path, []byte("x"), 0o600))
+			require.NoError(t, os.Chtimes(path, old, old))
+		}
+		h.runner.heldLog = func(name string) bool { return name == "4242.log" }
+
+		h.sched.sweep()
+
+		assert.FileExists(t, held)
+		assert.NoFileExists(t, gone)
 	})
 }

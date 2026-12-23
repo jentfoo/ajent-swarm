@@ -405,6 +405,22 @@ func (m *Manager) persistChild(rec ChildRecord) {
 	}
 }
 
+// HoldsLog reports whether name, a base name of the children log directory,
+// is a running child's captured log: its live file or one of its rotation
+// archives. A child's exit frees its log and the file ages out under
+// retention.
+func (m *Manager) HoldsLog(name string) bool {
+	// an archive stands for the live log it was cut from
+	if base, rest, _ := strings.Cut(name, ".log"); rest != "" {
+		name = base + ".log"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.ContainsFunc(bulk.MapValuesSlice(m.children), func(cp *childProc) bool {
+		return cp.rec.ExitedAt.IsZero() && filepath.Base(cp.rec.LogPath) == name
+	})
+}
+
 // publishChildEvent fans one lifecycle frame out to a session's viewers.
 func (m *Manager) publishChildEvent(sessionID string, frame ChildFrame) {
 	if a := m.route(sessionID); a != nil {

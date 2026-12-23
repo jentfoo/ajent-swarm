@@ -13,15 +13,19 @@ import (
 )
 
 // pruneChildLogs removes captured child logs older than the retention cutoff.
-// Live children keep appending, so their files stay fresh and survive, a log
-// that vanished already is not an error. Directories are left alone.
-func pruneChildLogs(dir string, cutoff time.Time, log *slog.Logger) {
+// A live child keeps its log however long it has been quiet, archives
+// included: held reports whether a name belongs to a child still running. A
+// log that vanished already is not an error. Directories are left alone.
+func pruneChildLogs(dir string, cutoff time.Time, held func(name string) bool, log *slog.Logger) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return // no children captured yet
 	}
 	stale := bulk.SliceFilter(func(e os.DirEntry) bool {
 		if e.IsDir() || !isChildLog(e.Name()) {
+			return false
+		}
+		if held(e.Name()) {
 			return false
 		}
 		info, err := e.Info()

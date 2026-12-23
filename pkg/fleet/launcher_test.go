@@ -1599,6 +1599,38 @@ func TestDropChild(t *testing.T) {
 	})
 }
 
+func TestHoldsLog(t *testing.T) {
+	t.Parallel()
+
+	m := New(Options{Log: testLogger()})
+	seedChild(m, ChildRecord{PID: 4242, LogPath: "/state/children/4242.log"})
+	seedChild(m, ChildRecord{
+		PID: 5152, SessionID: "01HOLDSLOG000000001",
+		LogPath: "/state/children/01HOLDSLOG000000001-5152.log",
+	})
+	// a spawn temp keeps the record's own name, the rename to the pid failed
+	seedChild(m, ChildRecord{PID: 9797, LogPath: "/state/children/spawn-31415.log"})
+	seedChild(m, ChildRecord{PID: 6363, LogPath: "/state/children/6363.log", ExitedAt: time.Now()})
+	seedChild(m, ChildRecord{PID: 8686}) // running with no captured log
+	m.externals[7575] = ChildRecord{PID: 7575}
+
+	t.Run("live_names", func(t *testing.T) {
+		assert.True(t, m.HoldsLog("4242.log"))
+		assert.True(t, m.HoldsLog("4242.log.2")) // rotation archives stay too
+		assert.True(t, m.HoldsLog("01HOLDSLOG000000001-5152.log"))
+		assert.True(t, m.HoldsLog("01HOLDSLOG000000001-5152.log.1"))
+		assert.True(t, m.HoldsLog("spawn-31415.log")) // held by its record, not its digits
+	})
+
+	t.Run("exited_foreign_and_unknown", func(t *testing.T) {
+		assert.False(t, m.HoldsLog("6363.log"))
+		assert.False(t, m.HoldsLog("6363.log.1"))
+		assert.False(t, m.HoldsLog("77.log"))
+		assert.False(t, m.HoldsLog("nested.log"))
+		assert.False(t, m.HoldsLog("7575.log")) // externals hold no captured log
+	})
+}
+
 func TestEmptyRunProof(t *testing.T) {
 	m := New(Options{Log: testLogger()})
 	rec := ChildRecord{PID: 4242, SessionID: "01EMPTYRUN00000001"}

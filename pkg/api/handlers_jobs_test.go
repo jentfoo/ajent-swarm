@@ -61,6 +61,9 @@ func (r *scriptRunner) ProviderBusyAt(string) time.Time { return time.Time{} }
 func (r *scriptRunner) ClaimRelease(string, time.Duration) bool { return true }
 func (r *scriptRunner) NoteRelease(string)                      {}
 
+// HoldsLog answers nothing held: no API test keeps a child alive past cutoff.
+func (r *scriptRunner) HoldsLog(string) bool { return false }
+
 func (r *scriptRunner) Submit(_ context.Context, _ string, params ctl.SubmitParams) error {
 	r.mu.Lock()
 	r.pendingID = params.PendingID // remembered for a later subscription's replay

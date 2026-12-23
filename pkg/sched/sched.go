@@ -417,7 +417,7 @@ func (s *Scheduler) sweep() time.Time {
 			s.log.Info("pruned run history", "count", n)
 		}
 		if s.opts.ChildrenDir != "" && !cutoff.IsZero() {
-			pruneChildLogs(s.opts.ChildrenDir, cutoff, s.log)
+			pruneChildLogs(s.opts.ChildrenDir, cutoff, s.runner.HoldsLog, s.log)
 		}
 	}
 	return time.Now().Add(sweepEvery)

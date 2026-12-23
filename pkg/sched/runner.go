@@ -68,6 +68,7 @@ func jobIdleWindow(j store.Job) time.Duration {
 // ClaimRelease hands out a provider's idle points one release at a time,
 // NoteRelease marks releases that did not gate on idleness, and both surface
 // through ProviderBusyAt until the released turn reports facts of its own.
+// HoldsLog answers which captured child logs retention must spare.
 type Runner interface {
 	Launch(ctx context.Context, req fleet.LaunchRequest) (fleet.LaunchResult, error)
 	Submit(ctx context.Context, sessionID string, params ctl.SubmitParams) error
@@ -80,6 +81,7 @@ type Runner interface {
 	ProviderBusyAt(provider string) time.Time
 	ClaimRelease(provider string, window time.Duration) bool
 	NoteRelease(provider string)
+	HoldsLog(name string) bool
 }
 
 // The manager satisfies the runner surface.

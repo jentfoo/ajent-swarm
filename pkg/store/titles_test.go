@@ -82,6 +82,30 @@ func TestSessionTitles(t *testing.T) {
 		assert.Len(t, titles["01A"], maxTitleRunes)
 	})
 
+	t.Run("clip_on_whitespace_trims", func(t *testing.T) {
+		st := newTestStore(t)
+
+		// clips landing inside whitespace runs must come back trimmed, fleet's
+		// cache writes through and reloads these values
+		for _, tc := range []struct {
+			name  string
+			title string
+			want  string
+		}{
+			{"trailing", strings.Repeat("a", maxTitleRunes-1) + "   " + strings.Repeat("b", 30), strings.Repeat("a", maxTitleRunes-1)},
+			{"leading", "   " + strings.Repeat("a", maxTitleRunes+10), strings.Repeat("a", maxTitleRunes-3)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				require.NoError(t, st.SetSessionTitle(t.Context(), "01A", tc.title))
+
+				title, ok, err := st.SessionTitle(t.Context(), "01A")
+				require.NoError(t, err)
+				require.True(t, ok)
+				assert.Equal(t, tc.want, title)
+			})
+		}
+	})
+
 	t.Run("requires_id", func(t *testing.T) {
 		st := newTestStore(t)
 

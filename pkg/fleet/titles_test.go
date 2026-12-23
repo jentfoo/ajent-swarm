@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -139,6 +140,35 @@ func TestTitles(t *testing.T) {
 		// oversized titles clip instead of poisoning rows
 		require.NoError(t, m.SetTitle(ctx, "01A", string(make([]rune, maxTitleRunes+10))))
 		assert.Len(t, store.snapshot()["01A"], maxTitleRunes)
+	})
+
+	t.Run("cached_clip_matches_stored", func(t *testing.T) {
+		store := newTitleMemStore()
+		m := New(Options{Log: testLogger(), TitleStore: store})
+		ctx := t.Context()
+
+		// clips landing inside whitespace runs are the trap: the cache must hold
+		// the trimmed value the store keeps, or a restart would change the title
+		title := strings.Repeat("a", maxTitleRunes-1) + "   " + strings.Repeat("b", 30)
+		require.NoError(t, m.SetTitle(ctx, "01A", title))
+
+		want := strings.Repeat("a", maxTitleRunes-1)
+		assert.Equal(t, want, m.titleFor("01A"))
+		assert.Equal(t, want, store.snapshot()["01A"])
+
+		// leading spaces must reach the clip like the store's own, not be
+		// trimmed away before it: the row keeps fewer runes than the input
+		title = "   " + strings.Repeat("a", maxTitleRunes+10)
+		require.NoError(t, m.SetTitle(ctx, "01A", title))
+		want = strings.Repeat("a", maxTitleRunes-3)
+		assert.Equal(t, want, m.titleFor("01A"))
+		assert.Equal(t, want, store.snapshot()["01A"])
+
+		// a restart reloads the stored row, the displayed title must not move
+		m2 := New(Options{Log: testLogger(), TitleStore: store})
+		m2.Start(t.Context())
+		t.Cleanup(m2.Stop)
+		assert.Equal(t, want, m2.titleFor("01A"))
 	})
 }
 

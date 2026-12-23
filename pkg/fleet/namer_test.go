@@ -49,6 +49,34 @@ func TestSanitizeSessionTitle(t *testing.T) {
 	}
 }
 
+func TestClipRunes(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   string
+		n    int
+		want string
+	}{
+		{"short_title_unchanged", "fix login flow", 120, "fix login flow"},
+		{"trims_surrounding_whitespace", "  padded  ", 120, "padded"},
+		{"clips_to_max", strings.Repeat("a", 130), 120, strings.Repeat("a", 120)},
+		// the clip lands inside a whitespace run: whatever the store trims off
+		// its own clip, the cache must trim too
+		{"clip_on_whitespace_trims", strings.Repeat("a", 119) + "   tail", 120, strings.Repeat("a", 119)},
+		// leading spaces reach the store's clip: trimming first would cache
+		// more runes than the row keeps
+		{"leading_whitespace_in_clip", "   " + strings.Repeat("a", 130), 120, strings.Repeat("a", 117)},
+		{"counts_runes_not_bytes", strings.Repeat("é", 130), 120, strings.Repeat("é", 120)},
+		{"whitespace_only_empties", "   ", 120, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, clipRunes(tc.in, tc.n))
+		})
+	}
+}
+
 func TestNamer(t *testing.T) {
 	t.Run("titles_from_first_prompt", func(t *testing.T) {
 		store := newTitleMemStore()

@@ -104,10 +104,10 @@ func (m *Manager) setTitleIfUnset(ctx context.Context, sessionID, title string) 
 	return true, nil
 }
 
-// writeStoredTitle writes one display title through to the store and cache.
-// An empty title records a clear, kept in the cache so the namer reads the
-// session as touched. titlesWriteMu must be held: the check that chose this
-// write read the same serialized state.
+// writeStoredTitle writes one display title through to the store and cache
+// as one normalized value. An empty title records a clear, kept in the cache
+// so the namer reads the session as touched. titlesWriteMu must be held: the
+// check that chose this write read the same serialized state.
 func (m *Manager) writeStoredTitle(wctx context.Context, sessionID, title string) error {
 	title = clipRunes(title, maxTitleRunes)
 	if err := m.titleStore.SetSessionTitle(wctx, sessionID, title); err != nil {

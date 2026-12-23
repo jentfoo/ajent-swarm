@@ -195,12 +195,12 @@ func sanitizeSessionTitle(s string) string {
 	return ""
 }
 
-// clipRunes bounds s to at most n runes.
+// clipRunes bounds s to at most n runes, then trims, mirroring the store's
+// SetSessionTitle so the cache always holds the value the row keeps.
 func clipRunes(s string, n int) string {
-	t := strings.TrimSpace(s)
-	runes := []rune(t)
+	runes := []rune(s)
 	if len(runes) > n {
-		return string(runes[:n])
+		runes = runes[:n]
 	}
-	return t
+	return strings.TrimSpace(string(runes))
 }

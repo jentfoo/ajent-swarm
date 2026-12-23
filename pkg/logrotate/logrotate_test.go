@@ -85,6 +85,29 @@ func TestWriter(t *testing.T) {
 		assert.NoFileExists(t, path+".2")
 	})
 
+	t.Run("writer_trims_stray_archives", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "swarm.log")
+		// leftovers from an earlier larger backup count
+		require.NoError(t, os.WriteFile(path+".4", []byte("stale"), 0o600))
+
+		w, err := NewWriter(path, 40, 2)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = w.Close() })
+
+		line := strings.Repeat("a", 16) + "\n"
+		for i := 0; i < 8; i++ {
+			_, err = w.Write([]byte(line))
+			require.NoError(t, err)
+		}
+
+		// rotation removes the stray and the count stays bounded
+		assert.NoFileExists(t, path+".4")
+		assert.NoFileExists(t, path+".3")
+		one, err := os.ReadFile(path + ".1")
+		require.NoError(t, err)
+		assert.NotEmpty(t, one)
+	})
+
 	t.Run("writer_recovers_after_failed_shift", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "swarm.log")
@@ -288,6 +311,40 @@ func TestShiftArchives(t *testing.T) {
 		assert.NoFileExists(t, path+".1")
 		assert.NoFileExists(t, path+".3")
 	})
+
+	t.Run("trims_archives_beyond_backups", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "child.log")
+		require.NoError(t, os.WriteFile(path+".1", []byte("newest"), 0o600))
+		require.NoError(t, os.WriteFile(path+".2", []byte("older"), 0o600))
+		require.NoError(t, os.WriteFile(path+".5", []byte("stray"), 0o600))
+		require.NoError(t, os.WriteFile(path+".bak", []byte("keep"), 0o600))
+
+		require.NoError(t, shiftArchives(path, 2))
+
+		// the stray slot goes even though no shift ever moves into it, while
+		// unnumbered siblings are not mistaken for archives
+		assert.NoFileExists(t, path+".5")
+		got, err := os.ReadFile(path + ".bak")
+		require.NoError(t, err)
+		assert.Equal(t, "keep", string(got))
+		got, err = os.ReadFile(path + ".2")
+		require.NoError(t, err)
+		assert.Equal(t, "newest", string(got))
+	})
+
+	t.Run("stray_directory_left_alone", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "child.log")
+		require.NoError(t, os.WriteFile(path+".1", []byte("newest"), 0o600))
+		require.NoError(t, os.Mkdir(path+".7", 0o700))
+
+		require.NoError(t, shiftArchives(path, 1))
+
+		// a directory parked at a stray slot neither errors nor blocks the drop
+		assert.NoFileExists(t, path+".1")
+		info, err := os.Stat(path + ".7")
+		require.NoError(t, err)
+		assert.True(t, info.IsDir())
+	})
 }
 
 func TestTruncateRotate(t *testing.T) {
@@ -341,6 +398,24 @@ func TestTruncateRotate(t *testing.T) {
 		live, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Empty(t, live)
+	})
+
+	t.Run("trims_archives_beyond_backups", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "child.log")
+		require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("n", 40)), 0o600))
+		require.NoError(t, os.WriteFile(path+".1", []byte("first"), 0o600))
+		require.NoError(t, os.WriteFile(path+".5", []byte("stale"), 0o600))
+
+		require.NoError(t, TruncateRotate(path, 16, 2))
+
+		// the stray slot is dropped while normal shifting still holds
+		assert.NoFileExists(t, path+".5")
+		got, err := os.ReadFile(path + ".1")
+		require.NoError(t, err)
+		assert.Equal(t, strings.Repeat("n", 40), string(got))
+		got, err = os.ReadFile(path + ".2")
+		require.NoError(t, err)
+		assert.Equal(t, "first", string(got))
 	})
 
 	t.Run("one_backup_replaces_archive", func(t *testing.T) {

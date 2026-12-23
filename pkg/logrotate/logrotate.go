@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -194,12 +196,15 @@ func archivePath(path string, n int) string {
 	return path + "." + strconv.Itoa(n)
 }
 
-// shiftArchives drops the oldest archive and moves each remaining one up a
-// slot, leaving archive slot 1 free for the current file. Missing archives are
-// skipped.
+// shiftArchives trims archives beyond the retention slots, drops the oldest
+// archive and moves each remaining one up a slot, leaving archive slot 1 free
+// for the current file. Missing archives are skipped.
 func shiftArchives(path string, backups int) error {
 	if backups <= 0 {
 		return nil
+	}
+	if err := trimArchives(path, backups); err != nil {
+		return err
 	}
 	// the oldest archive has no higher slot to move into, drop it
 	if err := os.Remove(archivePath(path, backups)); err != nil && !os.IsNotExist(err) {
@@ -208,6 +213,31 @@ func shiftArchives(path string, backups int) error {
 	for i := backups - 1; i >= 1; i-- {
 		from, to := archivePath(path, i), archivePath(path, i+1)
 		if err := os.Rename(from, to); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("shift log archives %s: %w", path, err)
+		}
+	}
+	return nil
+}
+
+// trimArchives removes numbered archives past the retention slots, left behind
+// by a lowered backup count or created outside this package. Directories are
+// skipped so a stray one cannot wedge rotation.
+func trimArchives(path string, backups int) error {
+	dir, prefix := filepath.Dir(path), filepath.Base(path)+"."
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("shift log archives %s: %w", path, err)
+	}
+	for _, entry := range entries {
+		rest, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok || entry.IsDir() {
+			continue
+		}
+		n, err := strconv.Atoi(rest)
+		if err != nil || n <= backups {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("shift log archives %s: %w", path, err)
 		}
 	}

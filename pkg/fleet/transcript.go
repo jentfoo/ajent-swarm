@@ -58,14 +58,7 @@ func (m *Manager) SavedSessions() ([]SavedSession, error) {
 	m.mu.Lock()
 	live := bulk.SliceToSetBy(func(key actorKey) string { return key.sessionID },
 		bulk.MapKeysSlice(m.actors))
-	// the newest child row per session carries the launch options
-	prefixes := make(map[string]string)
-	for _, cp := range m.children {
-		if cp.rec.SessionID == "" || cp.rec.CommandPrefix == "" {
-			continue
-		}
-		prefixes[cp.rec.SessionID] = cp.rec.CommandPrefix
-	}
+	launches := newestLaunch(bulk.MapValuesSlice(m.children))
 	m.mu.Unlock()
 	out := make([]SavedSession, 0, len(rows))
 	for _, row := range rows {
@@ -80,7 +73,7 @@ func (m *Manager) SavedSessions() ([]SavedSession, error) {
 			Target:        target,
 			Workspace:     row.Workspace,
 			Model:         row.Model,
-			CommandPrefix: prefixes[row.ID],
+			CommandPrefix: launches[row.ID].CommandPrefix,
 			StartedMs:     unixMilli(row.Started),
 			UpdatedMs:     unixMilli(row.Updated),
 			Messages:      row.Messages,
@@ -90,6 +83,36 @@ func (m *Manager) SavedSessions() ([]SavedSession, error) {
 		})
 	}
 	return out, nil
+}
+
+// newestLaunch maps session id -> the newest child launch recorded for it,
+// empty prefixes included: the newest row describes how the session
+// relaunches. Rows without a session never name a listing row.
+func newestLaunch(cps []*childProc) map[string]ChildRecord {
+	newest := make(map[string]ChildRecord, len(cps))
+	for _, cp := range cps {
+		rec := cp.rec
+		if rec.SessionID == "" {
+			continue
+		}
+		if cur, ok := newest[rec.SessionID]; !ok || launchNewer(rec, cur) {
+			newest[rec.SessionID] = rec
+		}
+	}
+	return newest
+}
+
+// launchNewer reports whether rec launched after cur: StartedAt decides, the
+// store id breaks same-instant rows and pid the id-less ones, so map order
+// never decides the winner.
+func launchNewer(rec, cur ChildRecord) bool {
+	if d := rec.StartedAt.Compare(cur.StartedAt); d != 0 {
+		return d > 0
+	}
+	if rec.ID != cur.ID {
+		return rec.ID > cur.ID
+	}
+	return rec.PID > cur.PID
 }
 
 // SavedEntries reads one recorded transcript for offline browsing: the file

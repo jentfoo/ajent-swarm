@@ -197,6 +197,78 @@ func TestTranscript(t *testing.T) {
 	})
 }
 
+// savedListingStub answers a fixed listing, the injected twin of the session
+// store scan so listing tests never touch one.
+func savedListingStub(rows []session.Listed) func() ([]session.Listed, error) {
+	return func() ([]session.Listed, error) { return rows, nil }
+}
+
+func TestSavedSessions(t *testing.T) {
+	t.Parallel()
+
+	const sid = "01SAVEDPREFIX00000001"
+	listing := []session.Listed{{Info: session.Info{ID: sid, Path: "/h/sessions/w/saved.jsonl"}}}
+	base := time.Now()
+	tests := []struct {
+		name     string
+		children []ChildRecord
+		want     string
+	}{
+		{"newest_prefix_wins", []ChildRecord{
+			{PID: 101, SessionID: sid, CommandPrefix: "old", StartedAt: base.Add(-time.Minute)},
+			{PID: 102, SessionID: sid, CommandPrefix: "mid", StartedAt: base},
+			{PID: 103, SessionID: sid, CommandPrefix: "new", StartedAt: base.Add(time.Minute)},
+		}, "new"},
+		{"newest_empty_prefix_wins", []ChildRecord{
+			{PID: 101, SessionID: sid, CommandPrefix: "uv run", StartedAt: base},
+			{PID: 102, SessionID: sid, StartedAt: base.Add(time.Minute)},
+		}, ""},
+		{"same_instant_newer_id_wins", []ChildRecord{
+			{ID: 7, PID: 101, SessionID: sid, CommandPrefix: "older row", StartedAt: base},
+			{ID: 9, PID: 102, SessionID: sid, CommandPrefix: "newer row", StartedAt: base},
+		}, "newer row"},
+		{"sessionless_child_names_nothing", []ChildRecord{
+			{PID: 101, CommandPrefix: "uv run", StartedAt: base},
+		}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := New(Options{Log: testLogger(), SavedSessions: savedListingStub(listing)})
+			for _, rec := range tt.children {
+				seedChild(m, rec)
+			}
+
+			rows, err := m.SavedSessions()
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, tt.want, rows[0].CommandPrefix)
+		})
+	}
+}
+
+func TestLaunchNewer(t *testing.T) {
+	t.Parallel()
+
+	at := time.Now()
+	tests := []struct {
+		name string
+		rec  ChildRecord
+		cur  ChildRecord
+		want bool
+	}{
+		{"newer_start_time", ChildRecord{StartedAt: at.Add(time.Minute)}, ChildRecord{StartedAt: at}, true},
+		{"older_start_time", ChildRecord{StartedAt: at}, ChildRecord{StartedAt: at.Add(time.Minute)}, false},
+		{"same_time_higher_id", ChildRecord{StartedAt: at, ID: 9}, ChildRecord{StartedAt: at, ID: 7}, true},
+		{"same_time_lower_id", ChildRecord{StartedAt: at, ID: 7}, ChildRecord{StartedAt: at, ID: 9}, false},
+		{"idless_rows_break_by_pid", ChildRecord{StartedAt: at, PID: 200}, ChildRecord{StartedAt: at, PID: 100}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, launchNewer(tt.rec, tt.cur))
+		})
+	}
+}
+
 func writeTranscriptFixture(t *testing.T, path string, entries ...session.Entry) {
 	t.Helper()
 	var buf []byte

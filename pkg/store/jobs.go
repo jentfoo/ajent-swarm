@@ -610,14 +610,20 @@ func (s *Store) PruneAbandonedQueued(ctx context.Context) (PrunedQueued, error) 
 	return out, tx.Commit()
 }
 
-// PruneRuns deletes run rows older than cutoff and then keeps at most keepMax
-// of the newest, zero keepMax skips the count cap. A zero cutoff skips the age
-// prune. Returns how many rows went.
+// terminalRunFilter is the exclusion both PruneRuns passes carry: a live
+// row's watcher still writes it and the overlap checks still count it.
+const terminalRunFilter = `status NOT IN ` + liveRunStatuses
+
+// PruneRuns deletes terminal run rows older than cutoff and then keeps at
+// most keepMax of the newest terminal rows, zero keepMax skips the count cap.
+// A zero cutoff skips the age prune. Live rows never go, however old or far
+// past the cap. Returns how many rows went.
 func (s *Store) PruneRuns(ctx context.Context, cutoff time.Time, keepMax int) (int64, error) {
 	var total int64
 	if !cutoff.IsZero() {
 		res, err := s.db.ExecContext(ctx,
-			`DELETE FROM runs WHERE started_at < ?`, unixMilli(cutoff))
+			`DELETE FROM runs WHERE started_at < ? AND `+terminalRunFilter,
+			unixMilli(cutoff))
 		if err != nil {
 			return 0, fmt.Errorf("prune runs: %w", err)
 		}
@@ -626,7 +632,8 @@ func (s *Store) PruneRuns(ctx context.Context, cutoff time.Time, keepMax int) (i
 
 	if keepMax > 0 {
 		res, err := s.db.ExecContext(ctx, `DELETE FROM runs WHERE id IN (
-            SELECT id FROM runs ORDER BY id DESC LIMIT -1 OFFSET ?)`, keepMax)
+            SELECT id FROM runs WHERE `+terminalRunFilter+`
+            ORDER BY id DESC LIMIT -1 OFFSET ?)`, keepMax)
 		if err != nil {
 			return total, fmt.Errorf("prune runs: %w", err)
 		}

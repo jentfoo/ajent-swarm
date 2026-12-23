@@ -629,6 +629,78 @@ func TestJobs(t *testing.T) {
 		assert.Greater(t, runs[0].StartedAt, runs[1].StartedAt) // newest first
 	})
 
+	t.Run("prune_runs_spare_live", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		id, err := st.CreateJob(ctx, sampleJob("spared"))
+		require.NoError(t, err)
+		jobID := id
+
+		base := time.Unix(10000, 0)
+		mk := func(status string, started time.Time) int64 {
+			runID, err := st.BeginManualRun(ctx, jobID, false, 10, Run{JobID: &jobID,
+				Trigger: TriggerSchedule, Status: status, StartedAt: started})
+			require.NoError(t, err)
+			return runID
+		}
+		mk(RunOK, base.Add(-3*time.Hour))
+		running := mk(RunRunning, base.Add(-2*time.Hour))
+		mk(RunOK, base.Add(-time.Hour))
+		awaiting := mk(RunAwaitingInput, base.Add(-30*time.Minute))
+		mk(RunOK, base.Add(time.Hour))
+		mk(RunOK, base.Add(2*time.Hour))
+		live := mk(RunRunning, base.Add(3*time.Hour))
+
+		// the age prune takes only terminal rows, however old the live ones are
+		n, err := st.PruneRuns(ctx, base, 0)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2), n)
+
+		// the cap counts terminal rows only, live ones take no keep slot:
+		// the oldest remaining terminal row goes
+		n, err = st.PruneRuns(ctx, time.Time{}, 1)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), n)
+
+		runs, err := st.Runs(ctx, jobID, 100)
+		require.NoError(t, err)
+		require.Len(t, runs, 4)
+		assert.Equal(t, RunRunning, runs[0].Status) // the newest row, still live
+		assert.Nil(t, runs[0].FinishedAt)
+		assert.Equal(t, RunOK, runs[1].Status)
+		assert.Equal(t, RunAwaitingInput, runs[2].Status)
+		assert.Equal(t, RunRunning, runs[3].Status)
+
+		// the surviving live rows still count: skip-if-running refuses a new fire
+		_, err = st.BeginManualRun(ctx, jobID, true, 10, Run{JobID: &jobID,
+			Trigger: TriggerSchedule, Status: RunRunning, StartedAt: base.Add(4 * time.Hour)})
+		require.ErrorIs(t, err, ErrLiveRun)
+
+		// a later sweep still cannot take the live rows
+		n, err = st.PruneRuns(ctx, base.Add(4*time.Hour), 0)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), n)
+
+		// the watchers keep writing until their terminal outcome lands
+		for _, runID := range []int64{running, awaiting, live} {
+			run, err := st.RunByID(ctx, runID)
+			require.NoError(t, err)
+			fin := base.Add(5 * time.Hour)
+			run.Status = RunOK
+			run.FinishedAt = &fin
+			require.NoError(t, st.UpdateRun(ctx, run))
+		}
+
+		// settled rows are retention's to take again
+		n, err = st.PruneRuns(ctx, base.Add(6*time.Hour), 0)
+		require.NoError(t, err)
+		assert.Equal(t, int64(3), n)
+		runs, err = st.Runs(ctx, jobID, 100)
+		require.NoError(t, err)
+		assert.Empty(t, runs)
+	})
+
 	t.Run("run_roundtrip", func(t *testing.T) {
 		st := newTestStore(t)
 		ctx := t.Context()

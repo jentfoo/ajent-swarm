@@ -368,7 +368,7 @@ func (h *testHarness) runRows(jobID int64) []store.Run {
 	return rows
 }
 
-// waitForRun polls until one run of the job reached a terminal status.
+// waitForRun polls until one run of the job reached the status.
 func (h *testHarness) waitForRun(jobID int64, status string) store.Run {
 	h.t.Helper()
 	var hit store.Run
@@ -1036,5 +1036,52 @@ func TestSweep(t *testing.T) {
 
 		assert.FileExists(t, held)
 		assert.NoFileExists(t, gone)
+	})
+
+	t.Run("spares_live_run_rows", func(t *testing.T) {
+		gate := make(chan struct{})
+		release := sync.OnceFunc(func() { close(gate) })
+		h := newHarness(t, func(o *Options) {
+			o.RetentionDays = 7
+			o.RetentionMax = 2
+		})
+		h.runner.blockLaunch = gate
+
+		id := h.addJob("watched", func(j *store.Job) {
+			j.IntervalSeconds = 3600 // no second slot may race the sweep
+			slot := time.Now().Add(10 * time.Millisecond)
+			j.NextRunAt = &slot
+		})
+		h.start(t.Context())
+		t.Cleanup(release) // after start: closes before Stop unwinds
+		live := h.waitForRun(id, store.RunRunning)
+
+		// seeded history: one row past the cutoff and three fresh ones past
+		// the cap, so both prunes have something to take
+		jobID := id
+		old := time.Now().AddDate(0, 0, -30)
+		mk := func(started time.Time) {
+			_, err := h.store.BeginManualRun(h.t.Context(), jobID, false, 10,
+				store.Run{JobID: &jobID, Trigger: store.TriggerManual,
+					Status: store.RunOK, StartedAt: started})
+			require.NoError(t, err)
+		}
+		mk(old)
+		for range 3 {
+			mk(live.StartedAt)
+		}
+
+		h.sched.sweep()
+
+		// the watched run survives the sweep and still settles afterwards
+		runs := h.runRows(id)
+		require.Len(t, runs, 3)
+		assert.Equal(t, live.ID, runs[len(runs)-1].ID) // the oldest row, still live
+
+		release()
+		require.Eventually(t, func() bool {
+			run, err := h.store.RunByID(h.t.Context(), live.ID)
+			return err == nil && run.Status == store.RunOK
+		}, settleWindow, 10*time.Millisecond)
 	})
 }

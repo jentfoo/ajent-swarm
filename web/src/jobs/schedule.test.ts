@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   formatDuration,
   formatEvery,
+  formatSlot,
   formatTimestamp,
   intervalToSeconds,
   relativeTimestamp,
@@ -105,6 +106,45 @@ describe('scheduleSummary', () => {
   })
 })
 
+describe('formatSlot', () => {
+  const iso = '2026-11-06T14:00:00Z'
+
+  // the wall clock the runtime itself renders for a zone, so assertions hold
+  // in any viewer zone and locale
+  function slotFor(tz?: string): string {
+    return new Date(iso).toLocaleString(undefined, {
+      timeZone: tz,
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  }
+
+  it('renders a job-owned zone with its name riding along', () => {
+    expect(formatSlot(iso, 'Europe/Berlin')).toBe(`${slotFor('Europe/Berlin')} Europe/Berlin`)
+    expect(formatSlot(iso)).toBe(slotFor())
+    expect(formatSlot(iso, '')).toBe(slotFor())
+  })
+
+  it('trims a padded zone like the server does', () => {
+    expect(formatSlot(iso, '\tEurope/Berlin ')).toBe(`${slotFor('Europe/Berlin')} Europe/Berlin`)
+  })
+
+  it('falls back to the viewer zone for unknown zones', () => {
+    expect(formatSlot(iso, 'Europe/Ber')).toBe(formatSlot(iso))
+    expect(formatSlot(iso, 'Mars/Olympus')).toBe(formatSlot(iso))
+    // Go's LoadLocation stores "Local", the browser's Intl refuses it
+    expect(formatSlot(iso, 'Local')).toBe(formatSlot(iso))
+  })
+
+  it('passes missing and unreadable stamps through', () => {
+    expect(formatSlot(null)).toBe('unscheduled')
+    expect(formatSlot('not a date', 'UTC')).toBe('not a date UTC')
+  })
+})
+
 describe('formatTimestamp', () => {
   const iso = '2026-11-05T14:19:00Z'
 
@@ -142,6 +182,10 @@ describe('formatTimestamp', () => {
   it('falls back for missing stamps and passes unreadable ones through', () => {
     expect(formatTimestamp(undefined)).toBe('—')
     expect(formatTimestamp('not a date')).toBe('not a date')
+  })
+
+  it('falls back to the viewer zone for an unknown zone', () => {
+    expect(formatTimestamp(iso, 'Mars/Olympus')).toBe(formatTimestamp(iso))
   })
 })
 

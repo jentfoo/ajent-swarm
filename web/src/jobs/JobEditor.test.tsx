@@ -29,7 +29,8 @@ const storedJob: Job = {
   createdAt: '2026-11-01T00:00:00Z',
 }
 
-type PreviewReply = { times?: string[]; workspaceError?: string } | { code: number }
+type PreviewReply =
+  { times?: string[]; workspaceError?: string } | { code: number; message: string }
 
 let previewReply: PreviewReply
 const previewBodies: unknown[] = []
@@ -53,7 +54,7 @@ describe('JobEditor', () => {
           if ('code' in previewReply) {
             return Promise.resolve(
               Response.json(
-                { error: 'invalid_request', message: 'daily time must be HH:MM' },
+                { error: 'invalid_request', message: previewReply.message },
                 { status: previewReply.code },
               ),
             )
@@ -157,7 +158,7 @@ describe('JobEditor', () => {
 
   it('shows scheduling refusals from the backend', async () => {
     vi.useFakeTimers()
-    previewReply = { code: 400 }
+    previewReply = { code: 400, message: 'daily time must be HH:MM' }
     renderEditor({ job: storedJob })
     await settlePreview()
 
@@ -185,9 +186,36 @@ describe('JobEditor', () => {
     expect(screen.getByTestId('schedule-preview')).toBeInTheDocument()
   })
 
+  it('previews through a half-typed timezone and shows the refusal', async () => {
+    vi.useFakeTimers()
+    previewReply = { times: ['2026-11-07T09:00:00Z'] }
+    renderEditor({ job: storedJob })
+    await settlePreview()
+    expect(screen.getByTestId('schedule-preview')).toBeInTheDocument()
+
+    // a half-typed zone leaves the stale slots mounted until the backend
+    // rules, rendering them must not crash the form mid-edit
+    fireEvent.change(screen.getByLabelText(/Timezone/), { target: { value: 'Europe/Ber' } })
+    expect(screen.getByTestId('schedule-preview')).toBeInTheDocument()
+
+    // the draft still asks the backend, whose refusal names the zone
+    previewReply = { code: 400, message: 'unknown timezone "Europe/Ber"' }
+    await settlePreview()
+    expect(previewBodies[1]).toMatchObject({ scheduleKind: 'daily', tz: 'Europe/Ber' })
+    expect(screen.getByText('unknown timezone "Europe/Ber"')).toBeInTheDocument()
+    expect(screen.queryByTestId('schedule-preview')).not.toBeInTheDocument()
+
+    // finishing the zone resumes previews, rendered in the job's own zone
+    previewReply = { times: ['2026-11-07T09:00:00Z'] }
+    fireEvent.change(screen.getByLabelText(/Timezone/), { target: { value: 'Europe/Berlin' } })
+    await settlePreview()
+    expect(previewBodies[2]).toMatchObject({ tz: 'Europe/Berlin' })
+    expect(screen.getByTestId('schedule-preview')).toHaveTextContent('Europe/Berlin')
+  })
+
   it('drops a raw refusal once schedule invalid', async () => {
     vi.useFakeTimers()
-    previewReply = { code: 400 }
+    previewReply = { code: 400, message: 'daily time must be HH:MM' }
     renderEditor({ job: storedJob })
     await settlePreview()
     expect(screen.getByText('daily time must be HH:MM')).toBeInTheDocument()

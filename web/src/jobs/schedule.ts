@@ -93,6 +93,28 @@ export function scheduleSummary(
   }
 }
 
+// usableZones memoizes the zone names this runtime's Intl can format in, so a
+// jobs table probes each name once across renders.
+const usableZones = new Map<string, string | undefined>()
+
+// usableZone resolves a draft or stored zone for Intl formatting: trimmed like
+// the server trims, undefined when the runtime does not know it, so a
+// half-typed or unknown zone previews in the viewer's zone instead of crashing
+// the render. The server stays the judge of zone names.
+function usableZone(tz: string | undefined): string | undefined {
+  const zone = tz?.trim() ?? ''
+  if (zone === '') return undefined
+  if (!usableZones.has(zone)) {
+    try {
+      new Intl.DateTimeFormat(undefined, { timeZone: zone })
+      usableZones.set(zone, zone)
+    } catch {
+      usableZones.set(zone, undefined)
+    }
+  }
+  return usableZones.get(zone)
+}
+
 // renderWhen renders one ISO moment in the viewer's zone, or a job's own when
 // its zone rides along, unreadable values pass through untouched.
 function renderWhen(
@@ -103,22 +125,28 @@ function renderWhen(
   if (!iso) return fallback
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString(undefined, opts)
+  try {
+    return d.toLocaleString(undefined, opts)
+  } catch {
+    return iso // formatting itself never crashes the render
+  }
 }
 
 // formatSlot renders one fire time for a human scanning a schedule: weekday,
 // short date and clock time. A daily job's zone is passed through so its
-// preview reads the wall clock the job itself schedules in.
+// preview reads the wall clock the job itself schedules in; a zone the runtime
+// cannot format in falls back to the viewer's zone, never a crash.
 export function formatSlot(iso: string | null | undefined, tz?: string): string {
+  const zone = usableZone(tz)
   const rendered = renderWhen(iso, 'unscheduled', {
-    timeZone: tz || undefined,
+    timeZone: zone,
     weekday: 'short',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
   })
-  return tz ? `${rendered} ${tz}` : rendered
+  return zone ? `${rendered} ${zone}` : rendered
 }
 
 // formatTimestamp renders a run's start or end moment with its zone
@@ -126,7 +154,7 @@ export function formatSlot(iso: string | null | undefined, tz?: string): string 
 // reads in. A job-owned tz overrides the viewer's zone like formatSlot.
 export function formatTimestamp(iso: string | undefined, tz?: string): string {
   return renderWhen(iso, '—', {
-    timeZone: tz || undefined,
+    timeZone: usableZone(tz),
     month: 'short',
     day: 'numeric',
     hour: '2-digit',

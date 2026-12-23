@@ -50,6 +50,20 @@ function Harness({
   )
 }
 
+// recallOf builds a PromptRecall over a fixed newest-first listing, so arrow
+// browse tests skip the Ctrl+R wire dance entirely.
+function recallOf(items: string[]): PromptRecall {
+  return { items, accept: (text) => text, refresh: () => {} }
+}
+
+// composed fires one keydown flagged mid-composition, as IMEs deliver
+// candidate navigation while the composition text is alive
+function composed(area: HTMLTextAreaElement, key: string) {
+  const press = createEvent.keyDown(area, { key, isComposing: true })
+  fireEvent(area, press)
+  return press
+}
+
 const workspace: PromptSource = { kind: 'workspace', workspace: '/repo' }
 
 // deferredFiles holds every /files reply until the test releases it, so a late
@@ -298,5 +312,82 @@ describe('PromptEditor', () => {
 
     await user.tab()
     expect(await screen.findByRole('listbox', { name: 'Path suggestions' })).toBeInTheDocument()
+  })
+
+  it('arrows_keep_composition_meaning', async () => {
+    const user = userEvent.setup()
+    render(<Harness recall={recallOf(['p1 oldest'])} />)
+
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    await user.type(area, 'sitting draft')
+    area.setSelectionRange(3, 3)
+
+    // mid-text on the first row, a plain press jumps the caret to the
+    // prompt's start; mid-composition the IME keeps the arrow
+    const mid = composed(area, 'ArrowUp')
+    expect(mid.defaultPrevented).toBe(false)
+    expect(area).toHaveValue('sitting draft')
+    expect(area.selectionStart).toBe(3)
+
+    // at the prompt's start, a plain press recalls the newest entry instead
+    area.setSelectionRange(0, 0)
+    const atStart = composed(area, 'ArrowUp')
+    expect(atStart.defaultPrevented).toBe(false)
+    expect(area).toHaveValue('sitting draft')
+
+    // with an episode armed, a plain press walks back toward the draft
+    await user.keyboard('{ArrowUp}')
+    expect(area).toHaveValue('p1 oldest')
+    const armed = composed(area, 'ArrowDown')
+    expect(armed.defaultPrevented).toBe(false)
+    expect(area).toHaveValue('p1 oldest')
+  })
+
+  it('committed_arrows_still_browse', async () => {
+    const user = userEvent.setup()
+    render(<Harness recall={recallOf(['p1 oldest'])} />)
+
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    await user.type(area, 'sitting draft')
+    area.setSelectionRange(0, 0)
+
+    await user.keyboard('{ArrowUp}')
+    expect(area).toHaveValue('p1 oldest')
+    await user.keyboard('{ArrowDown}')
+    expect(area).toHaveValue('sitting draft')
+  })
+
+  it('menu_arrows_still_navigate', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', fetchFor({ ma: [{ path: 'main.go' }, { path: 'makefile' }] }))
+    render(<Harness source={workspace} />)
+
+    const area = screen.getByRole('textbox', { name: 'Prompt' })
+    await user.type(area, '@ma')
+    await screen.findByRole('listbox', { name: 'Path suggestions' })
+
+    const down = createEvent.keyDown(area, { key: 'ArrowDown' })
+    fireEvent(area, down)
+    expect(down.defaultPrevented).toBe(true)
+    expect(screen.getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'true')
+
+    const up = createEvent.keyDown(area, { key: 'ArrowUp' })
+    fireEvent(area, up)
+    expect(up.defaultPrevented).toBe(true)
+    expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('menu_arrows_stand_down_composing', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', fetchFor({ ma: [{ path: 'main.go' }, { path: 'makefile' }] }))
+    render(<Harness source={workspace} />)
+
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    await user.type(area, '@ma')
+    await screen.findByRole('listbox', { name: 'Path suggestions' })
+
+    const down = composed(area, 'ArrowDown')
+    expect(down.defaultPrevented).toBe(false)
+    expect(screen.getAllByRole('option')[0]).toHaveAttribute('aria-selected', 'true')
   })
 })

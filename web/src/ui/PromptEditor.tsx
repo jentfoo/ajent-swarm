@@ -721,8 +721,10 @@ export function PromptEditor({
     // and only a press already on the very first character recalls older, Down
     // mirrors this at the end. A recalled multi-line prompt is editable text,
     // so its caret must reach an edge before the next step, and any edit
-    // landing a different draft disarms the browse.
-    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
+    // landing a different draft disarms the browse. An IME mid-composition
+    // keeps its arrows: candidates ride them, a claimed press would walk the
+    // caret to an edge instead.
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && !ev.nativeEvent.isComposing) {
       const el = ev.currentTarget
       const from = el.selectionStart
       if (from === el.selectionEnd && from !== null) {

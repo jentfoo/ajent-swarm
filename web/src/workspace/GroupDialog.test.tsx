@@ -10,9 +10,10 @@ import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
 import type { SessionStatus } from '../api/types'
 
 // The editor's contract with the wire: rename commits on blur and Enter and an
-// empty commit clears, Enter plus blur ride one write, a swatch rides one patch,
-// the picker joins through the opening session's anchor path, removal and
-// dissolution both ride armed confirms.
+// empty commit clears, Enter plus blur ride one write, a refusal leaves the
+// same text retryable, a swatch rides one patch, the picker joins through the
+// opening session's anchor path, removal and dissolution both ride armed
+// confirms.
 
 const SELF = '01SELFSESSION000000A'
 const MATE = '01MATESESSION00000C'
@@ -315,6 +316,38 @@ describe('GroupDialog', () => {
 
     await waitFor(() => {
       expect(bodies).toEqual([
+        { method: 'PATCH', path: '/api/groups/grp_1', body: '{"name":"once"}' },
+      ])
+    })
+  })
+
+  it('retries a refused rename with the same text', async () => {
+    renderDialog()
+    const user = await open()
+
+    let refuse = true
+    stubReply('/api/groups/grp_1', () =>
+      refuse
+        ? Response.json({ error: 'invalid_request' }, { status: 400 })
+        : Response.json({ id: 'grp_1', name: 'once' }),
+    )
+    await user.clear(screen.getByLabelText('Name'))
+    await user.type(screen.getByLabelText('Name'), 'once{Enter}')
+    await waitFor(() => {
+      expect(bodies).toEqual([
+        { method: 'PATCH', path: '/api/groups/grp_1', body: '{"name":"once"}' },
+      ])
+    })
+    // the refusal reports before the retry goes out
+    expect(await screen.findByRole('alert')).toHaveTextContent('The request was not understood.')
+
+    // the same text rides again, and the blur following it stays one write
+    refuse = false
+    await user.keyboard('{Enter}')
+    await user.tab()
+    await waitFor(() => {
+      expect(bodies).toEqual([
+        { method: 'PATCH', path: '/api/groups/grp_1', body: '{"name":"once"}' },
         { method: 'PATCH', path: '/api/groups/grp_1', body: '{"name":"once"}' },
       ])
     })

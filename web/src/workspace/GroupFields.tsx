@@ -42,8 +42,9 @@ export function GroupFields({
   const [nameSeed, setNameSeed] = useState(serverName)
   const [nameDraft, setNameDraft] = useState(nameSeed)
   // the value last sent on the wire: Enter and the blur that follows it
-  // commit one write, not two, until the server lands the new value
-  const lastCommitted = useRef(serverName)
+  // commit one write, not two, until the server lands the new value. A
+  // refusal clears it, so the same text can ride again
+  const lastCommitted = useRef<string | undefined>(serverName)
   useEffect(() => {
     lastCommitted.current = serverName // the server caught up with the last commit
   }, [serverName])
@@ -67,7 +68,12 @@ export function GroupFields({
     // blur following an Enter commit sends nothing twice
     if (next === lastCommitted.current || groupId === undefined) return
     lastCommitted.current = next
-    rename(groupId, next)
+    // the refusal frees the same text, but only this attempt's record: a
+    // newer commit's value stays put
+    void rename(groupId, next).then((landed) => {
+      if (landed || lastCommitted.current !== next) return
+      lastCommitted.current = undefined
+    })
   }
 
   // every other live session may be picked, ended ones never list and ones

@@ -21,7 +21,9 @@ export interface GroupWrites {
   group: (anchorId: string, others: readonly string[], done?: () => void) => void
   // every named session moves into one new group, former groups keep the rest
   groupSessions: (sessionIds: string[], done?: () => void) => void
-  rename: (groupId: string, name: string) => void
+  // resolves false when the server refuses the write, so state a caller held
+  // against the attempt can release
+  rename: (groupId: string, name: string) => Promise<boolean>
   recolor: (groupId: string, color: number) => void
   removeMember: (sessionId: string, done?: () => void) => void
   dissolve: (groupId: string, done?: () => void) => void
@@ -35,13 +37,20 @@ export function useGroupWrites(): GroupWrites {
   const { home } = useAuth()
   const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToasts()
 
+  // run resolves whether the write landed: success refreshes, runs done and
+  // resolves true, a refusal toasts and resolves false
   const run = useCallback(
-    (fallback: string, action: () => Promise<unknown>, done?: () => void) => {
-      void action()
+    (fallback: string, action: () => Promise<unknown>, done?: () => void): Promise<boolean> =>
+      action()
         .then(() => Promise.all([refreshSessions(), refreshAttention()]))
-        .then(() => done?.())
-        .catch((err: unknown) => pushToast(describeError(err, fallback), 'error'))
-    },
+        .then(() => {
+          done?.()
+          return true
+        })
+        .catch((err: unknown) => {
+          pushToast(describeError(err, fallback), 'error')
+          return false
+        }),
     [pushToast, refreshSessions, refreshAttention],
   )
 

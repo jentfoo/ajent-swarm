@@ -16,6 +16,7 @@ import RunsHistory from './screens/RunsHistory'
 import SessionView from './screens/SessionView'
 import SessionsHome from './screens/SessionsHome'
 import WorkspaceRoute from './screens/WorkspaceRoute'
+import { workspaceRoutes } from './workspace/routes'
 
 // AuthGate renders the shell and routes only once signed in. The pre-auth
 // states stand alone: bootstrap before any password exists, and a redirect to
@@ -72,9 +73,11 @@ export default function AuthGate(): ReactElement {
   return (
     <AppShell>
       <Routes>
-        <Route path="/" element={<WorkspaceRoute />} />
-        <Route path="/focused" element={<WorkspaceRoute mode="focused" />} />
-        <Route path="/tile" element={<WorkspaceRoute mode="tile" />} />
+        {/* the shared workspace table: root serves the persisted mode, the
+            others deep-link one */}
+        {workspaceRoutes.map(({ path, mode }) => (
+          <Route key={path} path={path} element={<WorkspaceRoute mode={mode} />} />
+        ))}
         <Route path="/sessions" element={<SessionsHome />} />
         <Route path="/s/:sessionId" element={<SessionView />} />
         <Route path="/jobs" element={<JobsHome />} />

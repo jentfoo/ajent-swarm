@@ -189,6 +189,8 @@ describe('AppShell', () => {
     ['/', 'Workspace'],
     ['/focused', 'Workspace'],
     ['/tile', 'Workspace'],
+    ['/focused/', 'Workspace'],
+    ['/tile//', 'Workspace'],
     ['/sessions', 'Sessions'],
     ['/s/01ABC0000000', 'Sessions'],
     ['/jobs/runs', 'Jobs'],
@@ -212,6 +214,9 @@ describe('AppShell', () => {
     ['root', '/'],
     ['focused', '/focused'],
     ['tile', '/tile'],
+    ['root double slash', '//'],
+    ['focused trailing slash', '/focused/'],
+    ['tile uppercase slash', '/TILE/'],
   ])('shows the switcher on workspace routes (%s)', async (_name, path) => {
     await renderShell(path)
 
@@ -222,6 +227,7 @@ describe('AppShell', () => {
 
   it.each([
     ['sessions', '/sessions'],
+    ['sessions trailing slash', '/sessions/'],
     ['jobs', '/jobs'],
     ['session view', '/s/01ABC0000000000'],
   ])('hides the switcher off workspace routes (%s)', async (_name, path) => {

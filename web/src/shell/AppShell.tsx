@@ -5,15 +5,11 @@ import { useSwarm } from '../providers/swarm'
 import { useWorkspace } from '../providers/workspace'
 import { useAuth } from '../providers/auth'
 import { attendBadgeLabels, attendBadgePath } from '../workspace/attention'
+import { isWorkspaceRoute } from '../workspace/routes'
 import { reachableSession } from '../workspace/TileWorkspace'
 import { BellIcon, BellOffIcon, MoonIcon, SunIcon } from '../ui/icons'
 import { GlobalSettingsMenu } from './GlobalSettingsMenu'
 import { ConnectionBanner } from '../ui/ConnectionBanner'
-
-// Paths driving the workspace modes, where main also lets panes bleed under
-// the chrome and the Workspace link highlights. Elsewhere the switcher would
-// only navigate away.
-const workspacePaths = new Set(['/', '/focused', '/tile'])
 
 // AppShell is the desktop chrome, mounted only above the breakpoint, AuthGate
 // swaps in MobileShell below it, so no phone-width branches belong here. The
@@ -33,7 +29,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const auth = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
-  const workspaceRoute = workspacePaths.has(location.pathname)
+  // workspace routes host the mode switch; elsewhere it would only navigate away
+  const workspaceRoute = isWorkspaceRoute(location.pathname)
   // session views live at /s/, off the /sessions prefix, but light its link
   const sessionsRoute =
     location.pathname.startsWith('/sessions') || location.pathname.startsWith('/s/')

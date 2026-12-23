@@ -40,6 +40,44 @@ describe('AuthGate', () => {
     )
   }
 
+  function renderSignedIn(initialEntry: string) {
+    vi.stubGlobal('WebSocket', MockWebSocket)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL) => {
+        const path = String(url)
+        if (path === '/api/me') {
+          return Promise.resolve(Response.json({ username: 'you', via: 'cookie' }))
+        }
+        if (path === '/api/sessions' || path === '/api/attention') {
+          return Promise.resolve(Response.json([]))
+        }
+        return Promise.reject(new Error(`unexpected fetch ${path}`))
+      }),
+    )
+    return render(
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <AuthProvider>
+          <SwarmProvider>
+            <WorkspaceProvider>
+              <Routes>
+                <Route
+                  path="*"
+                  element={
+                    <>
+                      <AuthGate />
+                      <LocationProbe />
+                    </>
+                  }
+                />
+              </Routes>
+            </WorkspaceProvider>
+          </SwarmProvider>
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+  }
+
   it.each([
     ['tile selection', '/tile?open=a,b'],
     ['session deep link', '/s/01ABC?tab=files'],
@@ -107,5 +145,15 @@ describe('AuthGate', () => {
     expect(await screen.findByRole('heading', { name: 'Rebuild sessions' })).toBeVisible()
     expect(await screen.findByRole('button', { name: 'Resume selected (1)' })).toBeEnabled()
     expect(document.title).toBe('Rebuild sessions · ajent-swarm')
+  })
+
+  it('mounts the workspace behind a trailing slash', async () => {
+    renderSignedIn('/tile/')
+
+    // the tile route mounts through the trailing slash instead of the
+    // catch-all redirect home, and the shell's Workspace link lights with it
+    expect(await screen.findByText('No panes open.')).toBeVisible()
+    expect(screen.getByTestId('url')).toHaveTextContent('/tile/')
+    expect(screen.getByRole('link', { name: 'Workspace' })).toHaveAttribute('aria-current', 'page')
   })
 })

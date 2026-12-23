@@ -181,6 +181,19 @@ describe('QueuedPrompts', () => {
     expect(screen.getAllByText('waiting for idle')).toHaveLength(2)
   })
 
+  it('refused park never waits', () => {
+    renderChips({
+      parkedRows: [{ id: 's1', text: 'server park' }],
+      pendings: [{ id: 'q1', text: 'refused park', state: 'failed', failedAt: Date.now() }],
+    })
+
+    // the refusal badge replaces the waiting one: no park exists server-side
+    const chip = screen.getByText('refused park').closest('.queue-chip')!
+    expect(chip.textContent).toContain('refused')
+    expect(chip.textContent).not.toContain('waiting for idle')
+    expect(screen.getAllByText('waiting for idle')).toHaveLength(1)
+  })
+
   it('skips server-parked rows a local pending or the wire queue names', () => {
     renderChips({
       queuedRows: [{ id: 's1', text: 'flushed' }],

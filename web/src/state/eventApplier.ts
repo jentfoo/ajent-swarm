@@ -98,7 +98,8 @@ type PendingState = 'pending' | 'parked' | 'queued' | 'committed' | 'failed' | '
 
 // PendingSubmit is one optimistic prompt row, resolved by queue events or the
 // committed entry's queueIds, never by text. A parked row waits in swarm for
-// the session's next idle point before it ever reaches the wire queue.
+// the session's next idle point before it ever reaches the wire queue, and a
+// refusal fails either waiting shape: nothing exists server-side to wait for.
 export interface PendingSubmit {
   id: string
   text: string
@@ -293,9 +294,13 @@ export function applierReducer(
       return next
     }
     case 'pendingFailed': {
-      // A refused submit never reached the queue, the draft stays in the composer.
-      const failed = state.pendings.find((p) => p.id === action.pendingId)
-      if (!failed || failed.state !== 'pending') return state
+      // A refused submit never reached the queue, the draft stays in the
+      // composer. A parked refusal resolves too: no park exists server-side,
+      // so waiting would claim one.
+      const failed = state.pendings.find(
+        (p) => p.id === action.pendingId && (p.state === 'pending' || p.state === 'parked'),
+      )
+      if (!failed) return state
       const next = cloneShallow(state)
       // Stamps the wall clock the render expires against.
       next.pendings = state.pendings.map((p) =>

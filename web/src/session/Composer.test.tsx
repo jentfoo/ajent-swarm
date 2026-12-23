@@ -1540,6 +1540,8 @@ describe('Composer submit flow', () => {
     await user.type(screen.getByLabelText('Prompt'), 'still here')
     await user.click(screen.getByRole('button', { name: 'Queue prompt for the next idle point' }))
     expect(onQueueFailed).toHaveBeenCalledOnce()
+    // the failure resolves the same optimistic park the queue painted
+    expect(onQueueFailed.mock.calls[0]![0]).toBe(onQueue.mock.calls[0]![1])
     expect(screen.getByLabelText('Prompt')).toHaveValue('still here')
   })
 

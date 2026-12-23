@@ -378,6 +378,36 @@ describe('applierReducer queue rows', () => {
     s = apply(s, { type: 'pendingFailed', pendingId: 'other' })
     expect(s.pendings).toHaveLength(1)
   })
+
+  it('marks a refused park failed', () => {
+    let s = apply(initialSessionState(), {
+      type: 'pendingSubmitted',
+      pendingId: 'q1',
+      text: 'run the tests',
+      parked: true,
+    })
+    s = apply(s, { type: 'pendingFailed', pendingId: 'q1' })
+    expect(s.pendings[0]).toEqual({
+      id: 'q1',
+      text: 'run the tests',
+      state: 'failed',
+      failedAt: expect.any(Number),
+    })
+
+    // the refusal settles once: a replayed one leaves the row untouched
+    expect(apply(s, { type: 'pendingFailed', pendingId: 'q1' })).toBe(s)
+  })
+
+  it('refused park still resolves queued', () => {
+    let s = apply(
+      initialSessionState(),
+      { type: 'pendingSubmitted', pendingId: 'q1', text: 'run the tests', parked: true },
+      { type: 'pendingFailed', pendingId: 'q1' },
+    )
+    // the reply was lost after the park landed: the flush still names the row
+    s = apply(s, ev('queued', 1, { rows: [{ id: 'q1', text: 'run the tests' }] }))
+    expect(s.pendings[0].state).toBe('queued')
+  })
 })
 
 describe('applierReducer keyed families', () => {

@@ -199,6 +199,7 @@ func (a chainStore) LoadChains(ctx context.Context) ([]fleet.Chain, error) {
 			FinalPrompt: ch.FinalPrompt, ChildPrompt: ch.ChildPrompt, Command: ch.Command,
 			StopParent: ch.StopParent, PendingID: ch.PendingID, FinalAt: ch.FinalAt,
 			State: ch.State, Reason: ch.Reason, Mark: ch.Mark,
+			Composed: ch.Composed, FinalAttempt: ch.FinalAttempt,
 			CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt,
 		}
 	}
@@ -212,6 +213,7 @@ func chainRow(ch fleet.Chain) store.Chain {
 		FinalPrompt: ch.FinalPrompt, ChildPrompt: ch.ChildPrompt, Command: ch.Command,
 		StopParent: ch.StopParent, PendingID: ch.PendingID, FinalAt: ch.FinalAt,
 		State: ch.State, Reason: ch.Reason, Mark: ch.Mark,
+		Composed: ch.Composed, FinalAttempt: ch.FinalAttempt,
 		CreatedAt: ch.CreatedAt, UpdatedAt: ch.UpdatedAt,
 	}
 }

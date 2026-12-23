@@ -18,8 +18,9 @@ func TestChains(t *testing.T) {
 		ch := Chain{
 			ID: "chn_1", ParentID: "01P", ChildID: "01C", FinalPrompt: "wrap up",
 			ChildPrompt: "continue", Command: "git status --short", StopParent: true,
-			PendingID: "pd1", State: "waiting", Mark: "01B1", FinalAt: 90, CreatedAt: 100,
-			UpdatedAt: 100,
+			PendingID: "pd1", State: "waiting", Mark: "01B1", FinalAt: 90,
+			Composed:     "Prior session last message:\nhandoff answer\n\n----\n\ncontinue",
+			FinalAttempt: 2, CreatedAt: 100, UpdatedAt: 100,
 		}
 		require.NoError(t, st.SaveChain(ctx, ch))
 		ch.State = "failed"

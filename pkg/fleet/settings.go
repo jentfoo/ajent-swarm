@@ -124,6 +124,8 @@ func (m *Manager) AutoGroupLaunches() bool {
 // SetAutoGroupLaunches writes through the launch grouping switch to the store
 // and cache. Off stands down future launches only, groups already formed stay.
 // Turning it on clears every per-directory pause, so off then on is the reset.
+// The reset fails unless the cleared pause set landed in the store too, so a
+// restart cannot resurrect a directory the operator cleared.
 func (m *Manager) SetAutoGroupLaunches(ctx context.Context, on bool) error {
 	if m.settingStore == nil {
 		return ErrNoSettingStore
@@ -142,13 +144,19 @@ func (m *Manager) SetAutoGroupLaunches(ctx context.Context, on bool) error {
 	if err := m.settingStore.SetSetting(wctx, SettingKeyAutoGroup, value); err != nil {
 		return err
 	}
+
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.autoGroup = on
-	if on {
-		clear(m.autoGroupPaused)
-		m.persistAutoGroupPausedLocked(context.WithoutCancel(ctx))
+	if !on {
+		return nil
 	}
-	m.mu.Unlock()
+	// persist before the cache clears, so a failed write leaves memory
+	// matching the store instead of a reset a restart would undo
+	if err := m.persistAutoGroupPausedLocked(context.WithoutCancel(ctx), nil); err != nil {
+		return err
+	}
+	clear(m.autoGroupPaused)
 	return nil
 }
 
@@ -166,7 +174,7 @@ func (m *Manager) ResumeAutoGroup(sessionID, workspace string) *LaunchGroup {
 	m.mu.Lock()
 	if _, paused := m.autoGroupPaused[workspace]; paused {
 		delete(m.autoGroupPaused, workspace)
-		m.persistAutoGroupPausedLocked(m.storeCtx)
+		_ = m.persistAutoGroupPausedLocked(m.storeCtx, m.autoGroupPaused)
 	}
 	m.mu.Unlock()
 
@@ -176,28 +184,33 @@ func (m *Manager) ResumeAutoGroup(sessionID, workspace string) *LaunchGroup {
 	return m.inheritWorkspaceGroup(sessionID, workspace)
 }
 
-// persistAutoGroupPausedLocked writes the paused directory set as a JSON
-// array of cleaned paths, best effort. The write runs under mu, so it stays
-// bounded like every settings write: a wedged store stalls callers for one
-// storeWriteWait, never indefinitely. ctx is normally m.storeCtx, since the
-// in-memory change already applied and must persist regardless of its caller.
-// mu must be held.
-func (m *Manager) persistAutoGroupPausedLocked(ctx context.Context) {
+// persistAutoGroupPausedLocked writes a paused directory set as a JSON array
+// of cleaned paths, a nil or empty set as []. It returns the write error,
+// which it also logs, so best-effort callers may ignore the return. The
+// write runs under mu, so it stays bounded like every settings write: a
+// wedged store stalls callers for one storeWriteWait, never indefinitely.
+// Best-effort callers pass m.storeCtx, since their in-memory change already
+// applied and must persist regardless of its caller. mu must be held.
+func (m *Manager) persistAutoGroupPausedLocked(
+	ctx context.Context, paused map[string]struct{},
+) error {
 	if m.settingStore == nil {
-		return
+		return nil
 	}
-	paths := slices.Sorted(maps.Keys(m.autoGroupPaused))
+	paths := slices.Sorted(maps.Keys(paused))
 	if paths == nil {
 		paths = []string{} // an empty set persists as [], never null
 	}
 	raw, err := json.Marshal(paths)
 	if err != nil {
 		m.log.Warn("encoding paused directories failed", "err", err)
-		return
+		return err
 	}
 	wctx, cancel := context.WithTimeout(ctx, storeWriteWait)
 	defer cancel()
 	if err := m.settingStore.SetSetting(wctx, SettingKeyAutoGroupPaused, string(raw)); err != nil {
 		m.log.Warn("writing paused directories failed", "err", err)
+		return err
 	}
+	return nil
 }

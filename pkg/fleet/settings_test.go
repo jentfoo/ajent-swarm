@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -110,6 +111,23 @@ func (s *gatedSettingsStore) nextDoor(t *testing.T) *storeDoor {
 	}
 }
 
+// errPausedWriteFailed marks the paused-set write a failing store rejects.
+var errPausedWriteFailed = errors.New("paused write failed")
+
+// failingPausedStore rejects paused-set writes while armed, so tests can hold
+// the auto-group reset's persistence back.
+type failingPausedStore struct {
+	settingsMemStore
+	failPaused atomic.Bool
+}
+
+func (s *failingPausedStore) SetSetting(ctx context.Context, key, value string) error {
+	if key == SettingKeyAutoGroupPaused && s.failPaused.Load() {
+		return errPausedWriteFailed
+	}
+	return s.settingsMemStore.SetSetting(ctx, key, value)
+}
+
 func TestSettings(t *testing.T) {
 	t.Run("title_writes_serialize", func(t *testing.T) {
 		store := newGatedSettingsStore()
@@ -171,6 +189,10 @@ func TestSettings(t *testing.T) {
 		require.Equal(t, "1", doorOn.value)
 		doorOn.pass <- struct{}{}
 
+		// the reset cannot return before its cleared pause set landed
+		require.Never(t, func() bool { return len(doneB) > 0 },
+			100*time.Millisecond, testPoll)
+
 		// enabling persists the cleared pause set inside its locked section, so
 		// neither the switch nor that row is readable until the write lands
 		doorPaused := store.nextDoor(t)
@@ -185,6 +207,57 @@ func TestSettings(t *testing.T) {
 
 		require.NoError(t, <-doneA)
 		require.NoError(t, <-doneB)
+	})
+
+	t.Run("reset_failed_write_reports", func(t *testing.T) {
+		store := &failingPausedStore{settingsMemStore: *newSettingsMemStore()}
+		bin, _ := fakeNamerBin(t)
+		m, _ := newTestFleetWithSettings(t, store, bin)
+		dirA, dirB := t.TempDir(), t.TempDir()
+		m.mu.Lock()
+		m.autoGroupPaused[filepath.Clean(dirA)] = struct{}{}
+		m.autoGroupPaused[filepath.Clean(dirB)] = struct{}{}
+		m.mu.Unlock()
+
+		// a failed pause-set write fails the reset, memory keeps the pauses
+		store.failPaused.Store(true)
+		require.ErrorIs(t, m.SetAutoGroupLaunches(t.Context(), true), errPausedWriteFailed)
+		assert.True(t, m.AutoGroupLaunches()) // the switch itself landed
+		m.mu.Lock()
+		_, keptA := m.autoGroupPaused[filepath.Clean(dirA)]
+		_, keptB := m.autoGroupPaused[filepath.Clean(dirB)]
+		m.mu.Unlock()
+		assert.True(t, keptA)
+		assert.True(t, keptB)
+
+		// a retry once the store recovers clears memory and persistence together
+		store.failPaused.Store(false)
+		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), true))
+		assert.Equal(t, "[]", store.snapshot()[SettingKeyAutoGroupPaused])
+		m.mu.Lock()
+		remaining := len(m.autoGroupPaused)
+		m.mu.Unlock()
+		assert.Zero(t, remaining)
+	})
+
+	t.Run("reset_clears_persisted_pauses", func(t *testing.T) {
+		store := newSettingsMemStore()
+		dir := filepath.Clean(t.TempDir())
+		require.NoError(t, store.SetSetting(t.Context(), SettingKeyAutoGroupPaused, `["`+dir+`"]`))
+		bin, _ := fakeNamerBin(t)
+		m, _ := newTestFleetWithSettings(t, store, bin)
+
+		// the reset reports success only once the stored set cleared
+		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), true))
+		assert.Equal(t, "[]", store.snapshot()[SettingKeyAutoGroupPaused])
+
+		// a fresh manager over the same store finds nothing to resurrect
+		reborn, _ := newTestFleetWithSettings(t, store, bin)
+		assert.True(t, reborn.AutoGroupLaunches())
+		reborn.mu.Lock()
+		_, resurrected := reborn.autoGroupPaused[dir]
+		reborn.mu.Unlock()
+		assert.False(t, resurrected)
 	})
 
 	t.Run("paused_persist_bounded", func(t *testing.T) {

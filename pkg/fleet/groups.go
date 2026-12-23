@@ -882,7 +882,8 @@ func (m *Manager) liveWorkspaceMembersLocked(
 		if !live[member] || oneshot[member] {
 			continue
 		}
-		if filepath.Clean(strings.TrimSpace(workspaces[member])) == workspace {
+		if raw := strings.TrimSpace(workspaces[member]); raw != "" &&
+			filepath.Clean(raw) == workspace {
 			count++
 		}
 	}
@@ -902,14 +903,16 @@ func (m *Manager) groupMatchesWorkspaceLocked(
 		if oneshot[member] {
 			continue // a transient cli prompt neither anchors nor taints
 		}
-		ws := filepath.Clean(strings.TrimSpace(workspaces[member]))
-		if ws == "" {
+		// Clean("") turns an unknown workspace into ".", so check raw first:
+		// an ended member without facts attests nothing
+		raw := strings.TrimSpace(workspaces[member])
+		if raw == "" {
 			if live[member] {
 				return false // a running member of unknown directory cannot prove purity
 			}
 			continue // an ended member without a row attests nothing
 		}
-		if ws != workspace {
+		if filepath.Clean(raw) != workspace {
 			return false
 		}
 		if live[member] {

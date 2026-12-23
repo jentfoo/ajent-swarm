@@ -919,6 +919,54 @@ func TestGroupWorkspaceInherit(t *testing.T) {
 			[]string{liveMate.SessionID(), deadMate.SessionID(), fresh.SessionID()}, grp.Members)
 	})
 
+	t.Run("ended_unknown_workspace_ignored", func(t *testing.T) {
+		t.Parallel()
+		m, _, home := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		liveMate := chainStubWorkspace(t, m, home, "01MATESESSION00000A", dir)
+		// the transcript keeps the ended row listed with no workspace facts
+		deadMate := activeStubWorkspace(t, m, home, "01DEADMATE0000000C", "")
+
+		g, err := m.GroupWith(t.Context(), liveMate.SessionID(), deadMate.SessionID())
+		require.NoError(t, err)
+		endStub(t, m, deadMate)
+
+		// the ended member recorded no workspace, so it attests nothing: the
+		// live side keeps the group the directory's own
+		fresh := chainStubWorkspace(t, m, home, "01FRESHSESSION0000D", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "joined", got.Action)
+		assert.Equal(t, g.ID, got.ID)
+		assert.Equal(t, 2, got.Members)
+
+		grp, ok := groupOfSession(t, m, fresh.SessionID())
+		require.True(t, ok)
+		assert.ElementsMatch(t,
+			[]string{liveMate.SessionID(), deadMate.SessionID(), fresh.SessionID()}, grp.Members)
+	})
+
+	t.Run("live_unknown_workspace_blocks", func(t *testing.T) {
+		t.Parallel()
+		m, _, home := newGroupFleet(t, nil)
+		dir := t.TempDir()
+		mate := chainStubWorkspace(t, m, home, "01MATESESSION00000A", dir)
+		// a live mate whose snapshot and record name no workspace
+		unknown := chainStub(t, m, home, "01UNKNOWNMATE0000D")
+
+		_, err := m.GroupWith(t.Context(), mate.SessionID(), unknown.SessionID())
+		require.NoError(t, err)
+
+		// a live member of unknown directory cannot prove purity: no guess
+		fresh := chainStubWorkspace(t, m, home, "01FRESHSESSION0000E", dir)
+		got := m.inheritWorkspaceGroup(fresh.SessionID(), dir)
+		require.NotNil(t, got)
+		assert.Equal(t, "skipped", got.Action)
+		assert.Equal(t, "cross_directory", got.Reason)
+		_, ok := groupOfSession(t, m, fresh.SessionID())
+		assert.False(t, ok)
+	})
+
 	t.Run("stored_membership_survives_resume", func(t *testing.T) {
 		t.Parallel()
 		store := newMemGroupStore()

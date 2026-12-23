@@ -35,7 +35,7 @@ const (
 // document so an edit to that script fails there first. unsafe-inline covers
 // shiki's style attributes, data: and blob: cover base64 transcript images.
 const contentSecurityPolicy = "default-src 'self'; " +
-	"script-src 'self' 'sha256-N+WpdPC/19S1AaS3IDTIP/kRunBN2eK8etr8xarLlU8='; " +
+	"script-src 'self' 'sha256-eXuypOrSsSDvDXeQzvBzS72R+cY/WoeQg5LUOjgbSn8='; " +
 	"style-src 'self' 'unsafe-inline'; " +
 	"img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; " +
 	"object-src 'none'; base-uri 'self'; frame-ancestors 'none'"

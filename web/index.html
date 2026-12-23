@@ -19,10 +19,11 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <!-- Applies the stored theme, falling back to prefers-color-scheme,
-         before first paint so light users never see a dark flash. Mirrors
-         SwarmProvider's readStored/preferredTheme; the provider keeps owning
-         runtime changes and the meta theme-color after mount. -->
+    <!-- Applies the stored theme and its browser chrome color, falling back
+         to prefers-color-scheme, before first paint so light users never see
+         a dark flash or dark phone chrome. Mirrors SwarmProvider's startup
+         theme resolution and chromeColors. The provider keeps owning runtime
+         changes, persistence and the meta after mount. -->
     <script id="theme-bootstrap">
       ;(() => {
         var theme = ''
@@ -35,7 +36,10 @@
             if (window.matchMedia('(prefers-color-scheme: light)').matches) theme = 'light'
           } catch (_e) {}
         }
-        document.documentElement.dataset.theme = theme || 'dark'
+        var resolved = theme || 'dark'
+        document.documentElement.dataset.theme = resolved
+        var meta = document.querySelector('meta[data-theme-color]')
+        if (meta) meta.setAttribute('content', resolved === 'light' ? '#f6f7f9' : '#101216')
       })()
     </script>
     <title>ajent-swarm</title>

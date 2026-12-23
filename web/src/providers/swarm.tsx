@@ -9,8 +9,8 @@ import { usePoll } from '../hooks/usePoll'
 import { SessionStore } from '../stream/sessionStore'
 import { SwarmStream } from '../stream/swarmStream'
 import type { SocketState } from '../stream/swarmStream'
-
-type Theme = 'dark' | 'light'
+import { chromeColors } from './theme'
+import type { Theme } from './theme'
 
 // Discovery and digest cadences: fast enough that launches, exits and queue
 // rows read live, slow enough to stay invisible on the wire. The digest keeps
@@ -178,7 +178,7 @@ export function SwarmProvider({ children }: { children: ReactNode }) {
     // installed web app chrome follows the in-app setting, not just prefers-
     // color-scheme, so add-to-home-screen keeps one consistent surface
     const meta = document.querySelector('meta[data-theme-color]')
-    meta?.setAttribute('content', theme === 'dark' ? '#101216' : '#f6f7f9')
+    meta?.setAttribute('content', chromeColors[theme])
   }, [theme])
 
   const value = useMemo<SwarmContextValue>(

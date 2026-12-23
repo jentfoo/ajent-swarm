@@ -11,6 +11,14 @@ const fontStyleBold = 2
 const fontStyleUnderline = 4
 const fontStyleStrikethrough = 8
 
+// Highlight carries the fence its tokens were computed for, so a render can
+// drop token sets left behind by an earlier code/lang pair.
+interface Highlight {
+  code: string
+  lang: string
+  tokens: ThemedToken[][]
+}
+
 // CodeBlock highlights one fence through shiki's singleton highlighter, which
 // loads each language's bundle lazily on first use. Tokens render as React
 // elements instead of generated HTML, so model-authored text is always a
@@ -18,7 +26,7 @@ const fontStyleStrikethrough = 8
 // languages and highlight failures fall back to the plain fence rather than
 // the raw error.
 export function CodeBlock({ code, lang }: { code: string; lang?: string }) {
-  const [lines, setLines] = useState<ThemedToken[][] | null>(null)
+  const [highlight, setHighlight] = useState<Highlight | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -27,15 +35,22 @@ export function CodeBlock({ code, lang }: { code: string; lang?: string }) {
     // arrive; unknown names throw into the catch and keep the plain fence.
     codeToTokens(code, { lang: lang as BundledLanguage, theme: 'github-dark' })
       .then((out) => {
-        if (alive) setLines(out.tokens)
+        if (alive) setHighlight({ code, lang, tokens: out.tokens })
       })
       .catch(() => {
-        if (alive) setLines(null) // unhighlighted text beats a broken card
+        if (alive) setHighlight(null) // unhighlighted text beats a broken card
       })
     return () => {
       alive = false
     }
   }, [code, lang])
+
+  // Tokens render only when they match the current fence, so a pending
+  // re-highlight or a removed language never shows stale content.
+  const lines =
+    highlight !== null && highlight.code === code && highlight.lang === lang
+      ? highlight.tokens
+      : null
 
   return (
     // the copy overlay rides outside the scrolling pre so horizontal code

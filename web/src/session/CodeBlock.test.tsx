@@ -5,16 +5,31 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CodeBlock } from './CodeBlock'
 
 // shiki is mocked so the highlighted branch lands deterministically without
-// loading grammar bundles; tokens mirror the shape codeToTokens returns
-const { codeToTokens } = vi.hoisted(() => ({
-  codeToTokens: vi.fn(async () => ({
-    tokens: [[{ content: 'fmt', color: '#FF7B72' }, { content: '.Println("hi")' }]],
-    fg: '#e6edf3',
-    bg: '#0d1117',
-    themeName: 'github-dark',
-  })),
-}))
+// loading grammar bundles, tokenResult mirrors the shape codeToTokens returns
+const { codeToTokens, tokenResult } = vi.hoisted(() => {
+  // tokenResult builds one codeToTokens result, one line, one token per entry
+  function tokenResult(...contents: string[]) {
+    return {
+      tokens: [contents.map((content) => ({ content, color: '#FF7B72' }))],
+      fg: '#e6edf3',
+      bg: '#0d1117',
+      themeName: 'github-dark',
+    }
+  }
+  return { codeToTokens: vi.fn(async () => tokenResult('fmt', '.Println("hi")')), tokenResult }
+})
 vi.mock('shiki', () => ({ codeToTokens }))
+
+type TokensResult = Awaited<ReturnType<typeof codeToTokens>>
+
+// deferred() holds one highlighter result the test resolves by hand
+function deferred() {
+  let resolve!: (result: TokensResult) => void
+  const promise = new Promise<TokensResult>((res) => {
+    resolve = res
+  })
+  return { promise, resolve }
+}
 
 // jsdom ships no clipboard, each file stubs it so the requirement stays
 // visible at the call sites it covers
@@ -91,16 +106,97 @@ describe('CodeBlock copy button', () => {
   it('renders hostile token content as escaped text, never markup', async () => {
     stubClipboard(async () => {})
     const hostile = '<img src=x onerror="window.__pwned = true">'
-    codeToTokens.mockResolvedValueOnce({
-      tokens: [[{ content: hostile, color: '#FF7B72' }]],
-      fg: '#e6edf3',
-      bg: '#0d1117',
-      themeName: 'github-dark',
-    })
+    codeToTokens.mockResolvedValueOnce(tokenResult(hostile))
     render(<CodeBlock code={hostile} lang={'js'} />)
     await act(async () => {}) // let the mocked highlighter land
 
     expect(document.querySelector('img')).toBeNull()
     expect(document.querySelector('.fence')?.textContent).toContain(hostile)
+  })
+})
+
+describe('CodeBlock fence staleness', () => {
+  it('hides stale tokens while a changed fence re-highlights', async () => {
+    stubClipboard(async () => {})
+    const first = deferred()
+    const second = deferred()
+    codeToTokens.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+
+    const { rerender } = render(<CodeBlock code={'alpha'} lang={'js'} />)
+    expect(screen.getByText('alpha')).toBeInTheDocument() // plain while pending
+
+    first.resolve(tokenResult('alpha-hl'))
+    await act(async () => {})
+    expect(screen.getByText('alpha-hl')).toBeInTheDocument()
+
+    rerender(<CodeBlock code={'beta'} lang={'js'} />)
+    expect(screen.queryByText('alpha-hl')).toBeNull()
+    expect(screen.getByText('beta')).toBeInTheDocument()
+
+    second.resolve(tokenResult('beta-hl'))
+    await act(async () => {})
+    expect(screen.getByText('beta-hl')).toBeInTheDocument()
+    expect(screen.queryByText('alpha-hl')).toBeNull()
+  })
+
+  it('clears tokens when the language is removed', async () => {
+    stubClipboard(async () => {})
+    const { rerender } = render(<CodeBlock code={'alpha'} lang={'js'} />)
+    await act(async () => {}) // let the mocked highlighter land
+    expect(document.querySelector('.fence code span')).not.toBeNull()
+
+    rerender(<CodeBlock code={'alpha'} />)
+    expect(document.querySelector('.fence code span')).toBeNull()
+    expect(screen.getByText('alpha')).toBeInTheDocument()
+  })
+
+  it('copies the new code while the replacement highlight pends', async () => {
+    const { user, writes } = setupCopyUser(async () => {})
+    const first = deferred()
+    const second = deferred()
+    codeToTokens.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+
+    const { rerender } = render(<CodeBlock code={'alpha'} lang={'js'} />)
+    first.resolve(tokenResult('alpha-hl'))
+    await act(async () => {})
+
+    rerender(<CodeBlock code={'beta'} lang={'js'} />)
+    expect(screen.queryByText('alpha-hl')).toBeNull()
+    expect(screen.getByText('beta')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(writes).toHaveBeenCalledWith('beta')
+  })
+
+  it('falls back to plain when the new highlight fails', async () => {
+    stubClipboard(async () => {})
+    const { rerender } = render(<CodeBlock code={'alpha'} lang={'js'} />)
+    await act(async () => {}) // first highlight lands
+    expect(document.querySelector('.fence code span')).not.toBeNull()
+
+    codeToTokens.mockRejectedValueOnce(new Error('unknown lang'))
+    rerender(<CodeBlock code={'beta'} lang={'js'} />)
+    await act(async () => {}) // rejection lands
+
+    expect(document.querySelector('.fence code span')).toBeNull()
+    expect(screen.getByText('beta')).toBeInTheDocument()
+  })
+
+  it('ignores a stale highlight landing out of order', async () => {
+    stubClipboard(async () => {})
+    const first = deferred()
+    const second = deferred()
+    codeToTokens.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+
+    const { rerender } = render(<CodeBlock code={'alpha'} lang={'js'} />)
+    rerender(<CodeBlock code={'beta'} lang={'js'} />)
+
+    second.resolve(tokenResult('beta-hl'))
+    await act(async () => {})
+    expect(screen.getByText('beta-hl')).toBeInTheDocument()
+
+    first.resolve(tokenResult('alpha-hl')) // late arrival from the dropped fence
+    await act(async () => {})
+    expect(screen.getByText('beta-hl')).toBeInTheDocument()
+    expect(screen.queryByText('alpha-hl')).toBeNull()
   })
 })

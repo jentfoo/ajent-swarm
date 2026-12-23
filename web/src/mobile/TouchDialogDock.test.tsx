@@ -70,8 +70,7 @@ describe('TouchDialogDock', () => {
 
     const input = screen.getByLabelText('Secret answer')
     expect(input).toHaveAttribute('type', 'password')
-    // mobile keeps autofocus: only one session is ever visible here
-    expect(input).toHaveFocus()
+    expect(input).toHaveFocus() // the head card autofocuses its answer input
 
     await user.click(screen.getByRole('button', { name: 'Show' }))
     expect(input).toHaveAttribute('type', 'text')
@@ -128,6 +127,55 @@ describe('TouchDialogDock', () => {
 
     await user.click(screen.getByText(/answered elsewhere/))
     expect(onOutcomeDismissed).toHaveBeenCalledWith(9)
+  })
+})
+
+// Touch secret focus: the dock's grant reaches the dedicated screen, so the
+// head secret takes the caret on mount alone, stacked secrets never compete
+// for it, and a grant-less dock keeps the page's focus where it was
+// (dialog-focus-policy.md).
+describe('TouchDialogDock secret focus', () => {
+  const secret = (id: number): InteractionPending => ({
+    id,
+    kind: 'secret',
+    prompt: `key ${id}?`,
+    text: true,
+    secret: true,
+  })
+
+  function secretDock(dialogs: InteractionPending[], autoFocusDialogs?: boolean) {
+    const draw = (next: InteractionPending[]) => (
+      <DialogDock
+        touch
+        sessionId="01S"
+        dialogs={next}
+        outcomes={[]}
+        autoFocusDialogs={autoFocusDialogs}
+        onAnsweredLocally={() => {}}
+        onOutcomeDismissed={() => {}}
+      />
+    )
+    const view = render(draw(dialogs))
+    return { rerenderWith: (next: InteractionPending[]) => view.rerender(draw(next)) }
+  }
+
+  it('autofocuses the head secret alone', () => {
+    secretDock([secret(7), secret(8)])
+    const [head, stacked] = screen.getAllByLabelText('Secret answer')
+    expect(document.activeElement).toBe(head)
+    expect(stacked).not.toHaveFocus()
+  })
+
+  it('keeps the caret without a focus grant', () => {
+    secretDock([secret(7)], false)
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('never promotes a stacked secret to the caret', () => {
+    // the head settles elsewhere, the survivor was mounted unfocused and stays so
+    const { rerenderWith } = secretDock([secret(7), secret(8)])
+    rerenderWith([secret(8)])
+    expect(document.activeElement).toBe(document.body)
   })
 })
 

@@ -10,10 +10,10 @@ import { usePermitNoteAutoAnswer } from './decisionNote'
 // rendering through the shared DialogCardBody. This shell owns placement and
 // the focus policy: autofocus belongs to the focused pane only
 // (dialog-focus-policy.md), its head card takes the caret on mount, later
-// arrivals and background panes never steal it. Digits follow the same rule:
-// while the focused head card answers by option index, 1..9 pick that option
-// (dialogKeys.ts). A dialog answered elsewhere shows its real outcome as a
-// resolved chip that leaves on click or after a moment.
+// arrivals and background panes never steal it. Digits follow the same rule
+// on the compact layout: while the focused head card answers by option index,
+// 1..9 pick that option (dialogKeys.ts). A dialog answered elsewhere shows its
+// real outcome as a resolved chip that leaves on click or after a moment.
 //
 // The touch layout stacks full-width cards: permit and deny answer as
 // separate large buttons, never a compact one-liner against 44px touch
@@ -22,7 +22,9 @@ import { usePermitNoteAutoAnswer } from './decisionNote'
 // once and records a pending intent so the barrier's follow-up ask
 // auto-resolves (decisionNote.ts) instead of reading as required input.
 // Answered-elsewhere chips read their detail inline and leave on their own
-// or on tap. No head autofocus: focus belongs to the whole-screen composer.
+// or on tap. The focus grant crosses layouts: touch grants its head card the
+// same as the desktop, spending it only on the dedicated secret screen while
+// standard cards keep taps caret-free, digits included (dialogKeys.ts).
 //
 // An ended run owes no answer: its pending dialogs render through the same
 // body's read-only mode as inert context, the arrival region goes quiet (the
@@ -45,7 +47,7 @@ export function DialogDock({
   sessionId: string
   dialogs: InteractionPending[]
   outcomes: DialogOutcome[]
-  touch?: boolean // full-width cards, inline chip detail, no head autofocus
+  touch?: boolean // full-width cards, inline chip detail, dedicated secret screen
   autoFocusDialogs?: boolean
   ended?: boolean // the run has ended: dialogs render as read-only context
   onAnsweredLocally: (dialogId: number) => void
@@ -73,7 +75,7 @@ export function DialogDock({
               dialog={dlg}
               sessionId={sessionId}
               layout={touch ? 'touch' : 'compact'}
-              head={!touch && autoFocusDialogs && i === 0}
+              head={autoFocusDialogs && i === 0}
               readOnly={ended}
               onAnsweredLocally={onAnsweredLocally}
               onNoteIntent={recordIntent}

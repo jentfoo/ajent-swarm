@@ -146,6 +146,23 @@ describe('DialogCardBody focus', () => {
     expect(document.activeElement).toBe(answerFor(8))
   })
 
+  it('takes the caret on a touch head secret screen', () => {
+    const secretDialog = base({
+      id: 9,
+      kind: 'secret',
+      prompt: 'API key?',
+      text: true,
+      secret: true,
+    })
+    renderBody(secretDialog, 'touch', true)
+    expect(document.activeElement).toBe(answerFor(9))
+  })
+
+  it('leaves a touch head card unfocused', () => {
+    renderBody(textDialog, 'touch', true)
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('leaves stacked and background cards unfocused', () => {
     renderBody(textDialog, 'compact')
     expect(document.activeElement).toBe(document.body)
@@ -181,6 +198,14 @@ describe('DialogCardBody permit digits', () => {
   it('leaves the note unfocused so digits answer at once', () => {
     renderBody(permitDialog, 'compact', true)
     expect(document.activeElement).toBe(document.body)
+  })
+
+  it('claims no digits on a touch head card', () => {
+    const bodies = stubFetch({ settled: false })
+    renderBody(permitDialog, 'touch', true)
+
+    expect(pressDigit('1')).toBe(false)
+    expect(bodies).toHaveLength(0)
   })
 
   it('answers the first option with 1 and keeps the note empty', async () => {

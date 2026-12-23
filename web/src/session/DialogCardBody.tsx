@@ -34,10 +34,10 @@ interface DialogCardBodyProps {
 //
 // layout arranges controls only. head marks the focused dock's head card: it
 // alone may take the caret on mount, later arrivals and background panes never
-// steal it, and while it shows a plain option list its digits answer by
-// position (dialogKeys.ts). Touch surfaces grant no head, keeping taps free of
-// a stolen caret. readOnly swaps the whole body for the inert context card an
-// ended run leaves behind.
+// steal it. Compact spends the grant on the head input and its digits
+// (dialogKeys.ts), touch keeps taps caret-free and spends it only on the
+// dedicated secret screen. readOnly swaps the whole body for the inert
+// context card an ended run leaves behind.
 export function DialogCardBody({
   dialog,
   sessionId,
@@ -56,6 +56,7 @@ export function DialogCardBody({
       <SecretDialogScreen
         dialog={dialog}
         sessionId={sessionId}
+        head={head}
         onAnsweredLocally={onAnsweredLocally}
       />
     )
@@ -129,8 +130,10 @@ function StandardDialogBody({
     if (picked.deny !== undefined) onNoteIntent(dialog.id, note, picked.deny)
     void resolve({ index: picked.index })
   }
-  useDialogAnswerKeys(head && !multi && dialog.options !== undefined, (position) =>
-    pickChoice(position - 1),
+  // digits stay a compact affordance: touch answers by tap, never by key
+  useDialogAnswerKeys(
+    layout === 'compact' && head && !multi && dialog.options !== undefined,
+    (position) => pickChoice(position - 1),
   )
 
   if (layout === 'compact') {
@@ -321,16 +324,22 @@ function SecretAnswer({
 }
 
 // SecretDialogScreen takes over the view: a dedicated screen keeps the answer
-// off shared screens, with show and hide toggling the masked input.
+// off shared screens, with show and hide toggling the masked input. head is
+// the dock's focus grant, spent once as a mount-time autofocus.
 function SecretDialogScreen({
   dialog,
   sessionId,
+  head,
   onAnsweredLocally,
 }: {
   dialog: InteractionPending
   sessionId: string
+  head: boolean
   onAnsweredLocally: (dialogId: number) => void
 }): ReactElement {
+  // the autofocus decision pins at card mount: a grant gained later never
+  // moves the caret, matching the standard body
+  const [mayFocus] = useState(head)
   const [text, setText] = useState('')
   const [show, setShow] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -349,7 +358,11 @@ function SecretDialogScreen({
   }
 
   return (
-    <form className="card dialog-card touch secret-screen" onSubmit={submit}>
+    <form
+      className="card dialog-card touch secret-screen"
+      data-dialog-id={dialog.id}
+      onSubmit={submit}
+    >
       {dialog.subject && <p className="muted mono">{dialog.subject}</p>}
       <p className="dialog-prompt">{dialog.prompt || `[${dialog.kind}]`}</p>
       <div className="secret-row">
@@ -359,7 +372,7 @@ function SecretDialogScreen({
           value={text}
           onChange={(ev) => setText(ev.target.value)}
           aria-label="Secret answer"
-          autoFocus
+          autoFocus={mayFocus}
         />
         <button type="button" onClick={() => setShow(!show)} aria-pressed={show}>
           {show ? 'Hide' : 'Show'}

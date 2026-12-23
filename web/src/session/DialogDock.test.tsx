@@ -634,6 +634,14 @@ describe('DialogDock focus policy', () => {
   const answerFor = (id: number) =>
     document.querySelector<HTMLInputElement>(`[data-dialog-id="${id}"] input`)
 
+  const secretDialog = (id: number): InteractionPending => ({
+    id,
+    kind: 'secret',
+    prompt: `key ${id}?`,
+    text: true,
+    secret: true,
+  })
+
   it('takes the caret on the head answer of a focused dock', () => {
     renderDock([textDialog(1)])
     expect(document.activeElement).toBe(answerFor(1))
@@ -649,6 +657,11 @@ describe('DialogDock focus policy', () => {
     const input = answerFor(1)
     expect(input).toHaveAttribute('type', 'password')
     expect(document.activeElement).toBe(input)
+  })
+
+  it('autofocuses the head alone among stacked secrets', () => {
+    renderDock([secretDialog(1), secretDialog(2)])
+    expect(document.activeElement).toBe(answerFor(1))
   })
 
   it('never autofocuses secrets in an unfocused dock', () => {

@@ -58,12 +58,9 @@ export function useLongPress(
   const [pressed, setPressed] = useState(false)
   const [dragging, setDragging] = useState(false)
   // startX/startY anchor the slop check and name the hold point; they only
-  // matter while the gesture runs. lastX/lastY follow the pointer so a bare
-  // release (no event of its own) still resolves its target.
+  // matter while the gesture runs
   const startX = useRef(0)
   const startY = useRef(0)
-  const lastX = useRef(0)
-  const lastY = useRef(0)
   // fired marks a hold that ran past the threshold this gesture. Its release
   // must not leak through as a tap, and only a fired hold may drag.
   const fired = useRef(false)
@@ -205,8 +202,6 @@ export function useLongPress(
       fired.current = false
       startX.current = ev.clientX
       startY.current = ev.clientY
-      lastX.current = ev.clientX
-      lastY.current = ev.clientY
       pressEl.current = ev.currentTarget as HTMLElement
       pointerId.current = ev.pointerId
       setPressed(true)
@@ -232,8 +227,6 @@ export function useLongPress(
     onPointerMove: (ev) => {
       // only the owning pointer steers, cross-type primaries included
       if (!ev.isPrimary || ev.pointerId !== pointerId.current) return
-      lastX.current = ev.clientX
-      lastY.current = ev.clientY
       const dx = Math.abs(ev.clientX - startX.current)
       const dy = Math.abs(ev.clientY - startY.current)
       const moved = dx > moveSlopPx || dy > moveSlopPx
@@ -251,8 +244,10 @@ export function useLongPress(
     onPointerUp: (ev) => {
       // a foreign finger lifting never ends another's press
       if (ev.pointerId !== pointerId.current) return
-      // the target resolves at the release point, the last move can lag it
-      const target = draggingRef.current ? targetUnder(lastX.current, lastY.current) : null
+      // the drop resolves from the release's own coordinates: the browser
+      // can skip the final move, so the last delivered one may name a row
+      // the finger already left
+      const target = draggingRef.current ? targetUnder(ev.clientX, ev.clientY) : null
       if (fired.current) armClickBlock()
       finish(target !== null)
       cancel()

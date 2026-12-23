@@ -7,6 +7,7 @@ import { SwitcherRows } from './SwitcherRows'
 import { ChainEditorScreen } from './ChainScreens'
 import { QueueScreen } from './QueueScreens'
 import { pointAt } from '../test/elementFromPoint'
+import type { UnderAnswer } from '../test/elementFromPoint'
 import type { SwitcherRow } from './switcher'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
@@ -58,6 +59,29 @@ function stubFacts() {
       return Response.json([])
     }),
   )
+}
+
+// stubGroupWrites answers the providers' reads listing `sessions` and records
+// every group write's path and body, answering the write with `members`.
+function stubGroupWrites(sessions: unknown[], members: string[]) {
+  const groups: { path: string; body: unknown }[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/me')
+        return Response.json({ username: 'you', home: '/home/you', via: 'cookie' })
+      if (path === '/api/sessions') return Response.json(sessions)
+      if (path === '/api/attention') return Response.json(attention)
+      if (path.endsWith('/group')) {
+        groups.push({ path, body: JSON.parse(String(init?.body ?? '{}')) })
+        return Response.json({ id: 'grp_1', color: 3, members })
+      }
+      if (path.endsWith('/entries')) return Response.json({ entries: [] })
+      return Response.json([])
+    }),
+  )
+  return groups
 }
 
 // needsInputDialog is one attention digest row with an open dialog, the same
@@ -181,10 +205,10 @@ describe('SwitcherRows', () => {
     return user
   }
 
-  // dragChain holds one row onto its threshold, moves the pointer (the hold
-  // converts into a drag) and releases over the row a mocked elementFromPoint
-  // reports under the finger.
-  async function dragChain(source: Element, target: Element | null) {
+  // holdDrag presses a row past its threshold, then moves the pointer onto
+  // the row `underMove` names for the finger's point, converting the fired
+  // hold into a drag. Timers stay fake until a lift restores them.
+  async function holdDrag(source: Element, underMove: UnderAnswer) {
     vi.useFakeTimers()
     act(() => {
       source.dispatchEvent(
@@ -198,7 +222,7 @@ describe('SwitcherRows', () => {
       )
     })
     await act(() => vi.advanceTimersByTimeAsync(500))
-    under.set(target)
+    under.set(underMove)
     act(() => {
       source.dispatchEvent(
         new PointerEvent('pointermove', {
@@ -210,6 +234,11 @@ describe('SwitcherRows', () => {
         }),
       )
     })
+  }
+
+  // lift releases the held pointer at x, back on real timers like the hold's
+  // own release.
+  function lift(source: Element, x = 40) {
     vi.useRealTimers()
     act(() => {
       source.dispatchEvent(
@@ -217,7 +246,7 @@ describe('SwitcherRows', () => {
           bubbles: true,
           isPrimary: true,
           pointerId: 1,
-          clientX: 40,
+          clientX: x,
           clientY: 0,
         }),
       )
@@ -748,73 +777,24 @@ describe('SwitcherRows', () => {
   })
 
   it('groups one row with another by held drag', async () => {
-    const groups: { path: string; body: unknown }[] = []
-    const fetchSpy = vi.fn(async (url: string | URL, init?: RequestInit) => {
-      const path = String(url).split('?')[0]
-      if (path === '/api/me')
-        return Response.json({ username: 'you', home: '/home/you', via: 'cookie' })
-      if (path === '/api/sessions')
-        return Response.json([
-          { sessionId: '01A', name: 'project', state: 'online' },
-          { sessionId: '01B', name: 'other', state: 'online' },
-        ])
-      if (path === '/api/attention') return Response.json(attention)
-      if (path.endsWith('/group')) {
-        groups.push({ path, body: JSON.parse(String(init?.body ?? '{}')) })
-        return Response.json({ id: 'grp_1', color: 3, members: ['01A', '01B'] })
-      }
-      if (path.endsWith('/entries')) return Response.json({ entries: [] })
-      return Response.json([])
-    })
-    vi.stubGlobal('fetch', fetchSpy)
+    const groups = stubGroupWrites(
+      [
+        { sessionId: '01A', name: 'project', state: 'online' },
+        { sessionId: '01B', name: 'other', state: 'online' },
+      ],
+      ['01A', '01B'],
+    )
     renderRows([row(), row({ sessionId: '01B', label: 'other' })])
     await screen.findByText('project')
 
     const source = document.querySelector('[data-session-id="01A"]')!
     const target = document.querySelector('[data-session-id="01B"]')!
-    vi.useFakeTimers()
-    act(() => {
-      source.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          isPrimary: true,
-          pointerId: 1,
-          clientX: 0,
-          clientY: 0,
-        }),
-      )
-    })
-    await act(() => vi.advanceTimersByTimeAsync(500))
-    // the hold opened the menu, movement converts the same press into a drag
-    expect(screen.getByRole('menu')).toBeInTheDocument()
-    under.set(target)
-    act(() => {
-      source.dispatchEvent(
-        new PointerEvent('pointermove', {
-          bubbles: true,
-          isPrimary: true,
-          pointerId: 1,
-          clientX: 40,
-          clientY: 0,
-        }),
-      )
-    })
+    await holdDrag(source, target)
+    // the drag takes over the held press, closing the menu the hold opened
     expect(screen.queryByRole('menu')).toBeNull()
     expect(target).toHaveClass('group-target')
     expect(source).toHaveClass('drag-source')
-
-    vi.useRealTimers()
-    act(() => {
-      source.dispatchEvent(
-        new PointerEvent('pointerup', {
-          bubbles: true,
-          isPrimary: true,
-          pointerId: 1,
-          clientX: 40,
-          clientY: 0,
-        }),
-      )
-    })
+    lift(source)
 
     // the dropped-on row anchors, the dragged session joins its group; no
     // chain editor opens on either device's path
@@ -825,6 +805,38 @@ describe('SwitcherRows', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('anchors the group write at the release row', async () => {
+    const groups = stubGroupWrites(
+      [
+        { sessionId: '01A', name: 'project', state: 'online' },
+        { sessionId: '01B', name: 'other', state: 'online' },
+        { sessionId: '01C', name: 'third', state: 'online' },
+      ],
+      ['01A', '01C'],
+    )
+    renderRows([
+      row(),
+      row({ sessionId: '01B', label: 'other' }),
+      row({ sessionId: '01C', label: 'third' }),
+    ])
+    await screen.findByText('project')
+
+    const source = document.querySelector('[data-session-id="01A"]')!
+    const target = document.querySelector('[data-session-id="01B"]')!
+    const landed = document.querySelector('[data-session-id="01C"]')!
+    // the move parks the highlight on 01B, the lift lands over 01C without a
+    // final move between them: the write follows the release point
+    await holdDrag(source, (x) => (x > 40 ? landed : target))
+    expect(target).toHaveClass('group-target')
+    lift(source, 60)
+
+    await vi.waitFor(() => {
+      expect(groups).toEqual([{ path: '/api/sessions/01C/group', body: { otherId: '01A' } }])
+    })
+    expect(target).not.toHaveClass('group-target')
+    expect(landed).not.toHaveClass('group-target')
+  })
+
   it('refuses a held-drag drop onto ended rows', async () => {
     stubFacts()
     renderRows([row(), endedRow({ sessionId: '01C', label: 'old' })])
@@ -832,11 +844,12 @@ describe('SwitcherRows', () => {
 
     const source = document.querySelector('[data-session-id="01A"]')!
     const ended = document.querySelector('[data-session-id="01C"]')!
-    await dragChain(source, ended)
+    await holdDrag(source, ended)
 
     // the Recent tail never takes a drop: no highlight while over it, and a
     // release over it writes nothing
     expect(ended).not.toHaveClass('group-target')
+    lift(source)
     const writes = vi.mocked(fetch).mock.calls.map(([u]) => String(u).split('?')[0])
     expect(writes.filter((path) => path.endsWith('/group'))).toEqual([])
   })
@@ -848,31 +861,7 @@ describe('SwitcherRows', () => {
 
     const source = document.querySelector('[data-session-id="01A"]')!
     const target = document.querySelector('[data-session-id="01B"]')!
-    vi.useFakeTimers()
-    act(() => {
-      source.dispatchEvent(
-        new PointerEvent('pointerdown', {
-          bubbles: true,
-          isPrimary: true,
-          pointerId: 1,
-          clientX: 0,
-          clientY: 0,
-        }),
-      )
-    })
-    await act(() => vi.advanceTimersByTimeAsync(500))
-    under.set(target)
-    act(() => {
-      source.dispatchEvent(
-        new PointerEvent('pointermove', {
-          bubbles: true,
-          isPrimary: true,
-          pointerId: 1,
-          clientX: 40,
-          clientY: 0,
-        }),
-      )
-    })
+    await holdDrag(source, target)
     vi.useRealTimers()
     expect(target).toHaveClass('group-target')
 

@@ -482,8 +482,8 @@ describe('useLongPress', () => {
   })
 })
 
-// DragHarness wires the gesture with a drop config over two rows: the source
-// carries the handlers, the neighbour stands in as the row a mocked
+// DragHarness wires the gesture with a drop config over three rows: the
+// source carries the handlers, the neighbours stand in as the rows a mocked
 // elementFromPoint reports under the finger.
 function DragHarness({
   onLongPress,
@@ -501,7 +501,7 @@ function DragHarness({
   onDragEnd: () => void
 }) {
   const handlers = useLongPress(onLongPress, {
-    canDrop: (id) => id === 'B',
+    canDrop: (id) => id === 'B' || id === 'C',
     onDragStart,
     onDragTarget,
     onDrop,
@@ -514,6 +514,9 @@ function DragHarness({
       </div>
       <div data-testid="target" data-session-id="B" onClick={onTapTarget}>
         target
+      </div>
+      <div data-testid="next" data-session-id="C">
+        next
       </div>
     </div>
   )
@@ -564,14 +567,16 @@ describe('useLongPress drag', () => {
     })
   }
 
-  function release(row: Element) {
+  // release lifts the pointer at the move's own point, or a named x when the
+  // finger drifted after the last delivered move
+  function release(row: Element, x = 40) {
     act(() => {
       row.dispatchEvent(
         new PointerEvent('pointerup', {
           bubbles: true,
           isPrimary: true,
           pointerId: 1,
-          clientX: 40,
+          clientX: x,
           clientY: 0,
         }),
       )
@@ -598,6 +603,51 @@ describe('useLongPress drag', () => {
       release(row)
       expect(drag.onDrop).toHaveBeenCalledWith('B')
       expect(drag.onDragEnd).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops at the release point over a new row', async () => {
+    vi.useFakeTimers()
+    try {
+      const drag = dragCallbacks()
+      render(<DragHarness onLongPress={vi.fn()} onTapTarget={() => {}} {...drag} />)
+      const row = screen.getByTestId('row')
+      const target = screen.getByTestId('target')
+      const next = screen.getByTestId('next')
+
+      // the last delivered move parks the highlight on B, the lift lands over
+      // C without a final move between them: the release point wins
+      under.set((x) => (x > 40 ? next : target))
+      await holdLift(row)
+      expect(drag.onDragTarget).toHaveBeenCalledWith('B')
+
+      release(row, 60)
+      expect(drag.onDrop).toHaveBeenCalledWith('C')
+      expect(drag.onDragEnd).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses a release past the highlighted row', async () => {
+    vi.useFakeTimers()
+    try {
+      const drag = dragCallbacks()
+      render(<DragHarness onLongPress={vi.fn()} onTapTarget={() => {}} {...drag} />)
+      const row = screen.getByTestId('row')
+      const target = screen.getByTestId('target')
+
+      // the move highlighted B, the lift landed on refused ground: the stale
+      // highlight must not drop
+      under.set((x) => (x > 40 ? null : target))
+      await holdLift(row)
+      expect(drag.onDragTarget).toHaveBeenCalledWith('B')
+
+      release(row, 60)
+      expect(drag.onDrop).not.toHaveBeenCalled()
+      expect(drag.onDragEnd).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }

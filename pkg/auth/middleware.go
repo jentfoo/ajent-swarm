@@ -63,8 +63,9 @@ func (s *Service) authenticate(r *http.Request) (Principal, bool, bool) {
 			return p, renewed, true
 		}
 	}
-	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-		raw := strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
+	scheme, raw, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if ok && strings.EqualFold(scheme, "Bearer") {
+		raw = strings.TrimSpace(raw)
 		if raw != "" {
 			p, err := s.Bearer(r.Context(), raw)
 			if err == nil {

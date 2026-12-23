@@ -110,6 +110,48 @@ func TestMiddleware(t *testing.T) {
 
 			assert.Equal(t, http.StatusNoContent, rec.Code)
 		})
+
+		t.Run("bearer_scheme_case_insensitive", func(t *testing.T) {
+			token, err := svc.CreateToken(ctx, "casing")
+			require.NoError(t, err)
+
+			for _, scheme := range []string{"Bearer", "bearer", "BEARER", "bEaReR"} {
+				t.Run(scheme, func(t *testing.T) {
+					req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/secret", nil)
+					req.Header.Set("Authorization", scheme+" "+token)
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+
+					assert.Equal(t, http.StatusNoContent, rec.Code)
+				})
+			}
+		})
+
+		t.Run("malformed_bearer_refused", func(t *testing.T) {
+			token, err := svc.CreateToken(ctx, "malformed")
+			require.NoError(t, err)
+
+			tests := []struct {
+				name  string
+				value string
+			}{
+				{name: "missing_space", value: "Bearer" + token},
+				{name: "wrong_scheme", value: "Basic " + token},
+				{name: "scheme_only", value: "Bearer"},
+				{name: "empty_token", value: "Bearer "},
+				{name: "lower_scheme_bad_secret", value: "bearer swt_bogus"},
+			}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/secret", nil)
+					req.Header.Set("Authorization", tt.value)
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+
+					assert.Equal(t, http.StatusUnauthorized, rec.Code)
+				})
+			}
+		})
 	})
 
 	t.Run("slide_renewal_matches_transport", func(t *testing.T) {

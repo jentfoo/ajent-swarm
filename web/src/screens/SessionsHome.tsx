@@ -8,6 +8,7 @@ import { useArmedConfirm } from '../hooks/useArmedConfirm'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useLaunchFacts } from '../hooks/useLaunchFacts'
 import { useLaunchForm, type LaunchTarget } from '../hooks/useLaunchForm'
+import { useNewSessionShortcut } from '../hooks/useNewSessionShortcut'
 import { useListSelection, linearRange } from '../hooks/useListSelection'
 import { useResume } from '../hooks/useResume'
 import { useStop } from '../hooks/useStop'
@@ -91,7 +92,9 @@ export default function SessionsHome() {
   // the rail's attention model, read by the state filter and the urgency sort
   const { needs, waiting, working } = useWorkspace()
   useDocumentTitle('Sessions')
-  const [launching, setLaunching] = useState(false)
+  // opens for the manifest shortcut's ?new=1, handed off from the workspace
+  const [launching, setLaunching] = useNewSessionShortcut()
+
   // local view state: the grid narrows, selection and actions never do
   const [filter, setFilter] = useState('')
   const [stateFilter, setStateFilter] = useState<SessionStateFilter>('all')

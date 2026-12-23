@@ -53,6 +53,13 @@ function TileProbe() {
   return <div>tiled {params.get('open')}</div>
 }
 
+// SearchProbe shows the live query string, so tests can assert what the URL
+// carries once the launch panel has spent the shortcut param.
+function SearchProbe() {
+  const [params] = useSearchParams()
+  return <div data-testid="search">{params.toString()}</div>
+}
+
 describe('SessionsHome', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -102,6 +109,9 @@ describe('SessionsHome', () => {
       if (base === '/api/models/options' || base === '/api/tools/options') {
         return Promise.resolve(Response.json([]))
       }
+      if (base === '/api/saved-sessions') {
+        return Promise.resolve(Response.json([]))
+      }
       throw new Error(`unexpected fetch ${init?.method ?? 'GET'} ${base}`)
     })
     vi.stubGlobal('WebSocket', MockWebSocket)
@@ -112,9 +122,9 @@ describe('SessionsHome', () => {
     vi.unstubAllGlobals()
   })
 
-  function renderHome() {
+  function renderHome(initialEntry = '/') {
     return render(
-      <MemoryRouter initialEntries={['/']}>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <AuthProvider>
           <SwarmProvider>
             <WorkspaceProvider>
@@ -124,6 +134,7 @@ describe('SessionsHome', () => {
                 <Route path="/tile" element={<TileProbe />} />
                 <Route path="/s/:sessionId" element={<div>session</div>} />
               </Routes>
+              <SearchProbe />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -467,6 +478,29 @@ describe('SessionsHome', () => {
     expect(screen.getByRole('checkbox', { name: 'Select beta for tiling' })).not.toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'Select gamma for tiling' })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: 'Select delta for tiling' })).not.toBeChecked()
+  })
+
+  it('keeps the launch panel closed without the shortcut param', async () => {
+    renderHome()
+    await screen.findByText('01A')
+
+    // the panel stays one click away instead of pushing the grid down
+    expect(screen.queryByLabelText('Working directory')).not.toBeInTheDocument()
+    expect(screen.getByTestId('search').textContent).toBe('')
+  })
+
+  it('opens the launch panel for the shortcut param and spends it', async () => {
+    renderHome('/?new=1')
+
+    // the workspace handoff opens the form without a click, mirroring the
+    // mobile launcher's ?new=1 contract
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Working directory')).toBeInTheDocument()
+
+    // the param is spent once consumed, so a refresh does not reopen it
+    await waitFor(() => expect(screen.getByTestId('search').textContent).toBe(''))
+    // and spending it must not collapse the panel it opened
+    expect(screen.getByLabelText('Working directory')).toBeInTheDocument()
   })
 
   it('seeds the launch form with the most recent workspace', async () => {

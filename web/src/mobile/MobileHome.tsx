@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { useCallback, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router'
 
 import type { SavedSession } from '../api/types'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useLaunchFacts, type LaunchFacts } from '../hooks/useLaunchFacts'
 import { useLaunchForm } from '../hooks/useLaunchForm'
+import { useNewSessionShortcut } from '../hooks/useNewSessionShortcut'
 import { useResume } from '../hooks/useResume'
 import { useAuth } from '../providers/auth'
 import { useSwarm } from '../providers/swarm'
@@ -73,24 +74,8 @@ export default function MobileHome() {
 // button stays one tap without its form pushing the session list down.
 function NewSessionSection({ facts }: { facts: LaunchFacts }) {
   const navigate = useNavigate()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [open, setOpen] = useNewSessionShortcut()
   const { refreshSessions } = useSwarm()
-
-  // the manifest's "New session" shortcut lands on /?new=1: open for it and
-  // spend the param with a replace once consumed, so a refresh never reopens.
-  // The render-time setOpen covers an in-app navigation that re-carries it
-  const wantsNew = searchParams.get('new') === '1'
-  const [open, setOpen] = useState(wantsNew)
-  if (wantsNew && !open) {
-    setOpen(true) // adjusting during render, React's documented reset pattern
-  }
-
-  useEffect(() => {
-    if (!wantsNew) return
-    const next = new URLSearchParams(searchParams)
-    next.delete('new')
-    setSearchParams(next, { replace: true })
-  }, [wantsNew, searchParams, setSearchParams])
 
   return (
     <section aria-label="New session">

@@ -40,9 +40,10 @@ const contentSecurityPolicy = "default-src 'self'; " +
 	"img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; " +
 	"object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
 
-// Handler serves the embedded dist directory. A path without an extension
-// that misses a file renders the SPA document, an asset miss stays 404 so a
-// broken script reference is visible instead of silently parsing HTML.
+// Handler serves the embedded dist directory. A miss renders the SPA
+// document unless the name looks like an asset (has an extension or sits
+// under assets/), so a broken script reference stays a visible 404 instead
+// of silently parsing HTML.
 func Handler() http.Handler {
 	sub, err := fs.Sub(distFS, "dist")
 	if err != nil { // unreachable for the embedded layout
@@ -64,7 +65,9 @@ func Handler() http.Handler {
 		}
 		f, err := sub.Open(name)
 		if err != nil {
-			if path.Ext(name) != "" {
+			// fingerprinted names are never routes, an assets/ miss stays a
+			// visible 404 rather than serving the document
+			if path.Ext(name) != "" || strings.HasPrefix(name, assetsDir) {
 				// no negative caching: a rebuilt asset must apply at once
 				w.Header().Set("Cache-Control", cacheRevalidate)
 				http.NotFound(w, r)

@@ -61,6 +61,26 @@ func TestRetention(t *testing.T) {
 		assert.Len(t, txt, 64)
 	})
 
+	t.Run("rotate_child_logs_repeat", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "4242.log")
+		first := strings.Repeat("x", 64)
+		require.NoError(t, os.WriteFile(path, []byte(first), 0o600))
+		RotateChildLogs(dir, 32, 1, testLogger())
+
+		// the second pass replaces the first archive instead of failing on it
+		second := strings.Repeat("y", 64)
+		require.NoError(t, os.WriteFile(path, []byte(second), 0o600))
+		RotateChildLogs(dir, 32, 1, testLogger())
+
+		live, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Empty(t, live)
+		one, err := os.ReadFile(path + ".1")
+		require.NoError(t, err)
+		assert.Equal(t, second, string(one))
+	})
+
 	t.Run("zero_cap_disables_rotation", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "4242.log")

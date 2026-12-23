@@ -63,20 +63,48 @@ func TestWriter(t *testing.T) {
 		assert.NoError(t, w.Close())
 	})
 
+	t.Run("writer_one_backup_repeats", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "swarm.log")
+		w, err := NewWriter(path, 40, 1)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = w.Close() })
+
+		line := strings.Repeat("a", 16) + "\n"
+		for i := 0; i < 6; i++ {
+			_, err = w.Write([]byte(line))
+			require.NoError(t, err)
+		}
+
+		// repeated rotations keep exactly one archive, two lines each
+		one, err := os.ReadFile(path + ".1")
+		require.NoError(t, err)
+		assert.Equal(t, strings.Repeat(line, 2), string(one))
+		live, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, strings.Repeat(line, 2), string(live))
+		assert.NoFileExists(t, path+".2")
+	})
+
 	t.Run("writer_recovers_after_failed_shift", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "swarm.log")
-		// a directory parked at path.2 blocks moving the existing archive up
-		require.NoError(t, os.Mkdir(path+".2", 0o700))
 
 		w, err := NewWriter(path, 40, 2)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 
 		line := strings.Repeat("a", 16) + "\n"
-		// the first rotation fills path.1, the second hits the blocker and
-		// degrades to writing through the still-open live file
-		for i := 0; i < 5; i++ {
+		// the first rotation fills path.1
+		for i := 0; i < 3; i++ {
+			_, err = w.Write([]byte(line))
+			require.NoError(t, err)
+		}
+
+		// a non-empty directory parked at path.2 blocks moving the archive up,
+		// the next rotation degrades to writing through the still-open live file
+		require.NoError(t, os.Mkdir(path+".2", 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(path+".2", "keeper"), []byte("x"), 0o600))
+		for i := 0; i < 2; i++ {
 			_, err = w.Write([]byte(line))
 			require.NoError(t, err)
 		}
@@ -93,7 +121,7 @@ func TestWriter(t *testing.T) {
 		assert.True(t, blocked.IsDir())
 
 		// clearing the blocker lets a later write rotate normally again
-		require.NoError(t, os.Remove(path+".2"))
+		require.NoError(t, os.RemoveAll(path+".2"))
 		_, err = w.Write([]byte(line))
 		require.NoError(t, err)
 
@@ -236,6 +264,32 @@ func TestWriter(t *testing.T) {
 	})
 }
 
+func TestShiftArchives(t *testing.T) {
+	t.Parallel()
+
+	t.Run("one_backup_drops_archive", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "child.log")
+		require.NoError(t, os.WriteFile(path+".1", []byte("old"), 0o600))
+
+		require.NoError(t, shiftArchives(path, 1))
+
+		assert.NoFileExists(t, path+".1")
+	})
+
+	t.Run("missing_archives_skipped", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "child.log")
+		require.NoError(t, os.WriteFile(path+".1", []byte("newest"), 0o600))
+
+		require.NoError(t, shiftArchives(path, 3))
+
+		got, err := os.ReadFile(path + ".2")
+		require.NoError(t, err)
+		assert.Equal(t, "newest", string(got))
+		assert.NoFileExists(t, path+".1")
+		assert.NoFileExists(t, path+".3")
+	})
+}
+
 func TestTruncateRotate(t *testing.T) {
 	t.Parallel()
 
@@ -285,6 +339,58 @@ func TestTruncateRotate(t *testing.T) {
 		assert.Equal(t, "first", string(got))
 		assert.NoFileExists(t, path+".3")
 		live, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Empty(t, live)
+	})
+
+	t.Run("one_backup_replaces_archive", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "child.log")
+		first := strings.Repeat("a", 50)
+		require.NoError(t, os.WriteFile(path, []byte(first), 0o600))
+
+		require.NoError(t, TruncateRotate(path, 32, 1))
+
+		got, err := os.ReadFile(path + ".1")
+		require.NoError(t, err)
+		assert.Equal(t, first, string(got))
+
+		// the second rotation replaces the first archive instead of failing on it
+		second := strings.Repeat("b", 50)
+		require.NoError(t, os.WriteFile(path, []byte(second), 0o600))
+		require.NoError(t, TruncateRotate(path, 32, 1))
+
+		got, err = os.ReadFile(path + ".1")
+		require.NoError(t, err)
+		assert.Equal(t, second, string(got))
+		assert.NoFileExists(t, path+".2")
+		live, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Empty(t, live)
+	})
+
+	t.Run("failed_rotation_recovers_later", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "child.log")
+		old := strings.Repeat("n", 40)
+		require.NoError(t, os.WriteFile(path, []byte(old), 0o600))
+		// a non-empty directory parked at slot 1 blocks dropping the archive
+		require.NoError(t, os.Mkdir(path+".1", 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(path+".1", "keeper"), []byte("x"), 0o600))
+
+		require.Error(t, TruncateRotate(path, 16, 1))
+
+		// the failed rotation left the live log intact for the next attempt
+		live, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, old, string(live))
+
+		require.NoError(t, os.RemoveAll(path+".1"))
+		require.NoError(t, TruncateRotate(path, 16, 1))
+
+		got, err := os.ReadFile(path + ".1")
+		require.NoError(t, err)
+		assert.Equal(t, old, string(got))
+		live, err = os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Empty(t, live)
 	})

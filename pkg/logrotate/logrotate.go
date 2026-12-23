@@ -201,6 +201,10 @@ func shiftArchives(path string, backups int) error {
 	if backups <= 0 {
 		return nil
 	}
+	// the oldest archive has no higher slot to move into, drop it
+	if err := os.Remove(archivePath(path, backups)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("shift log archives %s: %w", path, err)
+	}
 	for i := backups - 1; i >= 1; i-- {
 		from, to := archivePath(path, i), archivePath(path, i+1)
 		if err := os.Rename(from, to); err != nil && !os.IsNotExist(err) {

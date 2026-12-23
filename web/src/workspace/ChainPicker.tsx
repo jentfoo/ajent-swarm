@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react'
 
+import type { SessionStatus } from '../api/types'
 import { useSwarm } from '../providers/swarm'
 import { useSessionNamer } from '../session/useSessionLabel'
 import { reachableSession } from './TileWorkspace'
@@ -8,10 +9,52 @@ import { reachableSession } from './TileWorkspace'
 // modal and mobile pushed screen alike.
 export const chainPickerIntro = 'Pick the session that runs after this one:'
 
+// chainCandidate reports whether a row is eligible to take a delivery before
+// the registry checks: not the parent, not a one-shot, reachable now.
+function chainCandidate(parentId: string, s: SessionStatus): boolean {
+  return s.sessionId !== parentId && s.oneshot !== true && reachableSession(s)
+}
+
+// chainableSessions derives the sessions a chain from parentId may deliver
+// into: every candidate except one already taking a delivery and one whose
+// link would close a loop behind the parent. Mirrors CreateChain's conflict
+// and cycle checks, keep in step.
+export function chainableSessions(sessions: SessionStatus[], parentId: string): SessionStatus[] {
+  // one live delivery per session, so the inbound fold is both the occupied
+  // fact and the edge the cycle walk climbs
+  const inbound = new Map(sessions.map((s) => [s.sessionId, s.chainedOn]))
+  return sessions.filter(
+    (s) =>
+      chainCandidate(parentId, s) &&
+      inbound.get(s.sessionId) === undefined &&
+      !chainClosesLoop(inbound, parentId, s.sessionId),
+  )
+}
+
+// chainClosesLoop reports whether a parent-to-child link would feed itself:
+// climbing the live inbound links above the parent reaches the child. The
+// registry holds no cycles, the hop bound only fences a corrupt fold.
+// Mirrors chainCycleLocked, keep in step.
+function chainClosesLoop(
+  inbound: ReadonlyMap<string, string | undefined>,
+  parentId: string,
+  childId: string,
+): boolean {
+  let cur = parentId
+  for (let hop = 0; hop <= inbound.size; hop++) {
+    const up = inbound.get(cur)
+    if (up === undefined) return false
+    if (up === childId) return true
+    cur = up
+  }
+  return true
+}
+
 // ChainTargets lists the sessions a chain may deliver into: every reachable
-// session except the parent itself and one-shots.
-// Both entry surfaces render it, the desktop settings menu inside its modal
-// and mobile inside a pushed screen, so target picking stays one derivation.
+// session except the parent itself and one-shots, minus the targets the
+// server would refuse anyway. Both entry surfaces render it, the desktop
+// settings menu inside its modal and mobile inside a pushed screen, so target
+// picking stays one derivation.
 export function ChainTargets({
   parentId,
   onPick,
@@ -25,11 +68,18 @@ export function ChainTargets({
   const { sessions } = useSwarm()
   const nameFor = useSessionNamer()
 
-  const targets = sessions.filter(
-    (s) => s.sessionId !== parentId && s.oneshot !== true && reachableSession(s),
-  )
+  const targets = chainableSessions(sessions, parentId)
   if (targets.length === 0) {
-    return showEmpty ? <p className="muted">No other live sessions to chain into.</p> : null
+    if (!showEmpty) return null
+    // no candidate at all reads differently from every candidate chained away
+    const anyCandidate = sessions.some((s) => chainCandidate(parentId, s))
+    return (
+      <p className="muted">
+        {anyCandidate
+          ? 'Every other live session is already chained or would close a loop.'
+          : 'No other live sessions to chain into.'}
+      </p>
+    )
   }
   return (
     <div className="chain-targets" role="list" aria-label="Chain target sessions">

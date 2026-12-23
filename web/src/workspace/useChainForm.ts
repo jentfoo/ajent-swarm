@@ -46,7 +46,7 @@ export interface ChainForm {
 // create or edit.
 export function useChainForm(draft: ChainDraft | null, onDone: () => void): ChainForm {
   const { rememberChain } = useWorkspace()
-  const { refreshAttention } = useSwarm()
+  const { refreshAttention, refreshSessions } = useSwarm()
   const nameFor = useSessionNamer()
 
   const editing = draft?.chain
@@ -107,6 +107,8 @@ export function useChainForm(draft: ChainDraft | null, onDone: () => void): Chai
       rememberChain(chain)
       onDone()
       void refreshAttention()
+      // the picker reads chain folds off the listing, refresh it at once
+      void refreshSessions()
     } catch (err) {
       setError(describeError(err, 'Chaining the sessions failed.'))
     } finally {

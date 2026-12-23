@@ -104,11 +104,16 @@ export default function RunsHistory() {
   // One path reloads on every actual job change, select edits and history
   // navigation alike, while the poll's initial tick covers the mount-time load
   // (this ref is seeded at mount) and later cadence ticks read the latest
-  // filter through the callback ref.
+  // filter through the callback ref. A change drops the previous filter's
+  // rows, error and selection first: they must never render as the new
+  // filter's results, whatever its own load goes on to answer.
   const loadedJobRef = useRef(jobFilter)
   useEffect(() => {
     if (loadedJobRef.current === jobFilter) return
     loadedJobRef.current = jobFilter
+    setRuns(null)
+    setError('')
+    setSelectedId(undefined)
     void load(jobFilter)
   }, [jobFilter, load])
 

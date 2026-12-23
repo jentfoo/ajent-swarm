@@ -853,6 +853,87 @@ describe('RunsHistory', () => {
     })
   })
 
+  // The parked-runs mock stands in for a slow backend: the initial load
+  // commits all rows, then the select's own request and its reply are timed by
+  // hand so the tests observe exactly what shows while a filter reload runs.
+  function stubParkedRuns() {
+    const parked: Array<{ job: string | null; resolve: (r: Response) => void }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request, init?: RequestInit) => {
+        const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+        const base = path.split('?')[0]
+        if (base === '/api/me')
+          return Promise.resolve(Response.json({ username: 'you', via: 'cookie' }))
+        if (
+          base === '/api/sessions' ||
+          base === '/api/attention' ||
+          base === '/api/models/options'
+        ) {
+          return Promise.resolve(Response.json([]))
+        }
+        if (base === '/api/jobs') return Promise.resolve(Response.json(jobs))
+        if (base === '/api/runs') {
+          const job = new URLSearchParams(path.split('?')[1] ?? '').get('job')
+          return new Promise<Response>((resolve) => {
+            parked.push({ job, resolve })
+          })
+        }
+        throw new Error(`unexpected fetch ${init?.method ?? 'GET'} ${base}`)
+      }),
+    )
+    return parked
+  }
+
+  it('hides the previous filter rows while the next load runs', async () => {
+    const parked = stubParkedRuns()
+    renderRuns()
+    await waitFor(() => expect(parked).toHaveLength(1))
+    parked[0].resolve(Response.json(runs))
+    await screen.findByTestId('run-11')
+
+    const user = userEvent.setup()
+    await user.selectOptions(screen.getByLabelText(/Job/), '6')
+    expect(parked[1]?.job).toBe('6')
+
+    // the old job's rows cannot read as the narrowed filter's results: they
+    // leave at once and the loading line covers the reload
+    expect(screen.queryByTestId('run-11')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('run-13')).not.toBeInTheDocument()
+    expect(screen.getByText('Loading run history…')).toHaveAttribute('aria-busy', 'true')
+
+    parked[1].resolve(Response.json([runs[1]]))
+    await screen.findByTestId('run-12')
+    expect(screen.queryByText('Loading run history…')).not.toBeInTheDocument()
+  })
+
+  it('keeps a failed filter load from showing the old rows', async () => {
+    const parked = stubParkedRuns()
+    renderRuns()
+    await waitFor(() => expect(parked).toHaveLength(1))
+    parked[0].resolve(Response.json(runs))
+    await screen.findByTestId('run-11')
+
+    const user = userEvent.setup()
+    await user.selectOptions(screen.getByLabelText(/Job/), '6')
+    parked[1].resolve(Response.json({ error: 'internal_error' }, { status: 500 }))
+
+    // the alert stands alone: no row from the previous filter survives as a
+    // current result, and the loading line yields to the failure
+    expect(await screen.findByRole('alert')).toHaveTextContent('The service hit an internal error.')
+    expect(screen.queryByTestId('run-11')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('run-12')).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading run history…')).not.toBeInTheDocument()
+
+    // a later successful load repaints under the still-selected filter
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    await waitFor(() => expect(parked).toHaveLength(3))
+    expect(parked[2]?.job).toBe('6')
+    parked[2].resolve(Response.json([runs[1]]))
+    await screen.findByTestId('run-12')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('swallows aborted loads silently', async () => {
     const parked: Array<{ resolve: (r: Response) => void }> = []
     vi.stubGlobal(

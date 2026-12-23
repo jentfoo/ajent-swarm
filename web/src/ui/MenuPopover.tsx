@@ -147,8 +147,9 @@ function enabledItems(menu: HTMLElement): HTMLElement[] {
 // back height-capped with a scroll. It follows the trigger on scroll, resize
 // and any layout shift while open, registers with ui/overlayStack for its
 // lifetime, and closes on a plain Escape or an outside pointerdown: only the
-// topmost of stacked popovers answers Escape, presses another listener already
-// claimed are left alone. Closing returns focus to the element focused at open.
+// topmost of stacked popovers answers Escape, and a press another listener
+// already claimed is left alone on either path. Closing returns focus to
+// the element focused at open.
 // The layer enters through .pop-fade, an opacity-only fade: a transform would
 // move the box mount measurement reads.
 //
@@ -309,6 +310,8 @@ export function MenuPopover({
       onMenuKey(ev, menu, anchorRef.current, () => closeRef.current())
     }
     const onPointerDown = (ev: PointerEvent) => {
+      // a claimed press is never an outside dismissal, matching the keyboard path
+      if (ev.defaultPrevented) return
       const target = ev.target as Node
       // the trigger toggles itself, inside the menu is this component's ground
       if (menuRef.current?.contains(target) || anchorRef.current?.contains(target)) return

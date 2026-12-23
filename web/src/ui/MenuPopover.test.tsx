@@ -270,6 +270,26 @@ describe('MenuPopover', () => {
     expect(screen.getByRole('menu')).toBeInTheDocument()
   })
 
+  it('leaves a press claimed elsewhere alone', () => {
+    // e.g. a tile divider preventing the press to own its drag: the claim makes
+    // it another handler's press, never an outside dismissal, matching escape
+    render(
+      <>
+        <Harness />
+        <button type="button" onPointerDown={(ev) => ev.preventDefault()}>
+          claimer
+        </button>
+      </>,
+    )
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'claimer' }))
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+
+    // the claim rode that one press: a later unclaimed press still dismisses
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
   it('restores trigger focus on escape close', async () => {
     const user = userEvent.setup()
     render(<Harness startOpen={false} />)

@@ -167,13 +167,4 @@ describe('LoginScreen', () => {
     ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeEnabled()
   })
-
-  it('returns a signed-in visitor to the saved target', async () => {
-    authed = true
-    renderLogin({ from: '/sessions?focus=01A' })
-
-    // /api/me resolves first, so the redirect happens without signing in
-    expect(await screen.findByTestId('url')).toBeInTheDocument()
-    expect(settledURL()).toBe('/sessions?focus=01A')
-  })
 })

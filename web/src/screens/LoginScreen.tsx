@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { Navigate, useLocation, useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 
 import { describeError } from '../api/errors'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
@@ -10,7 +10,7 @@ import { useAuth } from '../providers/auth'
 // where an expired session started (path plus query), so signing in returns
 // there.
 export default function LoginScreen() {
-  const { login, status } = useAuth()
+  const { login } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   useDocumentTitle('Sign in')
@@ -19,11 +19,6 @@ export default function LoginScreen() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-
-  if (status === 'authed') {
-    // Already signed in (a parallel tab logged in, or back-navigation).
-    return <Navigate to={fromLocation(location.state) || '/'} replace />
-  }
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault()

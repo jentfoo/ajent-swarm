@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 
 import { describeError } from '../api/errors'
@@ -45,10 +45,19 @@ export default function RecoveryScreen(): ReactElement {
   const [busy, setBusy] = useState(false)
   const settled = reply?.state === 'resumed' || reply?.state === 'skipped'
 
+  // Replies commit in request order: polls take the next seq and drop when
+  // superseded, an action bumps the seq and holds polls off until its reply
+  // lands, so a delayed read never repaints a stale record.
+  const pollSeq = useRef(0)
+  const actionInFlight = useRef(false)
+
   const load = useCallback(async () => {
-    if (settled) return // the summary waits for Continue, nothing polls
+    // settled waits for Continue, an action in flight owns the record
+    if (settled || actionInFlight.current) return
+    const seq = ++pollSeq.current
     try {
       const next = await fleet.recovery()
+      if (seq !== pollSeq.current) return // a newer request superseded this reply
       setReply(next)
       setError('')
       if (!selectionSeeded) {
@@ -56,6 +65,7 @@ export default function RecoveryScreen(): ReactElement {
         setSelectionSeeded(true)
       }
     } catch (err) {
+      if (seq !== pollSeq.current) return
       setError(describeError(err, 'Reading the recovery record failed.'))
     }
   }, [selectionSeeded, settled])
@@ -73,8 +83,25 @@ export default function RecoveryScreen(): ReactElement {
     reply?.entries.filter((e) => e.status === 'lost' || e.status === 'skipped').length ?? 0
   const summary = useMemo(() => tally(reply), [reply])
 
+  // Nothing can land between the click and the result, so the action reply
+  // commits unconditionally.
+  const runAction = async (post: () => Promise<RecoveryReply>, failText: string) => {
+    actionInFlight.current = true
+    pollSeq.current++
+    setBusy(true)
+    setError('')
+    try {
+      setReply(await post())
+    } catch (err) {
+      setError(describeError(err, failText))
+    } finally {
+      actionInFlight.current = false
+      setBusy(false)
+    }
+  }
+
   const resume = async () => {
-    if (reply === null || busy) return
+    if (reply === null || actionInFlight.current) return
     // a session that came back by hand between the last poll and the click
     // would refuse the whole request, so only the undecided ones post
     const ids = reply.entries
@@ -84,29 +111,12 @@ export default function RecoveryScreen(): ReactElement {
       setError('Nothing to resume: every selected session is already back.')
       return
     }
-    setBusy(true)
-    setError('')
-    try {
-      const next = await fleet.recoveryResume(ids)
-      setReply(next)
-    } catch (err) {
-      setError(describeError(err, 'Resume failed.'))
-    } finally {
-      setBusy(false)
-    }
+    await runAction(() => fleet.recoveryResume(ids), 'Resume failed.')
   }
 
   const skipAll = async () => {
-    if (busy) return
-    setBusy(true)
-    setError('')
-    try {
-      setReply(await fleet.recoverySkip())
-    } catch (err) {
-      setError(describeError(err, 'Skip failed.'))
-    } finally {
-      setBusy(false)
-    }
+    if (actionInFlight.current) return
+    await runAction(() => fleet.recoverySkip(), 'Skip failed.')
   }
   const skipConfirm = useArmedConfirm(() => void skipAll(), { disabled: busy, resetKey: state })
 

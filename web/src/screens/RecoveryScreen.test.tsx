@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,7 +12,9 @@ import { MockWebSocket } from '../test/mockWebSocket'
 
 // The rebuild prompt against fetch stubs shaped like the Go handlers answer:
 // the chain forest with its prompts, the selection cascade, a resume posting
-// the selection, the armed skip, and the Continue that opens the shell.
+// the selection, the armed skip, and the Continue that opens the shell. The
+// ordering tests park replies and land them by hand, like overlapping
+// requests resolving backwards on a slow link.
 
 const PARENT = '01LOSTPARENT000001'
 const CHILD = '01LOSTCHILD0000002'
@@ -88,6 +90,11 @@ describe('RecoveryScreen', () => {
   let resumeBody: unknown
   let skipCalls: number
   let resumeStatus = 202
+  let getCalls = 0
+  let parkReads = false
+  let parkResume = false
+  const parkedGets: Array<(res: Response | Promise<Response>) => void> = []
+  let parkedResume: ((res: Response | Promise<Response>) => void) | null = null
 
   beforeEach(() => {
     localStorage.clear()
@@ -96,6 +103,11 @@ describe('RecoveryScreen', () => {
     resumeBody = undefined
     skipCalls = 0
     resumeStatus = 202
+    getCalls = 0
+    parkReads = false
+    parkResume = false
+    parkedGets.length = 0
+    parkedResume = null
     fetchSpy = vi.fn<typeof fetch>(async (url: string | URL | Request, init?: RequestInit) => {
       const path = String(url)
       const method = init?.method ?? 'GET'
@@ -110,7 +122,13 @@ describe('RecoveryScreen', () => {
       if (path === '/api/sessions') return Response.json([])
       if (path === '/api/attention') return Response.json([])
       if (path === '/api/attention/ack') return new Response(null, { status: 204 })
-      if (path === '/api/recovery' && method === 'GET') return Response.json(recovery)
+      if (path === '/api/recovery' && method === 'GET') {
+        getCalls++
+        if (!parkReads) return Response.json(recovery)
+        return new Promise<Response>((resolve) => {
+          parkedGets.push(resolve)
+        })
+      }
       if (path === '/api/recovery/resume') {
         resumeBody = JSON.parse(String(init?.body))
         if (resumeStatus !== 202) {
@@ -120,7 +138,11 @@ describe('RecoveryScreen', () => {
           )
         }
         recovery = settledReply({ [PARENT]: 'resumed', [CHILD]: 'recreated' })
-        return Response.json({ ...recovery, state: 'resuming' }, { status: 202 })
+        const reply = Response.json({ ...recovery, state: 'resuming' }, { status: 202 })
+        if (!parkResume) return reply
+        return new Promise<Response>((resolve) => {
+          parkedResume = resolve
+        })
       }
       if (path === '/api/recovery/skip') {
         skipCalls++
@@ -153,6 +175,17 @@ describe('RecoveryScreen', () => {
         </AuthProvider>
       </MemoryRouter>,
     )
+  }
+
+  // A visibility flip is the deterministic poll tick: usePoll refreshes at
+  // once on a regained tab instead of waiting out the cadence.
+  function pollNow() {
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+  }
+
+  // releaseRead lands the oldest parked read whenever the test wants it.
+  function releaseRead(reply: Response | Promise<Response>) {
+    parkedGets.shift()!(reply)
   }
 
   it('renders the chain forest with its prompts and checks every lost session', async () => {
@@ -244,6 +277,124 @@ describe('RecoveryScreen', () => {
     await vi.waitFor(() => {
       expect(resumeBody).toEqual({ sessionIds: [CHILD] })
     })
+  })
+
+  it('a stale poll never repaints over the resume result', async () => {
+    parkReads = true
+    renderScreen()
+    await waitFor(() => expect(parkedGets).toHaveLength(1))
+    releaseRead(Response.json(recovery))
+    await screen.findByTestId(`recovery-${PARENT}`)
+
+    // an overlapping read parks, the resume lands first, and the read that
+    // started before the click drops instead of restoring the pending record
+    pollNow()
+    await waitFor(() => expect(parkedGets).toHaveLength(1))
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Resume selected (2)' }))
+    expect(await screen.findByTestId('recovery-summary')).toHaveTextContent(
+      '1 resumed · 1 recreated · 0 failed · 0 skipped',
+    )
+
+    await act(async () => {
+      releaseRead(Response.json(pendingReply()))
+    })
+    expect(screen.getByTestId('recovery-summary')).toHaveTextContent(
+      '1 resumed · 1 recreated · 0 failed · 0 skipped',
+    )
+    expect(screen.queryByRole('button', { name: /Resume selected/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Skip' })).not.toBeInTheDocument()
+  })
+
+  it('overlapping reads commit in issue order', async () => {
+    parkReads = true
+    renderScreen()
+    await waitFor(() => expect(parkedGets).toHaveLength(1))
+    pollNow()
+    await waitFor(() => expect(parkedGets).toHaveLength(2))
+
+    // the newer read lands first and commits, the older one landing late drops
+    const newer = pendingReply()
+    newer.state = 'resuming'
+    newer.entries = newer.entries.map((e) =>
+      e.sessionId === PARENT ? { ...e, status: 'resumed' as const } : e,
+    )
+    await act(async () => {
+      parkedGets[1](Response.json(newer))
+    })
+    expect(screen.getByTestId(`status-${PARENT}`)).toHaveTextContent('Resumed')
+    expect(screen.getByTestId('recovery-summary')).toHaveTextContent(
+      '1 resumed · 0 recreated · 0 failed · 0 skipped',
+    )
+
+    await act(async () => {
+      parkedGets[0](Response.json(pendingReply()))
+    })
+    expect(screen.getByTestId(`status-${PARENT}`)).toHaveTextContent('Resumed')
+    expect(screen.getByTestId(`status-${CHILD}`)).toHaveTextContent('Waiting')
+  })
+
+  it('polls hold off while a resume runs', async () => {
+    parkReads = true
+    parkResume = true
+    renderScreen()
+    await waitFor(() => expect(parkedGets).toHaveLength(1))
+    releaseRead(Response.json(recovery))
+    await screen.findByTestId(`recovery-${PARENT}`)
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Resume selected (2)' }))
+    await waitFor(() => expect(parkedResume).not.toBeNull())
+
+    // a tick during the flight issues no read, so the pre-action record the
+    // server still holds cannot land over the result that follows
+    pollNow()
+    expect(getCalls).toBe(1)
+
+    await act(async () => {
+      parkedResume!(Response.json({ ...recovery, state: 'resuming' }, { status: 202 }))
+    })
+    expect(screen.getByTestId('recovery-summary')).toHaveTextContent(
+      '1 resumed · 1 recreated · 0 failed · 0 skipped',
+    )
+
+    // reads resume after the flight and carry the record it produced
+    pollNow()
+    await waitFor(() => expect(parkedGets).toHaveLength(1))
+    releaseRead(Response.json(recovery))
+    expect(await screen.findByRole('button', { name: 'Continue' })).toBeVisible()
+  })
+
+  it('a superseded read drops its failure too', async () => {
+    parkReads = true
+    renderScreen()
+    await waitFor(() => expect(parkedGets).toHaveLength(1))
+    pollNow()
+    await waitFor(() => expect(parkedGets).toHaveLength(2))
+
+    await act(async () => {
+      parkedGets[1](Response.json(recovery)) // the newest read commits
+    })
+    await screen.findByTestId(`recovery-${PARENT}`)
+
+    await act(async () => {
+      parkedGets[0](Promise.reject(new TypeError('network down'))) // the older one fails late
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a settled record polls no more', async () => {
+    renderScreen()
+    await screen.findByTestId(`recovery-${PARENT}`)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Skip' }))
+    await user.click(screen.getByRole('button', { name: 'Skip, chains keep waiting?' }))
+    expect(await screen.findByTestId('recovery-summary')).toHaveTextContent(
+      '0 resumed · 0 recreated · 0 failed · 2 skipped',
+    )
+
+    pollNow()
+    expect(getCalls).toBe(1)
   })
 
   it('a second live parent shows its link beside the spine', async () => {

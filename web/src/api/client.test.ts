@@ -1,12 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ApiError, bumpAuthEpoch, onUnauthorized, request } from './client'
+import { ApiError, bumpAuthEpoch, onUnauthorized, postForm, request } from './client'
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json' },
   })
+}
+
+// streamFailureResponse answers headers with a body stream that dies before
+// any bytes land, the shape a dropped connection leaves behind.
+function streamFailureResponse(status: number, headers?: HeadersInit, cause?: unknown): Response {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.error(cause ?? new TypeError('stream failed'))
+      },
+    }),
+    { status, headers },
+  )
 }
 
 describe('request', () => {
@@ -20,6 +33,19 @@ describe('request', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
   })
+
+  // holdFetch parks the next request's response so a test can settle it after
+  // an epoch bump.
+  function holdFetch(): (res: Response) => void {
+    let settle!: (res: Response) => void
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          settle = resolve
+        }),
+    )
+    return (res) => settle(res)
+  }
 
   it('unwraps JSON bodies and leaves 204 as undefined', async () => {
     fetchMock
@@ -69,6 +95,41 @@ describe('request', () => {
     expect(err).toMatchObject({ code: 'rate_limited', retryAfter: undefined })
   })
 
+  it('wraps a failed body stream on a success response', async () => {
+    fetchMock.mockResolvedValueOnce(streamFailureResponse(200))
+    const err = await request('/api/x').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err).toMatchObject({ status: 200, code: 'bad_response' })
+  })
+
+  it('wraps a failed body stream on an error response', async () => {
+    fetchMock.mockResolvedValueOnce(streamFailureResponse(500))
+    const err = await request('/api/x').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err).toMatchObject({ status: 500, code: 'bad_response' })
+  })
+
+  it('keeps Retry-After on a stream-failed error body', async () => {
+    fetchMock.mockResolvedValueOnce(streamFailureResponse(429, { 'Retry-After': '30' }))
+    const err = await request('/api/auth/login', { method: 'POST' }).catch((e: unknown) => e)
+    expect(err).toMatchObject({ status: 429, code: 'bad_response', retryAfter: 30 })
+  })
+
+  it('wraps a failed body stream on postForm', async () => {
+    fetchMock.mockResolvedValueOnce(streamFailureResponse(200))
+    const err = await postForm('/api/sessions/x/attachments', new FormData()).catch(
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err).toMatchObject({ status: 200, code: 'bad_response' })
+  })
+
+  it('propagates an aborted body read as AbortError', async () => {
+    const abort = new DOMException('The operation was aborted.', 'AbortError')
+    fetchMock.mockResolvedValueOnce(streamFailureResponse(200, undefined, abort))
+    await expect(request('/api/x')).rejects.toBe(abort)
+  })
+
   it('notifies listeners once per unauthorized response', async () => {
     fetchMock.mockResolvedValue(jsonResponse(401, { error: 'unauthorized' }))
     const seen: number[] = []
@@ -78,19 +139,36 @@ describe('request', () => {
     off()
   })
 
+  it('notifies unauthorized when the 401 body stream fails', async () => {
+    fetchMock.mockResolvedValueOnce(streamFailureResponse(401))
+    const seen: number[] = []
+    const off = onUnauthorized(() => seen.push(1))
+    const err = await request('/api/sessions').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err).toMatchObject({ status: 401, code: 'bad_response' })
+    expect(seen).toEqual([1])
+    off()
+  })
+
   it('drops 401 notices from requests dispatched before an epoch bump', async () => {
-    let settle!: (res: Response) => void
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
-          settle = resolve
-        }),
-    )
+    const settle = holdFetch()
     const seen: number[] = []
     const off = onUnauthorized(() => seen.push(1))
     const pending = request('/api/sessions').catch(() => undefined)
     bumpAuthEpoch()
     settle(jsonResponse(401, { error: 'unauthorized' }))
+    await pending
+    expect(seen).toEqual([])
+    off()
+  })
+
+  it('drops a stream-failed 401 notice from a stale epoch', async () => {
+    const settle = holdFetch()
+    const seen: number[] = []
+    const off = onUnauthorized(() => seen.push(1))
+    const pending = request('/api/sessions').catch(() => undefined)
+    bumpAuthEpoch()
+    settle(streamFailureResponse(401))
     await pending
     expect(seen).toEqual([])
     off()

@@ -65,7 +65,7 @@ interface RequestOptions {
 
 async function parseBody(res: Response): Promise<unknown> {
   if (res.status === 204) return undefined
-  const text = await res.text()
+  const text = await bodyText(res)
   if (text === '') return undefined
   try {
     return JSON.parse(text)
@@ -74,11 +74,35 @@ async function parseBody(res: Response): Promise<unknown> {
   }
 }
 
+// isAbortError matches abort rejections by name, some engines ship
+// DOMException outside the Error chain so instanceof alone misses it.
+function isAbortError(cause: unknown): boolean {
+  return (cause as { name?: string } | undefined)?.name === 'AbortError'
+}
+
+// bodyText reads the response body, a failed stream surfaces as bad_response
+// rather than a raw read error. Deliberate aborts still propagate.
+async function bodyText(res: Response, retryAfter?: number): Promise<string> {
+  try {
+    return await res.text()
+  } catch (cause) {
+    if (isAbortError(cause)) throw cause
+    throw new ApiError(res.status, 'bad_response', 'response body failed to read', retryAfter)
+  }
+}
+
 // errorBody reads the standard envelope off a failed response, any other body
-// shape still surfaces with its status and a generic code.
+// shape still surfaces with its status and a generic code. A body stream
+// failure resolves with its pre-wrapped error so a 401 still notifies.
 async function errorBody(res: Response): Promise<ApiError> {
   const retryAfter = retryAfterOf(res)
-  const text = await res.text()
+  let text: string
+  try {
+    text = await bodyText(res, retryAfter)
+  } catch (cause) {
+    if (cause instanceof ApiError) return cause
+    throw cause
+  }
   if (text !== '') {
     try {
       const parsed = JSON.parse(text) as { error?: string; message?: string }
@@ -113,7 +137,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
       signal: opts.signal,
     })
   } catch (cause) {
-    if (cause instanceof Error && cause.name === 'AbortError') throw cause
+    if (isAbortError(cause)) throw cause
     throw new ApiError(0, 'network_error', `request to ${path} failed`)
   }
   return unwrap<T>(res, epoch)

@@ -27,15 +27,59 @@ var scriptOpenRe = regexp.MustCompile(`<script([^>]*)>`)
 // themeScriptRe captures the body of the inline theme-bootstrap script.
 var themeScriptRe = regexp.MustCompile(`(?s)<script id="theme-bootstrap">(.*?)</script>`)
 
-// embeddedETag recomputes the strong document etag from the embedded bytes,
-// so expectations track whatever dist currently holds instead of pinning a
+// embeddedETag recomputes the strong etag for an embedded file, so
+// expectations track whatever dist currently holds instead of pinning a
 // hash that every frontend rebuild would invalidate.
-func embeddedETag(t *testing.T) string {
+func embeddedETag(t *testing.T, name string) string {
 	t.Helper()
-	doc, err := distFS.ReadFile("dist/" + indexHTML)
+	b, err := distFS.ReadFile("dist/" + name)
 	require.NoError(t, err)
-	sum := sha256.Sum256(doc)
+	sum := sha256.Sum256(b)
 	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// rootStatics lists the embedded dist files served as revalidate-class
+// statics, so coverage tracks whatever the build emitted.
+func rootStatics(t *testing.T) []fs.DirEntry {
+	t.Helper()
+	entries, err := fs.ReadDir(distFS, "dist")
+	require.NoError(t, err)
+	statics := bulk.SliceFilter(func(entry fs.DirEntry) bool {
+		return !entry.IsDir() && entry.Name() != indexHTML
+	}, entries)
+	require.NotEmpty(t, statics)
+	return statics
+}
+
+// revalidatesByETag checks path serves a strong etag that answers a matching
+// If-None-Match with 304 and a stale one with 200.
+func revalidatesByETag(t *testing.T, handler http.Handler, path string) {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	etag := rec.Header().Get("ETag")
+	require.NotEmpty(t, etag)
+	assert.True(t, strings.HasPrefix(etag, `"`)) // strong, not W/
+
+	reval := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	reval.Header.Set("If-None-Match", etag)
+	revalRec := httptest.NewRecorder()
+	handler.ServeHTTP(revalRec, reval)
+
+	assert.Equal(t, http.StatusNotModified, revalRec.Code)
+	assert.Empty(t, revalRec.Body.Bytes())
+	assert.Equal(t, etag, revalRec.Header().Get("ETag"))
+	assert.Equal(t, cacheRevalidate, revalRec.Header().Get("Cache-Control"))
+
+	stale := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	stale.Header.Set("If-None-Match", `"stale"`)
+	staleRec := httptest.NewRecorder()
+	handler.ServeHTTP(staleRec, stale)
+
+	assert.Equal(t, http.StatusOK, staleRec.Code)
 }
 
 func TestHandler(t *testing.T) {
@@ -158,7 +202,7 @@ func TestHandler(t *testing.T) {
 
 				assert.Equal(t, tt.wantClass, rec.Header().Get("Cache-Control"))
 				if tt.wantETag {
-					assert.Equal(t, embeddedETag(t), rec.Header().Get("ETag"))
+					assert.Equal(t, embeddedETag(t, indexHTML), rec.Header().Get("ETag"))
 				} else {
 					assert.Empty(t, rec.Header().Get("ETag"))
 				}
@@ -192,12 +236,7 @@ func TestHandler(t *testing.T) {
 	})
 
 	t.Run("root_statics_revalidate", func(t *testing.T) {
-		entries, err := fs.ReadDir(distFS, "dist")
-		require.NoError(t, err)
-		for _, entry := range entries {
-			if entry.IsDir() || entry.Name() == indexHTML {
-				continue
-			}
+		for _, entry := range rootStatics(t) {
 			t.Run(entry.Name(), func(t *testing.T) {
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/"+entry.Name(), nil)
 				rec := httptest.NewRecorder()
@@ -205,35 +244,21 @@ func TestHandler(t *testing.T) {
 
 				require.Equal(t, http.StatusOK, rec.Code)
 				assert.Equal(t, cacheRevalidate, rec.Header().Get("Cache-Control"))
+				assert.Equal(t, embeddedETag(t, entry.Name()), rec.Header().Get("ETag"))
 			})
 		}
 	})
 
 	t.Run("document_revalidates_by_etag", func(t *testing.T) {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		require.Equal(t, http.StatusOK, rec.Code)
-		etag := rec.Header().Get("ETag")
-		require.NotEmpty(t, etag)
-		assert.True(t, strings.HasPrefix(etag, `"`)) // strong, not W/
+		revalidatesByETag(t, handler, "/")
+	})
 
-		reval := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-		reval.Header.Set("If-None-Match", etag)
-		revalRec := httptest.NewRecorder()
-		handler.ServeHTTP(revalRec, reval)
-
-		assert.Equal(t, http.StatusNotModified, revalRec.Code)
-		assert.Empty(t, revalRec.Body.Bytes())
-		assert.Equal(t, etag, revalRec.Header().Get("ETag"))
-		assert.Equal(t, cacheRevalidate, revalRec.Header().Get("Cache-Control"))
-
-		stale := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
-		stale.Header.Set("If-None-Match", `"stale"`)
-		staleRec := httptest.NewRecorder()
-		handler.ServeHTTP(staleRec, stale)
-
-		assert.Equal(t, http.StatusOK, staleRec.Code)
+	t.Run("static_revalidates_by_etag", func(t *testing.T) {
+		for _, entry := range rootStatics(t) {
+			t.Run(entry.Name(), func(t *testing.T) {
+				revalidatesByETag(t, handler, "/"+entry.Name())
+			})
+		}
 	})
 
 	t.Run("head_carries_no_body", func(t *testing.T) {
@@ -244,7 +269,7 @@ func TestHandler(t *testing.T) {
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Empty(t, rec.Body.Bytes())
 		assert.Equal(t, cacheRevalidate, rec.Header().Get("Cache-Control"))
-		assert.Equal(t, embeddedETag(t), rec.Header().Get("ETag"))
+		assert.Equal(t, embeddedETag(t, indexHTML), rec.Header().Get("ETag"))
 	})
 
 	t.Run("csp_hash_matches_document", func(t *testing.T) {

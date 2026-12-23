@@ -49,7 +49,8 @@ func Handler() http.Handler {
 	if err != nil { // unreachable for the embedded layout
 		panic("web: embed dist missing: " + err.Error())
 	}
-	etag := documentETag(sub)
+	etags := fileETags(sub)
+	docETag := etags[indexHTML]
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -60,7 +61,7 @@ func Handler() http.Handler {
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if name == "" || name == indexHTML {
 			// the root and a direct /index.html are document responses too
-			serveDocument(w, r, sub, etag)
+			serveDocument(w, r, sub, docETag)
 			return
 		}
 		f, err := sub.Open(name)
@@ -73,7 +74,7 @@ func Handler() http.Handler {
 				http.NotFound(w, r)
 				return
 			}
-			serveDocument(w, r, sub, etag)
+			serveDocument(w, r, sub, docETag)
 			return
 		}
 		defer func() { _ = f.Close() }()
@@ -81,13 +82,17 @@ func Handler() http.Handler {
 		fi, err := f.Stat()
 		if err == nil && fi.IsDir() {
 			// directory hits are SPA routes in disguise (e.g. /sessions/)
-			serveDocument(w, r, sub, etag)
+			serveDocument(w, r, sub, docETag)
 			return
 		}
 
+		// validators track the cache class: a matching If-None-Match yields a
+		// 304, fingerprinted assets cache forever and never revalidate
 		cache := cacheRevalidate
 		if strings.HasPrefix(name, assetsDir) {
 			cache = cacheImmutable
+		} else if etag, ok := etags[name]; ok {
+			w.Header().Set("ETag", etag)
 		}
 		w.Header().Set("Cache-Control", cache)
 		content := f.(io.ReadSeeker)
@@ -112,13 +117,31 @@ func serveDocument(w http.ResponseWriter, r *http.Request, fsys fs.FS, etag stri
 	http.ServeContent(w, r, indexHTML, time.Time{}, content)
 }
 
-// documentETag returns the strong etag for the embedded document bytes,
-// panics only for a broken embed, like the dist check in Handler.
-func documentETag(fsys fs.FS) string {
-	b, err := fs.ReadFile(fsys, indexHTML)
+// fileETags maps every non-asset file in fsys to the strong etag of its
+// bytes; fingerprinted assets never revalidate and carry none. Panics for a
+// broken embed, like the dist check in Handler.
+func fileETags(fsys fs.FS) map[string]string {
+	out := make(map[string]string)
+	err := fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || strings.HasPrefix(name, assetsDir) {
+			return nil
+		}
+		b, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(b)
+		out[name] = `"` + hex.EncodeToString(sum[:]) + `"`
+		return nil
+	})
 	if err != nil { // unreachable for the embedded layout
-		panic("web: embed index.html missing: " + err.Error())
+		panic("web: embed dist unreadable: " + err.Error())
 	}
-	sum := sha256.Sum256(b)
-	return `"` + hex.EncodeToString(sum[:]) + `"`
+	if _, ok := out[indexHTML]; !ok { // unreachable for the embedded layout
+		panic("web: embed index.html missing")
+	}
+	return out
 }

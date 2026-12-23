@@ -871,11 +871,16 @@ func (m *Manager) rebindSession(ctx context.Context, oldID, newID string) error 
 	}
 	dialogs := bulk.MapKeysSlice(m.dialogAcks)
 	for _, key := range dialogs {
-		if key.sessionID == oldID {
-			delete(m.dialogAcks, key)
-			m.dialogAcks[dialogAckKey{sessionID: newID, pid: key.pid, dialogID: key.dialogID}] = struct{}{}
+		if key.sessionID != oldID {
+			continue
 		}
+		at := m.dialogAcks[key]
+		delete(m.dialogAcks, key)
+		key.sessionID = newID
+		// the moved stamp displaces a colliding row, as the store's move does
+		m.dialogAcks[key] = at
 	}
+	m.pruneDialogAcksLocked(newID)
 	m.recoveredAt[newID] = now
 	delete(m.recoveredKept, oldID) // the transcript is gone, nothing recorded counts
 	if run := m.recovery; run != nil {

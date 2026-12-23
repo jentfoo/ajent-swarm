@@ -1,8 +1,10 @@
 package fleet
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +59,10 @@ type dialogAckKey struct {
 	dialogID  uint64
 }
 
+// maxDialogAcksPerSession mirrors the store's per-session dialog ack bound.
+// Keep in step with pkg/store's maxDialogAcksPerSession.
+const maxDialogAcksPerSession = 50
+
 // loadAcks seeds the acknowledgment cache from the manager's store. Failures
 // log once and leave the cache empty: every item reads unacknowledged until a
 // write-through lands, so nothing settles silently wrong.
@@ -76,9 +82,11 @@ func (m *Manager) loadAcks(ctx context.Context) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.dialogAcks = bulk.SliceToSetBy(func(d DialogAck) dialogAckKey {
-		return dialogAckKey{d.SessionID, d.PID, d.DialogID}
-	}, dialogs)
+	acks := make(map[dialogAckKey]int64, len(dialogs))
+	for _, d := range dialogs {
+		acks[dialogAckKey{d.SessionID, d.PID, d.DialogID}] = d.AckedAt
+	}
+	m.dialogAcks = acks
 	m.turnAcks = turns
 }
 
@@ -97,13 +105,33 @@ func (m *Manager) AckDialog(ctx context.Context, sessionID string, pid int, dial
 
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeWriteWait)
 	defer cancel()
-	if err := m.ackStore.AckDialog(wctx, sessionID, pid, dialogID, time.Now()); err != nil {
+	now := time.Now()
+	if err := m.ackStore.AckDialog(wctx, sessionID, pid, dialogID, now); err != nil {
 		return err
 	}
 	m.mu.Lock()
-	m.dialogAcks[dialogAckKey{sessionID, pid, dialogID}] = struct{}{}
+	m.dialogAcks[dialogAckKey{sessionID, pid, dialogID}] = now.UnixMilli()
+	m.pruneDialogAcksLocked(sessionID)
 	m.mu.Unlock()
 	return nil
+}
+
+// pruneDialogAcksLocked drops a session's oldest cached acknowledgments past
+// the per-session bound, the store's retention rule: newest kept, ties by pid
+// then dialog id. mu must be held.
+func (m *Manager) pruneDialogAcksLocked(sessionID string) {
+	keys := bulk.SliceFilter(func(k dialogAckKey) bool { return k.sessionID == sessionID },
+		bulk.MapKeysSlice(m.dialogAcks))
+	slices.SortFunc(keys, func(a, b dialogAckKey) int {
+		return cmp.Or(
+			cmp.Compare(m.dialogAcks[b], m.dialogAcks[a]),
+			cmp.Compare(b.pid, a.pid),
+			cmp.Compare(b.dialogID, a.dialogID),
+		)
+	})
+	for _, k := range keys[min(len(keys), maxDialogAcksPerSession):] {
+		delete(m.dialogAcks, k)
+	}
 }
 
 // AckTurn settles the session's attention through turnEnd: acting later than

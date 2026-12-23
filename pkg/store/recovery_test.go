@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -218,6 +219,44 @@ func TestRebindSession(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 		assert.Equal(t, "Fresh label", title)
+	})
+
+	t.Run("bounds_merged_dialog_acks", func(t *testing.T) {
+		t.Parallel()
+		st := newTestStore(t)
+		ctx := t.Context()
+		base := time.UnixMilli(1_700_000_000_000)
+
+		// the old ledger alone exceeds the per-session bound, and the recreated
+		// session already holds newer acknowledgments of its own
+		for i := range maxDialogAcksPerSession + 10 {
+			step := base.Add(time.Duration(i) * time.Second)
+			require.NoError(t, st.AckDialog(ctx, "01OLD", 7, uint64(i+1), step))
+		}
+		for i := range maxDialogAcksPerSession - 5 {
+			step := base.Add(100 * time.Second).Add(time.Duration(i) * time.Second)
+			require.NoError(t, st.AckDialog(ctx, "01NEW", 9, uint64(i+1), step))
+		}
+
+		require.NoError(t, st.RebindSession(ctx, "01OLD", "01NEW"))
+
+		rows, err := st.DialogAcks(ctx)
+		require.NoError(t, err)
+		assert.Len(t, rows, maxDialogAcksPerSession)
+		has := func(pid int, dialog uint64) bool {
+			return slices.ContainsFunc(rows, func(r DialogAck) bool {
+				return r.PID == pid && r.DialogID == dialog
+			})
+		}
+		for _, r := range rows {
+			assert.Equal(t, "01NEW", r.SessionID) // nothing lingers under the old id
+		}
+		for i := range maxDialogAcksPerSession - 5 {
+			assert.True(t, has(9, uint64(i+1))) // the session's own acks all survive
+		}
+		assert.True(t, has(7, 60))  // the old ledger's newest join the merged set
+		assert.False(t, has(7, 55)) // ...down to the bound
+		assert.False(t, has(7, 1))  // the merged oldest drop
 	})
 
 	t.Run("refuses_empty_or_equal_ids", func(t *testing.T) {

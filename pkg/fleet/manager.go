@@ -183,7 +183,7 @@ type Manager struct {
 	titleModel      string                    // cached titling model, mirrored from SettingStore
 	autoGroup       bool                      // launches group by workspace, default on
 	autoGroupPaused map[string]struct{}       // workspaces whose auto group the user dissolved
-	dialogAcks      map[dialogAckKey]struct{} // cached settled dialogs, mirrored from AckStore
+	dialogAcks      map[dialogAckKey]int64    // cached settled dialogs by ack time, mirrored from AckStore
 	turnAcks        map[string]int64          // cached acknowledged turn ends, mirrored from AckStore
 	releaseFloors   map[string]time.Time      // provider -> newest release instant, "" unattributed
 	recovery        *recoveryRun              // the startup rebuild, nil when nothing is lost
@@ -244,7 +244,7 @@ func New(opts Options) *Manager {
 		titles:          make(map[string]string),
 		autoGroup:       true,
 		autoGroupPaused: make(map[string]struct{}),
-		dialogAcks:      make(map[dialogAckKey]struct{}),
+		dialogAcks:      make(map[dialogAckKey]int64),
 		turnAcks:        make(map[string]int64),
 		releaseFloors:   make(map[string]time.Time),
 		recoveredAt:     make(map[string]int64),

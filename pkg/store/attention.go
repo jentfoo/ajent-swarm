@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -48,18 +49,25 @@ func (s *Store) AckDialog(ctx context.Context,
 		sessionID, pid, dialogID, unixMilli(at)); err != nil {
 		return fmt.Errorf("ack dialog: %w", err)
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM attention_dialog_acks
-	    WHERE session_id = ? AND rowid IN (
-	        SELECT rowid FROM attention_dialog_acks WHERE session_id = ?
-	        ORDER BY acked_at DESC, pid DESC, dialog_id DESC
-	        LIMIT -1 OFFSET ?)`,
-		sessionID, sessionID, maxDialogAcksPerSession); err != nil {
+	if err = pruneDialogAcks(ctx, tx, sessionID); err != nil {
 		return fmt.Errorf("ack dialog: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("ack dialog: %w", err)
 	}
 	return nil
+}
+
+// pruneDialogAcks deletes a session's oldest dialog acknowledgment rows past
+// the per-session bound, newest kept. The caller's transaction scopes it.
+func pruneDialogAcks(ctx context.Context, tx *sql.Tx, sessionID string) error {
+	const q = `DELETE FROM attention_dialog_acks
+	    WHERE session_id = ? AND rowid IN (
+	        SELECT rowid FROM attention_dialog_acks WHERE session_id = ?
+	        ORDER BY acked_at DESC, pid DESC, dialog_id DESC
+	        LIMIT -1 OFFSET ?)`
+	_, err := tx.ExecContext(ctx, q, sessionID, sessionID, maxDialogAcksPerSession)
+	return err
 }
 
 // AckTurn advances one session's acknowledged turn-end watermark. The value

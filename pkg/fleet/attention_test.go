@@ -338,6 +338,28 @@ func TestManagerAcks(t *testing.T) {
 		assert.Equal(t, AttentionAwaiting, deriveAttention(st, m2.ackFactsFor([]*Status{st})[0]).Kind)
 	})
 
+	t.Run("cache_prunes_to_bound", func(t *testing.T) {
+		t.Parallel()
+		m := New(Options{
+			Log:      testLogger(),
+			Discover: func() ([]ctl.Instance, error) { return nil, nil },
+			AckStore: newAckMemStore(),
+		})
+		ctx := t.Context()
+
+		for i := range maxDialogAcksPerSession + 2 {
+			require.NoError(t, m.AckDialog(ctx, "01A", 7, uint64(i+1)))
+		}
+
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		assert.Len(t, m.dialogAcks, maxDialogAcksPerSession)
+		_, oldest := m.dialogAcks[dialogAckKey{"01A", 7, 1}]
+		assert.False(t, oldest)
+		_, newest := m.dialogAcks[dialogAckKey{"01A", 7, maxDialogAcksPerSession + 2}]
+		assert.True(t, newest)
+	})
+
 	t.Run("acks_require_store_and_valid_targets", func(t *testing.T) {
 		t.Parallel()
 		m := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }, AckStore: newAckMemStore()})

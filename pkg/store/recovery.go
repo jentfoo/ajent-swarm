@@ -58,7 +58,8 @@ func (s *Store) SaveRecovery(ctx context.Context, rec Recovery) error {
 // targeting a name stay put, a named session recreates under that name. The
 // rebind itself is recorded, so run history links follow the successor. Child
 // and run rows keep the old id as history. Rows already keyed by newID give
-// way.
+// way, and the moved dialog acknowledgments prune to AckDialog's per-session
+// bound.
 func (s *Store) RebindSession(ctx context.Context, oldID, newID string) error {
 	if oldID == "" || newID == "" || oldID == newID {
 		return errors.New("rebind session: ids must differ and be non-empty")
@@ -79,8 +80,6 @@ func (s *Store) RebindSession(ctx context.Context, oldID, newID string) error {
 		{what: "group members", q: `UPDATE OR REPLACE session_group_members SET session_id = ?
             WHERE session_id = ?`},
 		{what: "parks", q: `UPDATE parked SET session_id = ? WHERE session_id = ?`},
-		{what: "dialog acks", q: `UPDATE OR REPLACE attention_dialog_acks SET session_id = ?
-            WHERE session_id = ?`},
 		{what: "turn acks", q: `UPDATE OR REPLACE attention_turn_acks SET session_id = ?
             WHERE session_id = ?`},
 		// a resume target is the session id or ajent's transcript path ending
@@ -99,6 +98,15 @@ func (s *Store) RebindSession(ctx context.Context, oldID, newID string) error {
 		if _, err = tx.ExecContext(ctx, step.q, args...); err != nil {
 			return fmt.Errorf("rebind %s: %w", step.what, err)
 		}
+	}
+	// dialog acks move like every other reference, then the merged ledger
+	// prunes to the per-session bound
+	if _, err = tx.ExecContext(ctx, `UPDATE OR REPLACE attention_dialog_acks
+	    SET session_id = ? WHERE session_id = ?`, newID, oldID); err != nil {
+		return fmt.Errorf("rebind dialog acks: %w", err)
+	}
+	if err = pruneDialogAcks(ctx, tx, newID); err != nil {
+		return fmt.Errorf("rebind dialog acks: %w", err)
 	}
 	// the title copies only when the old session carries a row, so a fresh
 	// auto label on the new one survives an untitled predecessor

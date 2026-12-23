@@ -2438,6 +2438,110 @@ describe('Composer image paste', () => {
     expect(screen.getByText(/reverse-i-search/)).toBeInTheDocument()
     expect(fetchSpy).not.toHaveBeenCalled()
   })
+
+  it('a paste during an upload joins the queue with its chip', async () => {
+    const user = userEvent.setup()
+    const { fetchSpy, wire } = wireUploads()
+    vi.stubGlobal('fetch', fetchSpy)
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.upload(
+      screen.getByTestId('attach-input'),
+      new File(['png-bytes'], 'picked.png', { type: 'image/png' }),
+    )
+    await waitFor(() => expect(wire).toHaveLength(1))
+
+    // the paste lands while the picked file holds the wire: the guard that
+    // refused it dropped the clipboard payload silently
+    pasted(box, [new File(['png-bytes'], 'pasted.png', { type: 'image/png' })])
+
+    // the pasted chip shows at once as Queued beside the running upload
+    await waitFor(() => expect(screen.getByText('Queued')).toBeInTheDocument())
+    expect(screen.getByText('pasted.png')).toBeInTheDocument()
+    expect(screen.getByText('Uploading')).toBeInTheDocument()
+
+    wire[0]!.resolve(Response.json({ path: '/state/picked.png' }))
+    await waitFor(() => expect(wire).toHaveLength(2))
+    expect(wire[1]!.name).toBe('pasted.png')
+    wire[1]!.resolve(Response.json({ path: '/state/pasted.png' }))
+
+    // both references land, the paste's after the batch's
+    await waitFor(() => expect(box).toHaveValue('@/state/picked.png\n\n@/state/pasted.png'))
+  })
+
+  it('a joined paste refusal joins the message instead of hiding it', async () => {
+    const user = userEvent.setup()
+    const { fetchSpy, wire } = wireUploads()
+    vi.stubGlobal('fetch', fetchSpy)
+    render(Harness())
+
+    await user.upload(
+      screen.getByTestId('attach-input'),
+      new File(['png-bytes'], 'picked.png', { type: 'image/png' }),
+    )
+    pasted(screen.getByLabelText('Prompt'), [
+      new File(['png-bytes'], 'pasted.png', { type: 'image/png' }),
+    ])
+
+    wire[0]!.resolve(refused('no room'))
+    // the batch's refusal names its file while the paste waits its turn
+    expect(await screen.findByText('Could not attach picked.png: no room')).toBeInTheDocument()
+
+    await waitFor(() => expect(wire).toHaveLength(2))
+    wire[1]!.resolve(refused('no room'))
+
+    // the paste's refusal joins the accumulated message, both chips read Failed
+    expect(await screen.findByText('Could not attach picked.png, pasted.png.')).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Attachments' })).toHaveTextContent('Failed')
+  })
+
+  it('a joined paste landing after a refusal keeps the refusal named', async () => {
+    const user = userEvent.setup()
+    const { fetchSpy, wire } = wireUploads()
+    vi.stubGlobal('fetch', fetchSpy)
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.upload(
+      screen.getByTestId('attach-input'),
+      new File(['png-bytes'], 'picked.png', { type: 'image/png' }),
+    )
+    pasted(box, [new File(['png-bytes'], 'pasted.png', { type: 'image/png' })])
+
+    wire[0]!.resolve(refused('no room'))
+    expect(await screen.findByText('Could not attach picked.png: no room')).toBeInTheDocument()
+    await waitFor(() => expect(wire).toHaveLength(2))
+    wire[1]!.resolve(Response.json({ path: '/state/pasted.png' }))
+
+    // the late success lands its reference, the earlier refusal stays named
+    await waitFor(() => expect(box).toHaveValue('@/state/pasted.png'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not attach picked.png: no room')
+  })
+
+  it('a joined queued chip drops before its turn', async () => {
+    const user = userEvent.setup()
+    const { fetchSpy, wire } = wireUploads()
+    vi.stubGlobal('fetch', fetchSpy)
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.upload(
+      screen.getByTestId('attach-input'),
+      new File(['png-bytes'], 'picked.png', { type: 'image/png' }),
+    )
+    pasted(box, [new File(['png-bytes'], 'pasted.png', { type: 'image/png' })])
+    await waitFor(() => expect(screen.getByText('Queued')).toBeInTheDocument())
+
+    await user.click(screen.getByRole('button', { name: 'Remove pasted.png' }))
+    wire[0]!.resolve(Response.json({ path: '/state/picked.png' }))
+
+    // the withdrawn paste never uploads and never lands a reference
+    await waitFor(() => expect(box).toHaveValue('@/state/picked.png'))
+    await act(async () => {}) // let the joined turn pass
+    expect(wire).toHaveLength(1)
+    expect(box).toHaveValue('@/state/picked.png')
+  })
 })
 
 // recallHarness wires the prepend rule exactly as the session hosts do, so

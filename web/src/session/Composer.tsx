@@ -92,6 +92,12 @@ interface UploadItem {
   reference?: string
 }
 
+// UploadJob is one file in the attach pool: the file and the chip tracking it.
+interface UploadJob {
+  file: File
+  id: string
+}
+
 // UploadOutcome settles one file: the reference it landed, the copy of its
 // refusal, or neither when its chip was dropped before the turn came.
 type UploadOutcome =
@@ -161,16 +167,21 @@ export function Composer({
   // leaves the prompt alone.
   const [submitError, setSubmitError] = useState('')
   const [attachError, setAttachError] = useState('')
-  // uploads tracks the current batch's chips, the next batch replaces them
+  // uploads tracks the running batch's chips, a mid-batch join appends to
+  // them, the next batch replaces them
   const [uploads, setUploads] = useState<UploadItem[]>([])
   // attaching flags a batch on the wire for the paperclip, attachingRef is
-  // the synchronous guard: the picker, a paste and a drop all reach attach
-  // before the state could re-render
+  // the synchronous flag: the picker, a paste and a drop all reach attach
+  // before the state could re-render, a mid-batch call joins the queue
   const [attaching, setAttaching] = useState(false)
   const attachingRef = useRef(false)
   // removedUploads drops a queued chip before its turn: the pool reads it when
   // that file would start
   const removedUploads = useRef(new Set<string>())
+  // uploadQueue feeds the pump: the run's jobs wait here group by group, a
+  // mid-batch paste joins the tail with its chip showing instead of dropping
+  // the payload
+  const uploadQueue = useRef<UploadJob[]>([])
   const submitErrorId = useId()
   const attachErrorId = useId()
   // clearErrors drops both messages with the edit that answers them
@@ -294,66 +305,96 @@ export function Composer({
     void send(value)
   }
 
+  // uploadOne carries one file to settlement, moving its chip along: an
+  // inline-able text file lands as a fenced block, everything else posts to
+  // the attach endpoint, a removed chip settles without its turn. Refusals
+  // answer as an outcome, never a rejection, so one bad file cannot sink the
+  // rest of its group.
+  const uploadOne = useCallback(
+    async ({ file, id }: UploadJob): Promise<UploadOutcome> => {
+      if (removedUploads.current.has(id)) return { name: file.name }
+      setUpload(id, 'uploading')
+      try {
+        const inlined =
+          isTextFile(file) && file.size <= inlineFileCapBytes ? await readInline(file) : null
+        if (inlined !== null) {
+          setUpload(id, 'done')
+          return { name: file.name, reference: inlined }
+        }
+        const res = await sessionAPI.attach(sessionId, file)
+        const reference = `@${res.path}`
+        setUpload(id, 'done', reference)
+        return { name: file.name, reference }
+      } catch (err) {
+        setUpload(id, 'failed')
+        return { name: file.name, error: describeError(err, 'Attach failed.') }
+      }
+    },
+    [sessionId, setUpload],
+  )
+
   // Attachments ride the workaround: images upload under swarm's state dir
   // and the draft gains an @<abs path> reference for vision models to inject.
   // Small text files inline as fenced blocks instead, so context sees them
   // without a round trip, oversize or unreadable ones fall back to uploading.
-  // Up to attachConcurrency files ride the wire at once, each chip tracking its
-  // own state, and the batch appends its landed references to the live draft
-  // (valueRef.current, not the selection-time value), so typing and prefills
-  // during an upload survive. A partial failure keeps the references that
-  // landed and names the files that did not. Pasted image files join here too,
-  // so paste, picker and drop share one upload path.
+  // Up to attachConcurrency files ride the wire at once, each chip tracking
+  // its own state, and each settled group appends its landed references to
+  // the live draft (valueRef.current, not the selection-time value), so
+  // typing and prefills during an upload survive. A partial failure keeps
+  // the references that landed and names every file the run refused. A call
+  // arriving mid-batch queues behind the running group with its chip
+  // showing instead of dropping the payload: a paste is the one attach path
+  // with no gate to refuse it. Paste, picker and drop share this one upload
+  // path.
   const attach = useCallback(
     async (files: FileList | File[] | null) => {
-      if (!files || files.length === 0 || disabled || attachingRef.current) return
-      const jobs = Array.from(files, (file) => ({ file, id: newID('u') }))
+      if (!files || files.length === 0 || disabled) return
+      const jobs: UploadJob[] = Array.from(files, (file) => ({ file, id: newID('u') }))
+      const chips: UploadItem[] = jobs.map(({ file, id }) => ({
+        id,
+        name: file.name,
+        status: 'pending',
+      }))
+      if (attachingRef.current) {
+        // mid-batch join: chips show at once, the pump runs the jobs once the
+        // group on the wire settles
+        setUploads((prev) => [...prev, ...chips])
+        uploadQueue.current.push(...jobs)
+        return
+      }
       attachingRef.current = true
       removedUploads.current.clear()
       setAttaching(true)
       setAttachError('')
-      setUploads(jobs.map(({ file, id }) => ({ id, name: file.name, status: 'pending' })))
+      setUploads(chips)
+      uploadQueue.current.push(...jobs)
+      const failures: { name: string; error: string }[] = []
       try {
-        const outcomes = await mapLimit(
-          jobs,
-          attachConcurrency,
-          async ({ file, id }): Promise<UploadOutcome> => {
-            if (removedUploads.current.has(id)) return { name: file.name }
-            setUpload(id, 'uploading')
-            try {
-              const inlined =
-                isTextFile(file) && file.size <= inlineFileCapBytes ? await readInline(file) : null
-              if (inlined !== null) {
-                setUpload(id, 'done')
-                return { name: file.name, reference: inlined }
-              }
-              const res = await sessionAPI.attach(sessionId, file)
-              const reference = `@${res.path}`
-              setUpload(id, 'done', reference)
-              return { name: file.name, reference }
-            } catch (err) {
-              setUpload(id, 'failed')
-              return { name: file.name, error: describeError(err, 'Attach failed.') }
-            }
-          },
-        )
-        const refs = outcomes.flatMap((outcome) =>
-          'reference' in outcome ? [outcome.reference] : [],
-        )
-        const failed = outcomes.filter((outcome) => 'error' in outcome)
-        if (refs.length > 0) {
-          const draft = valueRef.current
-          onChange(draft === '' ? refs.join('\n\n') : `${draft}\n\n${refs.join('\n\n')}`)
-        }
-        if (failed.length > 0) {
-          // one refusal carries its reason, several name their files and
-          // stay one readable line
-          const names = failed.map((item) => item.name).join(', ')
-          setAttachError(
-            failed.length === 1
-              ? `Could not attach ${names}: ${failed[0]!.error}`
-              : `Could not attach ${names}.`,
+        while (uploadQueue.current.length > 0) {
+          const batch = uploadQueue.current.splice(0)
+          const outcomes = await mapLimit(batch, attachConcurrency, uploadOne)
+          const refs = outcomes.flatMap((outcome) =>
+            'reference' in outcome ? [outcome.reference] : [],
           )
+          if (refs.length > 0) {
+            const draft = valueRef.current
+            onChange(draft === '' ? refs.join('\n\n') : `${draft}\n\n${refs.join('\n\n')}`)
+          }
+          failures.push(
+            ...outcomes.flatMap((outcome) =>
+              'error' in outcome ? [{ name: outcome.name, error: outcome.error }] : [],
+            ),
+          )
+          if (failures.length > 0) {
+            // one refusal carries its reason, several name their files and
+            // stay one readable line
+            const names = failures.map((item) => item.name).join(', ')
+            setAttachError(
+              failures.length === 1
+                ? `Could not attach ${names}: ${failures[0]!.error}`
+                : `Could not attach ${names}.`,
+            )
+          }
         }
       } finally {
         attachingRef.current = false
@@ -361,7 +402,7 @@ export function Composer({
         if (fileRef.current) fileRef.current.value = ''
       }
     },
-    [disabled, sessionId, onChange, setUpload],
+    [disabled, onChange, uploadOne],
   )
 
   // removeUpload drops a queued chip before its turn. An in-flight upload keeps

@@ -2,9 +2,13 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -281,6 +285,43 @@ func TestSettings(t *testing.T) {
 		assert.Nil(t, m.ResumeAutoGroup("", dirA))
 		assert.Equal(t, `["`+filepath.Clean(dirB)+`"]`, store.snapshot()[SettingKeyAutoGroupPaused])
 		assert.True(t, store.wroteBounded(SettingKeyAutoGroupPaused))
+	})
+
+	t.Run("paused_array_survives_restart", func(t *testing.T) {
+		store := newSettingsMemStore()
+		bin, _ := fakeNamerBin(t)
+
+		// a pause set many times a model key's length: the array must persist
+		// whole and restore every path, staying valid JSON throughout
+		root := t.TempDir()
+		dirs := make([]string, 0, 48)
+		for i := range 48 {
+			dirs = append(dirs, filepath.Clean(filepath.Join(root, fmt.Sprintf("workspace-%02d", i))))
+		}
+		slices.Sort(dirs)
+		raw, err := json.Marshal(dirs)
+		require.NoError(t, err)
+		require.Greater(t, len(raw), 200)
+		require.NoError(t, store.SetSetting(t.Context(), SettingKeyAutoGroupPaused, string(raw)))
+
+		m, _ := newTestFleetWithSettings(t, store, bin)
+		m.mu.Lock()
+		loaded := slices.Sorted(maps.Keys(m.autoGroupPaused))
+		m.mu.Unlock()
+		assert.Equal(t, dirs, loaded)
+
+		// resuming one directory rewrites the set whole, the rest parse back
+		assert.Nil(t, m.ResumeAutoGroup("", dirs[0]))
+		var kept []string
+		require.NoError(t, json.Unmarshal([]byte(store.snapshot()[SettingKeyAutoGroupPaused]), &kept))
+		assert.Equal(t, dirs[1:], kept)
+
+		// a fresh manager over the same store restores every remaining path
+		reborn, _ := newTestFleetWithSettings(t, store, bin)
+		reborn.mu.Lock()
+		restored := slices.Sorted(maps.Keys(reborn.autoGroupPaused))
+		reborn.mu.Unlock()
+		assert.Equal(t, dirs[1:], restored)
 	})
 
 	t.Run("title_model_roundtrip", func(t *testing.T) {

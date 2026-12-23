@@ -200,6 +200,7 @@ export class SessionStore {
 
   private dropEntry(entry: StoreEntry): void {
     entry.unsub?.()
+    entry.unsub = null
     if (entry.pollTimer !== null) clearInterval(entry.pollTimer)
     if (entry.turnTimer !== null) clearTimeout(entry.turnTimer)
     entry.healToken += 1 // any in-flight heal loop sees the bump and stops

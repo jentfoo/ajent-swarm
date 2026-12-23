@@ -103,6 +103,95 @@ describe('SwarmStream subscriptions', () => {
     expect(JSON.parse(ws.sent[1])).toEqual({ type: 'unsubscribe', sessionId: 's1' })
   })
 
+  it('keeps a twice-subscribed callback until its last view leaves', async () => {
+    const got: ServerFrame[] = []
+    const onFrame = (f: ServerFrame) => got.push(f)
+
+    // two views reuse one callback: both registrations count, the wire still
+    // sees a single join
+    const un1 = stream.subscribe('s1', onFrame)
+    const un2 = stream.subscribe('s1', onFrame)
+    await vi.advanceTimersByTimeAsync(0)
+    const ws = lastSocket()
+    ws.open()
+    expect(ws.sent.map((raw) => JSON.parse(raw))).toEqual([{ type: 'subscribe', sessionId: 's1' }])
+
+    ws.message(initFrameFor('s1'))
+    expect(got).toHaveLength(1) // one delivery per frame, not per registration
+
+    // the first leave removes only its own registration
+    un1()
+    ws.message({ type: 'child', sessionId: 's1', state: 'online' })
+    expect(got).toHaveLength(2)
+    expect(stream.sessionPhase('s1')).toBe('live')
+
+    // a stale repeat retires nothing: no wire churn, no lost registration
+    un1()
+    expect(ws.sent).toHaveLength(1)
+
+    // the last leave unsubscribes exactly once and the callback goes quiet
+    un2()
+    expect(JSON.parse(ws.sent[1])).toEqual({ type: 'unsubscribe', sessionId: 's1' })
+    ws.message({ type: 'child', sessionId: 's1', state: 'online' })
+    expect(got).toHaveLength(2)
+  })
+
+  it('keeps other views when a shared-callback view leaves', async () => {
+    const gotA: ServerFrame[] = []
+    const gotB: ServerFrame[] = []
+    const onA = (f: ServerFrame) => gotA.push(f)
+
+    // one session held by a twice-subscribed callback and a distinct one
+    const un1 = stream.subscribe('s1', onA)
+    const un2 = stream.subscribe('s1', onA)
+    const un3 = stream.subscribe('s1', (f) => gotB.push(f))
+    await vi.advanceTimersByTimeAsync(0)
+    const ws = lastSocket()
+    ws.open()
+    ws.message(initFrameFor('s1'))
+    expect(gotA).toHaveLength(1)
+    expect(gotB).toHaveLength(1)
+
+    // leaving in any order keeps the session live for the rest
+    un2()
+    un1()
+    ws.message({ type: 'child', sessionId: 's1', state: 'online' })
+    expect(gotA).toHaveLength(1)
+    expect(gotB).toHaveLength(2)
+    expect(ws.sent).toHaveLength(1) // no unsubscribe while a view remains
+
+    un3()
+    expect(JSON.parse(ws.sent[1])).toEqual({ type: 'unsubscribe', sessionId: 's1' })
+  })
+
+  it('ignores a stale cleanup that races a re-subscribe', async () => {
+    const got: ServerFrame[] = []
+    const onFrame = (f: ServerFrame) => got.push(f)
+
+    const un1 = stream.subscribe('s1', onFrame)
+    const un2 = stream.subscribe('s1', onFrame)
+    await vi.advanceTimersByTimeAsync(0)
+    const ws = lastSocket()
+    ws.open()
+
+    un2()
+    un1() // full teardown: exactly one unsubscribe on the wire
+    expect(JSON.parse(ws.sent[1])).toEqual({ type: 'unsubscribe', sessionId: 's1' })
+
+    // a fresh view of the same callback joins again; the retired cleanups
+    // must not disturb the new registration
+    const un3 = stream.subscribe('s1', onFrame)
+    expect(ws.sent[2]).toEqual(JSON.stringify({ type: 'subscribe', sessionId: 's1' }))
+    un1()
+    ws.message(initFrameFor('s1'))
+    expect(got).toHaveLength(1)
+
+    un3()
+    expect(JSON.parse(ws.sent[3])).toEqual({ type: 'unsubscribe', sessionId: 's1' })
+    ws.message({ type: 'child', sessionId: 's1', state: 'online' })
+    expect(got).toHaveLength(1)
+  })
+
   it('routes frames per session and keeps phases honest', async () => {
     stream.subscribe('s1', () => {})
     await vi.advanceTimersByTimeAsync(0)

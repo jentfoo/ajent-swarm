@@ -71,8 +71,9 @@ export class SwarmStream {
   private socketStateValue: SocketState = 'closed'
   private connListeners = new Set<() => void>()
 
-  private refs = new Map<string, number>()
-  private listeners = new Map<string, Set<FrameListener>>()
+  // session -> callback -> live registrations; a session stays subscribed
+  // while any registration remains
+  private listeners = new Map<string, Map<FrameListener, number>>()
   private noticeListeners = new Set<FrameListener>()
   private phases = new Map<string, SessionPhase>()
   private phaseListeners = new Map<string, Set<() => void>>()
@@ -99,13 +100,13 @@ export class SwarmStream {
 
   // subscribe registers one view on a session's frames. Repeat subscriptions
   // reference count, the wire sees one subscribe until the last view leaves.
+  // The returned cleanup retires exactly one registration, so two views may
+  // safely share one callback.
   subscribe(sessionId: string, onFrame: FrameListener): () => void {
-    const refs = (this.refs.get(sessionId) ?? 0) + 1
-    this.refs.set(sessionId, refs)
-    let set = this.listeners.get(sessionId)
-    if (!set) {
-      set = new Set()
-      this.listeners.set(sessionId, set)
+    let counts = this.listeners.get(sessionId)
+    if (!counts) {
+      counts = new Map()
+      this.listeners.set(sessionId, counts)
       // First view of the session: join it on the wire unless a reconnect is
       // already queued to carry every ref'd session.
       if (this.isOpen()) {
@@ -115,19 +116,19 @@ export class SwarmStream {
         this.ensureSocket()
       }
     }
-    set.add(onFrame)
+    counts.set(onFrame, (counts.get(onFrame) ?? 0) + 1)
 
+    let retired = false
     return () => {
-      const current = this.refs.get(sessionId)
-      if (current === undefined) return // already fully unsubscribed
-      // The leaver drops its own listener on every path, so a surviving view
-      // of the session never keeps delivering frames to one that left.
-      this.listeners.get(sessionId)?.delete(onFrame)
-      if (current > 1) {
-        this.refs.set(sessionId, current - 1)
-        return
-      }
-      this.refs.delete(sessionId)
+      if (retired) return // one cleanup retires one registration
+      retired = true
+      const current = this.listeners.get(sessionId)
+      if (!current) return // already fully unsubscribed
+      const held = current.get(onFrame) ?? 0
+      // a surviving view may share the callback, drop only this registration
+      if (held > 1) current.set(onFrame, held - 1)
+      else current.delete(onFrame)
+      if (current.size > 0) return // other registrations still hold the session
       this.listeners.delete(sessionId)
       this.phases.delete(sessionId)
       this.phaseListeners.delete(sessionId)
@@ -151,7 +152,7 @@ export class SwarmStream {
   // place without dropping other subscriptions. An ended session holds its
   // final view, there is nothing left to rebuild.
   resync(sessionId: string): void {
-    if (!this.refs.has(sessionId)) return
+    if (!this.listeners.has(sessionId)) return
     if (this.phases.get(sessionId) === 'ended') return
     if (this.isOpen()) this.sendFrame({ type: 'sync', sessionId })
   }
@@ -419,16 +420,16 @@ export class SwarmStream {
   }
 
   private dispatch(sessionId: string, frame: ServerFrame) {
-    const set = this.listeners.get(sessionId)
-    if (!set) return
-    for (const listener of set) listener(frame)
+    const counts = this.listeners.get(sessionId)
+    if (!counts) return
+    for (const listener of counts.keys()) listener(frame)
   }
 
   // scheduleResubscribe re-sends one session's subscribe after a backoff, so a
   // refused or retired subscription rejoins as soon as the fleet can serve it.
   // Exhausted attempts mark the phase lost, an ended session never retries.
   private scheduleResubscribe(sessionId: string): void {
-    if (!this.refs.has(sessionId)) return
+    if (!this.listeners.has(sessionId)) return
     if (this.phases.get(sessionId) === 'ended') return // definitive end, stops retrying
     const attempt = this.resubAttempts.get(sessionId) ?? 0
     if (attempt >= resubscribeMaxAttempts) {
@@ -440,7 +441,7 @@ export class SwarmStream {
     const wait = Math.min(resubscribeBaseMs * 2 ** attempt, resubscribeMaxMs)
     const timer = setTimeout(() => {
       this.resubTimers.delete(sessionId)
-      if (!this.refs.has(sessionId)) return
+      if (!this.listeners.has(sessionId)) return
       this.setPhase(sessionId, 'connecting')
       this.sendFrame({ type: 'subscribe', sessionId })
     }, wait)

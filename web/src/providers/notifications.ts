@@ -1,10 +1,13 @@
 // Desktop notification bridge: while the tab is hidden and permission is
 // granted, rising needs-input attention becomes one notification per item,
-// never re-announced until the item settles and rises again. A settled dialog
-// closes its notification on the next digest, so the tray only holds live
-// wants, and returning to the tab dismisses everything anyway: the workspace
-// is the single source. raiseOnce extends the same one-shot guard to keyed
-// notices beyond the digest rows, the chain failure notice today.
+// never re-announced until the item settles and rises again. Identity is
+// instance-aware: twin instances of one session announce and settle
+// independently. A settled dialog closes its notification on the next digest,
+// so the tray only holds live wants, and returning to the tab dismisses
+// everything anyway: the workspace is the single source. raiseOnce extends the
+// same one-shot guard to keyed notices beyond the digest rows, the chain
+// failure notice today.
+import { instanceKey } from '../workspace/attention'
 import type { AttentionItem } from '../workspace/attention'
 
 export type NotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported'
@@ -15,8 +18,8 @@ interface DisposableNotification {
 }
 
 // What the bridge wants raised: title and body carry the attention facts, tag
-// keys one tray slot per session so different sessions never merge, and
-// onclick activates the session.
+// keys one tray slot per instance so different sessions and twin instances
+// never merge, and onclick activates the session.
 export interface NotificationRequest {
   title: string
   body: string
@@ -53,10 +56,10 @@ interface BridgeOptions {
   notify?: (req: NotificationRequest) => DisposableNotification
 }
 
-// announceKey identities one rising item: a session's next dialog rises fresh,
-// while the tag keeps the session to one tray slot.
+// announceKey identifies one rising item: instance-aware, so twin rows stay
+// distinct and a session's next dialog rises fresh.
 function announceKey(item: AttentionItem): string {
-  return `${item.sessionId}:${item.dialogId ?? 'd'}`
+  return `${instanceKey(item.sessionId, item.pid)}:${item.dialogId ?? 'd'}`
 }
 
 function defaultNotify(req: NotificationRequest): DisposableNotification {
@@ -133,7 +136,9 @@ export function createNotificationBridge(options: BridgeOptions = {}): Notificat
             notify({
               title: `${host.nameFor(item.sessionId)} needs input`,
               body: item.reason,
-              tag: item.sessionId,
+              // one tray slot per instance: a new dialog replaces its
+              // predecessor's toast while twins keep separate slots
+              tag: instanceKey(item.sessionId, item.pid),
               onclick: () => host.openSession(item.sessionId),
             }),
           )

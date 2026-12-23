@@ -98,10 +98,10 @@ describe('notification bridge', () => {
     expect(raised[0].req).toMatchObject({
       title: 'Frontend needs input',
       body: 'allow write?',
-      tag: 's1',
+      tag: 's1:1',
     })
     // distinct tags keep different sessions from merging in the tray
-    expect(raised[1].req).toMatchObject({ title: 'Backend needs input', tag: 's2' })
+    expect(raised[1].req).toMatchObject({ title: 'Backend needs input', tag: 's2:1' })
 
     b.publish(items, host()) // same items stay quiet
     expect(raised).toHaveLength(2)
@@ -109,7 +109,7 @@ describe('notification bridge', () => {
     // a new dialog on a known session announces again, one tray slot per tag
     b.publish([item({ sessionId: 's1', dialogId: 6 })], host())
     expect(raised).toHaveLength(3)
-    expect(raised[2].req.tag).toBe('s1')
+    expect(raised[2].req.tag).toBe('s1:1')
   })
 
   it('activating a notification opens that session', () => {
@@ -167,11 +167,50 @@ describe('notification bridge', () => {
 
     expect(instances).toHaveLength(1)
     expect(instances[0].title).toBe('s1 needs input')
-    expect(instances[0].options).toEqual({ body: 'allow write?', tag: 's1' })
+    expect(instances[0].options).toEqual({ body: 'allow write?', tag: 's1:1' })
 
     instances[0].onclick?.(new Event('click'))
     expect(opened).toEqual(['s1'])
     expect(instances[0].closed).toBe(true) // click-through consumes the toast
+  })
+
+  it('keeps twin instances in distinct notification identities', () => {
+    const b = bridge()
+    // twins share a session id and dialog id, told apart by pid
+    const twins = [
+      item({ sessionId: 's1', pid: 100 }),
+      item({ sessionId: 's1', pid: 200, reason: 'other prompt' }),
+    ]
+
+    b.publish(twins, host())
+    expect(raised).toHaveLength(2) // the second twin is never suppressed
+    expect(raised[0].req.tag).toBe('s1:100')
+    expect(raised[1].req.tag).toBe('s1:200')
+
+    b.publish(twins, host()) // both stay announced, neither re-raises
+    expect(raised).toHaveLength(2)
+  })
+
+  it('settles one twin without closing the other twin', () => {
+    const b = bridge()
+    const twins = [
+      item({ sessionId: 's1', pid: 100 }),
+      item({ sessionId: 's1', pid: 200, reason: 'other prompt' }),
+    ]
+    b.publish(twins, host())
+
+    // the first twin settles: only its notification closes
+    b.publish([twins[1]], host())
+    expect(raised.map((r) => r.closed)).toEqual([true, false])
+
+    // the settled twin rises again fresh while the survivor stays quiet
+    b.publish(twins, host())
+    expect(raised).toHaveLength(3)
+    expect(raised[2].closed).toBe(false)
+
+    // the survivor settles too: its own notification closes at last
+    b.publish([], host())
+    expect(raised.map((r) => r.closed)).toEqual([true, true, true])
   })
 })
 

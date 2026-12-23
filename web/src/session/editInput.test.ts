@@ -14,6 +14,7 @@ describe('parseEditInput', () => {
         edits: [
           { oldText: 'one', newText: 'two' },
           { oldText: 'x', newText: 'y', replace_all: true },
+          { oldText: 'p', newText: 'q', replace_all: false },
         ],
       }),
     ).toEqual({
@@ -21,6 +22,7 @@ describe('parseEditInput', () => {
       ops: [
         { oldText: 'one', newText: 'two', replaceAll: false },
         { oldText: 'x', newText: 'y', replaceAll: true },
+        { oldText: 'p', newText: 'q', replaceAll: false },
       ],
     })
   })
@@ -55,6 +57,37 @@ describe('parseEditInput', () => {
     expect(parseEditInput({ path: 'a.go', edits: [{ oldText: 'a' }] })).toBeUndefined()
     expect(parseEditInput({ path: 'a.go', edits: [{ oldText: 'a', newText: 2 }] })).toBeUndefined()
     expect(parseEditInput({ path: 'a.go', edits: ['x'] })).toBeUndefined()
+  })
+
+  it('falls back on non-boolean replace_all', () => {
+    expect(
+      parseEditInput({
+        path: 'a.go',
+        edits: [{ oldText: 'a', newText: 'b', replace_all: 'true' }],
+      }),
+    ).toBeUndefined()
+    expect(
+      parseEditInput({ path: 'a.go', edits: [{ oldText: 'a', newText: 'b', replace_all: 1 }] }),
+    ).toBeUndefined()
+    expect(
+      parseEditInput({ path: 'a.go', edits: [{ oldText: 'a', newText: 'b', replace_all: null }] }),
+    ).toBeUndefined()
+    expect(
+      parseEditInput({ path: 'a.go', edits: [{ oldText: 'a', newText: 'b', replace_all: {} }] }),
+    ).toBeUndefined()
+  })
+
+  it('mixed ops fail together', () => {
+    // one malformed op fails the whole call upstream, no op may render alone
+    expect(
+      parseEditInput({
+        path: 'a.go',
+        edits: [
+          { oldText: 'a', newText: 'b' },
+          { oldText: 'c', newText: 'd', replace_all: 'yes' },
+        ],
+      }),
+    ).toBeUndefined()
   })
 
   it('falls back on absent or empty edits', () => {

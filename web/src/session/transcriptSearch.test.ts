@@ -109,6 +109,34 @@ describe('search extraction', () => {
     expect(textsOf(blocks)).toContain('edit\nmain.go\nalpha\nbeta')
   })
 
+  it('malformed edit stays raw', () => {
+    // a shape upstream's decoder rejects renders as pretty-printed input, the
+    // same fallback the card paints, so search never matches a fabricated diff
+    const blocks: DerivedBlock[] = [
+      {
+        kind: 'assistant',
+        id: 'a1',
+        thinking: [],
+        parts: [
+          {
+            kind: 'call',
+            call: {
+              id: 'call_1',
+              name: 'edit',
+              input: {
+                path: 'main.go',
+                edits: [{ oldText: 'alpha', newText: 'beta', replace_all: 'true' }],
+              },
+            },
+          },
+        ],
+      },
+    ]
+    const texts = textsOf(blocks)
+    expect(texts).toEqual([expect.stringContaining('"replace_all": "true"')])
+    expect(texts[0]).toMatch(/^edit\n\{/) // raw pretty-print, never the op texts
+  })
+
   it('prefers a failed result fault like the card paints', () => {
     const blocks: DerivedBlock[] = [
       {

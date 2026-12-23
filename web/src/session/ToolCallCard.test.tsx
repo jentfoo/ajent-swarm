@@ -136,6 +136,25 @@ describe('ToolCallCard inputs', () => {
     expect(pre?.textContent).toContain('"oldText": 4')
   })
 
+  it('pretty-prints a malformed replace_all', async () => {
+    // upstream's decoder rejects a non-boolean replace_all, the card must fall
+    // back to raw input instead of rendering a diff the call could never run
+    await openCard({
+      call: {
+        id: 'c1',
+        name: 'edit',
+        input: {
+          path: 'a.go',
+          edits: [{ oldText: 'one\n', newText: 'ONE\n', replace_all: 'true' }],
+        },
+      },
+    })
+    expect(document.querySelector('.diff-path')).toBeNull()
+    expect(document.querySelector('.diff-pre')).toBeNull()
+    const pre = document.querySelector('pre.muted')
+    expect(pre?.textContent).toContain('"replace_all": "true"')
+  })
+
   it('pretty-prints object inputs with two-space indent', async () => {
     await openCard({ call: { id: 'c1', name: 'bash', input: { cmd: 'go build ./...' } } })
     expect(document.querySelector('pre.muted')?.textContent).toBe('{\n  "cmd": "go build ./..."\n}')

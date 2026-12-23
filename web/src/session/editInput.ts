@@ -32,6 +32,8 @@ export function parseEditInput(input: unknown): EditInput | undefined {
     const op = asObject(raw)
     if (op === undefined) return undefined
     if (typeof op.oldText !== 'string' || typeof op.newText !== 'string') return undefined
+    // a non-boolean replace_all (null included) must not read as false
+    if (op.replace_all !== undefined && typeof op.replace_all !== 'boolean') return undefined
     ops.push({ oldText: op.oldText, newText: op.newText, replaceAll: op.replace_all === true })
   }
   return ops.length > 0 ? { path: args.path, ops } : undefined

@@ -37,6 +37,9 @@ type fakeChildStore struct {
 	mu   sync.Mutex
 	next int64
 	rows map[int64]ChildRecord
+	// oldestFirst serves rows oldest first, so tests can prove adopt never
+	// leans on the store's read order
+	oldestFirst bool
 }
 
 func newFakeChildStore() *fakeChildStore {
@@ -99,6 +102,9 @@ func (f *fakeChildStore) Children(_ context.Context) ([]ChildRecord, error) {
 	out := bulk.MapValuesSlice(f.rows)
 	// the SQLite store reads newest first, adopt must stay order-agnostic
 	slices.SortFunc(out, func(a, b ChildRecord) int { return cmp.Compare(b.ID, a.ID) })
+	if f.oldestFirst {
+		slices.Reverse(out)
+	}
 	return out, nil
 }
 
@@ -1498,6 +1504,160 @@ func TestAdopt(t *testing.T) {
 		waitForState(t, m, sid, ChildOnline)
 		assert.Equal(t, holderName, stub.SeatHolder())
 	})
+
+	t.Run("live_row_wins_recycled_pid", func(t *testing.T) {
+		t.Parallel()
+		skipWithoutProcStart(t)
+		home := testutil.IsolateDir(t)
+		cs := newFakeChildStore()
+		// one pid, two rows: the run exited, the pid was recycled and the
+		// newer row recorded the live stranger's run
+		pid := strangerProcess(t)
+		_, err := cs.CreateChild(t.Context(), ChildRecord{
+			PID: pid, SessionID: "01ADOPTOLD00000001", Workspace: "/w", Argv: "--serve",
+			StartedAt: time.Now().Add(-time.Hour), ExitedAt: time.Now().Add(-time.Minute),
+		})
+		require.NoError(t, err)
+		_, err = cs.CreateChild(t.Context(), ChildRecord{
+			PID: pid, SessionID: "01ADOPTNEW00000001", Workspace: "/w", Argv: "--serve",
+			StartedAt: liveStart(t, pid),
+		})
+		require.NoError(t, err)
+
+		m := newManager(t, home, cs)
+
+		m.mu.Lock()
+		cp, listed := m.children[pid]
+		dead := m.childBySession["01ADOPTOLD00000001"]
+		m.mu.Unlock()
+		require.True(t, listed)
+		assert.Equal(t, "01ADOPTNEW00000001", cp.rec.SessionID) // the live generation keeps the pid
+		assert.True(t, m.ownedInstance(ctl.Instance{PID: pid, SessionID: "01ADOPTNEW00000001"}))
+		// the dead row stays reachable under its own session, still read as ended
+		require.NotNil(t, dead)
+		assert.Equal(t, "01ADOPTOLD00000001", dead.rec.SessionID)
+		assert.False(t, dead.rec.ExitedAt.IsZero())
+
+		rows := m.Sessions()
+		require.Len(t, rows, 1)
+		assert.Equal(t, "01ADOPTNEW00000001", rows[0].SessionID)
+		assert.NotEqual(t, ChildExited, rows[0].State)
+	})
+
+	t.Run("oldest_first_keeps_live_row", func(t *testing.T) {
+		t.Parallel()
+		skipWithoutProcStart(t)
+		home := testutil.IsolateDir(t)
+		cs := newFakeChildStore()
+		cs.oldestFirst = true
+		pid := strangerProcess(t)
+		// the store reads oldest first: every duplicate lands the opposite way
+		// around, the outcomes must not move
+		_, err := cs.CreateChild(t.Context(), ChildRecord{
+			PID: pid, SessionID: "01ADOPTOLD00000001", Workspace: "/w", Argv: "--serve",
+			StartedAt: time.Now().Add(-time.Hour), ExitedAt: time.Now().Add(-time.Minute),
+		})
+		require.NoError(t, err)
+		_, err = cs.CreateChild(t.Context(), ChildRecord{
+			PID: pid, SessionID: "01ADOPTNEW00000001", Workspace: "/w", Argv: "--serve",
+			StartedAt: liveStart(t, pid),
+		})
+		require.NoError(t, err)
+		_, err = cs.CreateChild(t.Context(), ChildRecord{
+			PID: 4343, SessionID: "01ADOPEXITOLD0001", Workspace: "/w",
+			StartedAt: time.Now().Add(-2 * time.Hour), ExitedAt: time.Now().Add(-time.Hour),
+		})
+		require.NoError(t, err)
+		_, err = cs.CreateChild(t.Context(), ChildRecord{
+			PID: 4343, SessionID: "01ADOPEXITNEW0001", Workspace: "/w",
+			StartedAt: time.Now().Add(-time.Hour), ExitedAt: time.Now().Add(-time.Minute),
+		})
+		require.NoError(t, err)
+
+		m := newManager(t, home, cs)
+
+		m.mu.Lock()
+		live, liveListed := m.children[pid]
+		ended, endedListed := m.children[4343]
+		m.mu.Unlock()
+		require.True(t, liveListed)
+		assert.Equal(t, "01ADOPTNEW00000001", live.rec.SessionID)
+		require.True(t, endedListed)
+		assert.Equal(t, "01ADOPEXITNEW0001", ended.rec.SessionID) // the newer exit, not the first read
+	})
+
+	t.Run("exited_duplicates_keep_newest", func(t *testing.T) {
+		t.Parallel()
+		home := testutil.IsolateDir(t)
+		cs := newFakeChildStore()
+		_, err := cs.CreateChild(t.Context(), ChildRecord{
+			PID: 4242, SessionID: "01ADOPEXITOLD0001", Workspace: "/w",
+			StartedAt: time.Now().Add(-2 * time.Hour), ExitedAt: time.Now().Add(-time.Hour),
+		})
+		require.NoError(t, err)
+		_, err = cs.CreateChild(t.Context(), ChildRecord{
+			PID: 4242, SessionID: "01ADOPEXITNEW0001", Workspace: "/w",
+			StartedAt: time.Now().Add(-time.Hour), ExitedAt: time.Now().Add(-time.Minute),
+		})
+		require.NoError(t, err)
+
+		m := newManager(t, home, cs)
+
+		m.mu.Lock()
+		cp, listed := m.children[4242]
+		m.mu.Unlock()
+		require.True(t, listed)
+		assert.Equal(t, "01ADOPEXITNEW0001", cp.rec.SessionID) // the newest record describes the pid
+	})
+
+	t.Run("shutdown_takes_live_row", func(t *testing.T) {
+		t.Parallel()
+		skipWithoutProcStart(t)
+		home := testutil.IsolateDir(t)
+		cs := newFakeChildStore()
+		pid := strangerProcess(t)
+		_, err := cs.CreateChild(t.Context(), ChildRecord{
+			PID: pid, SessionID: "01ADOPTOLD00000001", Workspace: "/w", Argv: "--serve",
+			StartedAt: time.Now().Add(-time.Hour), ExitedAt: time.Now().Add(-time.Minute),
+		})
+		require.NoError(t, err)
+		_, err = cs.CreateChild(t.Context(), ChildRecord{
+			PID: pid, SessionID: "01ADOPTNEW00000001", Workspace: "/w", Argv: "--serve",
+			StartedAt: liveStart(t, pid),
+		})
+		require.NoError(t, err)
+
+		m := newManager(t, home, cs)
+		m.killChildren()
+
+		// the exited row must not stand in front of the live one at signal time
+		require.Eventually(t, func() bool { return pidGone(pid) }, 3*time.Second, testPoll)
+	})
+}
+
+func TestAdoptWins(t *testing.T) {
+	t.Parallel()
+
+	exited := time.Unix(2000, 0)
+	tests := []struct {
+		name string
+		rec  ChildRecord
+		cur  ChildRecord
+		want bool
+	}{
+		{"live_over_exited", ChildRecord{ID: 1}, ChildRecord{ID: 2, ExitedAt: exited}, true},
+		{"exited_under_live", ChildRecord{ID: 2, ExitedAt: exited}, ChildRecord{ID: 1}, false},
+		{"newer_live_wins", ChildRecord{ID: 7}, ChildRecord{ID: 6}, true},
+		{"older_live_loses", ChildRecord{ID: 6}, ChildRecord{ID: 7}, false},
+		{"newer_exit_wins", ChildRecord{ID: 7, ExitedAt: exited}, ChildRecord{ID: 6, ExitedAt: exited}, true},
+		{"older_exit_loses", ChildRecord{ID: 6, ExitedAt: exited}, ChildRecord{ID: 7, ExitedAt: exited}, false},
+		{"equal_ids_keep_current", ChildRecord{ID: 3}, ChildRecord{ID: 3}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, adoptWins(tt.rec, tt.cur))
+		})
+	}
 }
 
 func TestReconcileAdopted(t *testing.T) {

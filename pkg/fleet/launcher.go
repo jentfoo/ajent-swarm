@@ -609,11 +609,22 @@ func (m *Manager) markStopped(cp *childProc, note string) {
 	m.settleChild(cp, rec)
 }
 
+// adoptWins reports whether rec should displace cur in an adoption index:
+// a live row outranks an exited one, then the newer row wins. The store's
+// read order never decides the outcome.
+func adoptWins(rec, cur ChildRecord) bool {
+	if live := rec.ExitedAt.IsZero(); live != cur.ExitedAt.IsZero() {
+		return live
+	}
+	return rec.ID > cur.ID
+}
+
 // adopt loads persisted children at startup: running swarm children count as
 // owned again so their seat is force-claimed when they serve, and ones whose
-// pid is provably dead are marked exited. External rows only re-join the
-// listing, with the same dead-pid marking. The marked rows return unpersisted,
-// so startup records the loss before the exit marks land.
+// pid is provably dead are marked exited. Rows sharing a recycled pid keep
+// the live generation. External rows only re-join the listing, with the same
+// dead-pid marking. The marked rows return unpersisted, so startup records
+// the loss before the exit marks land.
 func (m *Manager) adopt(ctx context.Context) []ChildRecord {
 	if m.childStore == nil {
 		return nil
@@ -648,11 +659,13 @@ func (m *Manager) adopt(ctx context.Context) []ChildRecord {
 		if swarm {
 			// indexed for the listing, stop lookups and the seat policy
 			cp := &childProc{rec: rec, adopted: running, exit: make(chan struct{})}
-			m.children[rec.PID] = cp
+			// the live generation keeps the slot when rows share a recycled pid
+			if cur, ok := m.children[rec.PID]; !ok || adoptWins(rec, cur.rec) {
+				m.children[rec.PID] = cp
+			}
 			if rec.SessionID != "" {
 				// the live row wins the session lookup, else stop reads the dead row
-				cur, ok := m.childBySession[rec.SessionID]
-				if !ok || (running && !cur.rec.ExitedAt.IsZero()) {
+				if cur, ok := m.childBySession[rec.SessionID]; !ok || adoptWins(rec, cur.rec) {
 					m.childBySession[rec.SessionID] = cp
 				}
 			}

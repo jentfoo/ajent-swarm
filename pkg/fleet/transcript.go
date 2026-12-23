@@ -122,6 +122,8 @@ func (m *Manager) SavedEntries(target, before string, limit int) (SavedEntriesPa
 
 // savedRow resolves a resume-style target against the cross-workspace
 // listing: an exact id first, then a unique id prefix, then a unique name.
+// A failed listing read returns the scan error, never ErrUnknownSaved, so
+// every miss is proven against a listing that was actually read.
 func (m *Manager) savedRow(target string) (session.Listed, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {

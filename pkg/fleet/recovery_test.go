@@ -3,11 +3,13 @@ package fleet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -79,6 +81,8 @@ type recoverySeed struct {
 	parks  *memParkStore
 	home   string
 	ws     string
+	// saved answers the home's saved-session listing, a seed may swap it
+	saved func() ([]session.Listed, error)
 }
 
 // newRecoveryEnv isolates a home and starts a fast manager wired for
@@ -90,6 +94,7 @@ func newRecoveryEnv(t *testing.T, seed func(t *testing.T, s *recoverySeed)) *rec
 	s := &recoverySeed{
 		cs: newFakeChildStore(), rs: newMemRecoveryStore(), chains: newMemChainStore(),
 		groups: newMemGroupStore(), parks: newMemParkStore(), home: home,
+		saved: savedAt(home),
 	}
 	s.ws = filepath.Join(home, "workspace")
 	require.NoError(t, os.MkdirAll(s.ws, 0o700))
@@ -99,7 +104,7 @@ func newRecoveryEnv(t *testing.T, seed func(t *testing.T, s *recoverySeed)) *rec
 	m := New(Options{
 		Log:            testLogger(),
 		Discover:       discoverAt(home),
-		SavedSessions:  savedAt(home),
+		SavedSessions:  s.saved,
 		PollInterval:   testPoll,
 		BackoffBase:    testBackoff,
 		BackoffMax:     testBackoffHi,
@@ -132,6 +137,21 @@ func (s *recoverySeed) lostRow(t *testing.T, sid, model, prefix string) {
 		Model: model, CommandPrefix: prefix,
 	})
 	require.NoError(t, err)
+}
+
+// failSaved swaps the seed's listing for one that fails until released,
+// falling back to the real listing after. Answers the release gate.
+func (s *recoverySeed) failSaved() *atomic.Bool {
+	listing := s.saved
+	var down atomic.Bool
+	down.Store(true)
+	s.saved = func() ([]session.Listed, error) {
+		if down.Load() {
+			return nil, errors.New("saved-session scan down")
+		}
+		return listing()
+	}
+	return &down
 }
 
 // childRowOf reads one child row by session id.
@@ -414,6 +434,25 @@ func TestDetectRecovery(t *testing.T) {
 		reply := env.m.Recovery()
 		require.Len(t, reply.Entries, 1)
 		assert.Equal(t, "01LOST0000000000001", reply.Entries[0].SessionID)
+	})
+
+	t.Run("failed_scan_reads_resumable", func(t *testing.T) {
+		t.Parallel()
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			s.failSaved()
+			s.lostRow(t, "01LOSTRECENT0000001", "", "")
+			// the transcript exists, the scan just cannot read the listing
+			writeSavedSession(t, s.home, "01LOSTRECENT0000001", prompt(t, "01U1", "", "question"))
+		})
+
+		reply := env.m.Recovery()
+		assert.Equal(t, RecoveryStatePending, reply.State)
+		require.Len(t, reply.Entries, 1)
+		entry := reply.Entries[0]
+		assert.Equal(t, RecoveryStatusLost, entry.Status)
+		assert.True(t, entry.Resumable) // unknown, never absent
+		assert.False(t, entry.Blocked)
 	})
 }
 
@@ -944,6 +983,56 @@ func TestResumeRecovery(t *testing.T) {
 		assert.Equal(t, RecoveryStatusResumed, entryOf(t, env.m, skippedID).Status)
 		// the parent's review point already passed, the line lands on the child
 		require.Eventually(t, func() bool { return len(childSubmits(skipped)) > 0 }, 3*time.Second, testPoll)
+	})
+
+	t.Run("failed_scan_still_resumes", func(t *testing.T) {
+		t.Parallel()
+		const lostID = "01LOSTRECENT0000001"
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			s.failSaved()
+			s.lostRow(t, lostID, "", "")
+			writeSavedSession(t, s.home, lostID, prompt(t, "01U1", "", "question"))
+		})
+		// the listing cannot confirm the transcript, the entry still reads resumable
+		assert.True(t, entryOf(t, env.m, lostID).Resumable)
+
+		// the resume runs anyway, the scan alone never selects recreation
+		armLaunch(t, env, lostID)
+		_, err := env.m.ResumeRecovery(t.Context(), nil)
+		require.NoError(t, err)
+		serveLaunched(t, env, lostID, "lost.jsonl", prompt(t, "01U1", "", "question"))
+		assert.Equal(t, RecoveryStatusResumed, waitStatus(t, env.m, lostID, RecoveryStatusResumed).Status)
+
+		// the launch rode the resume target even though the listing never read
+		rec, ok := env.cs.byPID(env.launchedPID(lostID))
+		require.True(t, ok)
+		assert.Equal(t, string(LaunchResume), rec.LaunchMode)
+		assert.Equal(t, lostID, rec.LaunchTarget)
+	})
+
+	t.Run("failed_scan_absent_recreates", func(t *testing.T) {
+		t.Parallel()
+		const lostID = "01LOSTRECENT0000001"
+		var scanDown *atomic.Bool
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			scanDown = s.failSaved()
+			s.lostRow(t, lostID, "", "")
+			writeSavedSession(t, s.home, lostID, prompt(t, "01U1", "", "question"))
+		})
+		assert.True(t, entryOf(t, env.m, lostID).Resumable)
+
+		// the scan recovers before the resume and proves the transcript gone
+		scanDown.Store(false)
+		require.NoError(t, os.RemoveAll(filepath.Join(env.home, "sessions")))
+		armLaunch(t, env, "01RECREATED00000001")
+		_, err := env.m.ResumeRecovery(t.Context(), nil)
+		require.NoError(t, err)
+		entry := waitStatus(t, env.m, lostID, RecoveryStatusRecreated)
+		assert.NotEmpty(t, entry.NewSessionID)
+		assert.Len(t, env.rs.rebinds, 1)
+		waitState(t, env.m, RecoveryStateResumed)
 	})
 }
 

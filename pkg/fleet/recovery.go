@@ -232,7 +232,7 @@ func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
 	}
 	carriedOrder, carried := m.carriedEntries(prev, hadPrev)
 	live := m.discoveredSessions()
-	saved := m.savedSessionsByID()
+	saved, scanOK := m.savedSessionsByID()
 
 	// newest dead row per session: one-shots never resume, a row without a
 	// session never served, and a session discovery lists is not lost
@@ -289,14 +289,19 @@ func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
 	if len(run.order) == 0 {
 		return // nothing is lost, the previous record stands
 	}
-	// one scan decided resumability: present and not blocked, a scan failure
-	// reads resumable and the launch's own pre-check refuses what is gone
+	// one scan decides resumability: present and not blocked resumes, absent
+	// recreates, an unreadable listing reads resumable so a failed scan never
+	// recreates, the launch's own pre-check refusing what is really gone
 	unresolved := 0
 	for _, sid := range run.order {
 		e := run.entries[sid]
-		row, ok := saved[sid]
-		e.Resumable = ok && !row.Blocked
-		e.Blocked = ok && row.Blocked
+		if scanOK {
+			row, ok := saved[sid]
+			e.Resumable = ok && !row.Blocked
+			e.Blocked = ok && row.Blocked
+		} else {
+			e.Resumable = true // unknown, not absent: the resume attempt decides
+		}
 		if e.Blocked {
 			e.Detail = "recorded in a newer format, resume it with a newer ajent"
 		}
@@ -378,14 +383,15 @@ func instanceServing(in ctl.Instance) bool {
 	return in.PID <= 0 || !pidGone(in.PID)
 }
 
-// savedSessionsByID keys the saved-session listing by id, empty on failure.
-func (m *Manager) savedSessionsByID() map[string]SavedSession {
+// savedSessionsByID keys the saved-session listing by id, ok false when the
+// scan itself failed: an unreadable listing is never an empty one.
+func (m *Manager) savedSessionsByID() (map[string]SavedSession, bool) {
 	rows, err := m.SavedSessions()
 	if err != nil {
 		m.log.Warn("saved sessions unreadable during recovery detection", "err", err)
-		return map[string]SavedSession{}
+		return nil, false
 	}
-	return bulk.SliceToIndexBy(func(row SavedSession) string { return row.ID }, rows)
+	return bulk.SliceToIndexBy(func(row SavedSession) string { return row.ID }, rows), true
 }
 
 // persistRecoveryLocked writes the record through, unresolved entries only:
@@ -732,7 +738,9 @@ func (m *Manager) settleRecoveryLocked() {
 // recoverSession relaunches one lost session: a resumable transcript resumes
 // under its own id, a transcript ajent dropped recreates the session and
 // rebinds its references, and a launch still replaying at the deadline
-// reports starting until it serves or dies.
+// reports starting until it serves or dies. A transcript the detection scan
+// could not read resumes too, the launch's own pre-check refusing one that
+// is really gone.
 func (m *Manager) recoverSession(sessionID string) {
 	m.mu.Lock()
 	if m.recovery == nil {

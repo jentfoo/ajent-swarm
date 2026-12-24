@@ -66,7 +66,8 @@ func (s *apiServer) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 // handleTokenDelete revokes one token by name.
 func (s *apiServer) handleTokenDelete(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if err := auth.ValidateTokenName(name); err != nil {
+	// address rule, not the creation rule: pre-policy dot names stay revokable
+	if err := auth.ValidateTokenAddress(name); err != nil {
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
 		return
 	}

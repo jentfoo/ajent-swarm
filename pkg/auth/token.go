@@ -12,8 +12,19 @@ import (
 // tokenNamePattern keeps names URL-safe, since DELETE addresses them by name.
 var tokenNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
-// ValidateTokenName reports whether a token name is acceptable.
+// ValidateTokenName reports whether a token name may be used for a new token.
 func ValidateTokenName(name string) error {
+	// the mux cleans dot segments off delete paths, stranding the token
+	if name == "." || name == ".." {
+		return errors.New(`token name "." or ".." is not addressable for revocation`)
+	}
+	return ValidateTokenAddress(name)
+}
+
+// ValidateTokenAddress reports whether a name is a valid token lookup key,
+// for the routes that address stored tokens by name.
+func ValidateTokenAddress(name string) error {
+	// looser than creation so a pre-policy dot name keeps its encoded delete path
 	if !tokenNamePattern.MatchString(name) {
 		return errors.New("token names are 1-64 characters of letters, digits, dot, underscore or dash")
 	}
@@ -52,7 +63,7 @@ func (s *Service) Tokens(ctx context.Context) ([]store.APIToken, error) {
 
 // DeleteToken revokes one token by name and reports whether it existed.
 func (s *Service) DeleteToken(ctx context.Context, name string) (bool, error) {
-	if err := ValidateTokenName(name); err != nil {
+	if err := ValidateTokenAddress(name); err != nil {
 		return false, err
 	}
 	return s.st.DeleteAPIToken(ctx, name)

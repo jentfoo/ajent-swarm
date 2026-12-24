@@ -3,13 +3,16 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/jentfoo/ajent-swarm/pkg/auth"
 	"github.com/jentfoo/ajent-swarm/pkg/store"
@@ -59,6 +62,58 @@ func TestTokenHandlers(t *testing.T) {
 		code, _ := callJSON[struct{}](t, client, base,
 			http.MethodPost, "/api/tokens", map[string]string{"name": "has space"})
 		assert.Equal(t, http.StatusBadRequest, code)
+	})
+
+	t.Run("dot_names_rejected", func(t *testing.T) {
+		// the mux cleans dot segments off delete paths, so creation must refuse them
+		base, client := newAuthed(t)
+
+		for _, name := range []string{".", ".."} {
+			code, _ := callJSON[struct{}](t, client, base,
+				http.MethodPost, "/api/tokens", map[string]string{"name": name})
+			assert.Equal(t, http.StatusBadRequest, code, name)
+		}
+	})
+
+	t.Run("created_names_revocable", func(t *testing.T) {
+		base, client := newAuthed(t)
+
+		// every name creation accepts must round-trip the plain delete route
+		for _, name := range []string{"ci", "a.b", ".b", "b.", "...", "-", "0"} {
+			code, _ := callJSON[map[string]string](t, client, base,
+				http.MethodPost, "/api/tokens", map[string]string{"name": name})
+			require.Equal(t, http.StatusCreated, code, name)
+
+			code, _ = callJSON[struct{}](t, client, base, http.MethodDelete, "/api/tokens/"+name, nil)
+			require.Equal(t, http.StatusNoContent, code, name)
+
+			code, _ = callJSON[struct{}](t, client, base, http.MethodDelete, "/api/tokens/"+name, nil)
+			assert.Equal(t, http.StatusNotFound, code, name)
+		}
+	})
+
+	t.Run("delete_reaches_encoded_dot", func(t *testing.T) {
+		// a pre-policy dot row keeps one delete form, the encoded path the mux
+		// still delivers
+		st, err := store.Open(filepath.Join(t.TempDir(), store.FileName))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = st.Close() })
+
+		svc, err := auth.NewService(st, auth.WithBcryptCost(bcrypt.MinCost))
+		require.NoError(t, err)
+		require.NoError(t, svc.EnsureUser(t.Context(), "jent"))
+		require.NoError(t, st.CreateAPIToken(t.Context(),
+			store.APIToken{Name: ".", TokenHash: "hash-dot", CreatedAt: time.Unix(1, 0)}))
+
+		server := httptest.NewServer(Handler(Config{Auth: svc, Fleet: newTestFleet(t), Log: testLogger()}))
+		t.Cleanup(server.Close)
+		jar, err := cookiejar.New(nil)
+		require.NoError(t, err)
+		client := &http.Client{Jar: jar}
+		bootstrapAndLogin(t, client, server.URL)
+
+		code, _ := callJSON[struct{}](t, client, server.URL, http.MethodDelete, "/api/tokens/%2E", nil)
+		assert.Equal(t, http.StatusNoContent, code)
 	})
 
 	t.Run("server_fault_maps_to_500", func(t *testing.T) {

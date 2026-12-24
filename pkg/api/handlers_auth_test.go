@@ -10,9 +10,12 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/go-analyze/bulk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -231,6 +234,54 @@ func TestAuthHandlers(t *testing.T) {
 			map[string]string{"password": "one-more"})
 		assert.Equal(t, http.StatusTooManyRequests, code)
 		assert.Equal(t, "rate_limited", body.Error)
+	})
+
+	t.Run("concurrent_bootstrap_single_winner", func(t *testing.T) {
+		const attempts = 6 // stays inside the per-source bootstrap budget
+		server, client := newTestAPI(t)
+		base := server.URL
+
+		start := make(chan struct{})
+		codes := make([]int, attempts)
+		errs := make([]error, attempts)
+		var wg sync.WaitGroup
+		wg.Add(attempts)
+		for i := range attempts {
+			go func() {
+				defer wg.Done()
+				<-start
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+					base+"/api/auth/bootstrap", jsonBody(map[string]string{"password": fmt.Sprintf("pw-%d", i)}))
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				codes[i] = resp.StatusCode
+				_ = resp.Body.Close()
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		for _, err := range errs {
+			require.NoError(t, err)
+		}
+		// one request establishes the password, the overlapping rest see the conflict
+		winners := bulk.SliceFilter(func(code int) bool { return code == http.StatusNoContent }, codes)
+		require.Len(t, winners, 1)
+		conflicts := bulk.SliceFilter(func(code int) bool { return code == http.StatusConflict }, codes)
+		require.Len(t, conflicts, attempts-1)
+
+		// the credential that survived is the winner's
+		winner := slices.Index(codes, http.StatusNoContent)
+		code, _ := callJSON[struct{}](t, client, base, http.MethodPost, "/api/auth/login",
+			map[string]any{"username": "jent", "password": fmt.Sprintf("pw-%d", winner)})
+		require.Equal(t, http.StatusNoContent, code)
 	})
 
 	t.Run("secure_cookie", func(t *testing.T) {

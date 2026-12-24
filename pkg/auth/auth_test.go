@@ -1,9 +1,13 @@
 package auth
 
 import (
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/go-analyze/bulk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -84,6 +88,12 @@ func TestBootstrap(t *testing.T) {
 		assert.True(t, svc.BootstrapRequired())
 	})
 
+	t.Run("failed_attempt_allows_retry", func(t *testing.T) {
+		err := svc.Bootstrap(ctx, strings.Repeat("a", MaxPasswordBytes+1))
+		require.ErrorIs(t, err, ErrPasswordTooLong)
+		assert.True(t, svc.BootstrapRequired())
+	})
+
 	t.Run("sets_the_first_password", func(t *testing.T) {
 		require.NoError(t, svc.Bootstrap(ctx, "hunter2"))
 		assert.False(t, svc.BootstrapRequired())
@@ -100,4 +110,69 @@ func TestBootstrap(t *testing.T) {
 		_, err = svc.Login(ctx, "jent", "again")
 		assert.ErrorIs(t, err, ErrInvalidCredentials)
 	})
+}
+
+func TestBootstrapConcurrent(t *testing.T) {
+	t.Parallel()
+
+	svc, _, _ := newTestAuth(t)
+	ctx := t.Context()
+	require.NoError(t, svc.EnsureUser(ctx, "jent"))
+
+	const attempts = 8
+	start := make(chan struct{})
+	results := make([]error, attempts)
+	var wg sync.WaitGroup
+	wg.Add(attempts)
+	for i := range attempts {
+		go func() {
+			defer wg.Done()
+			<-start
+			results[i] = svc.Bootstrap(ctx, fmt.Sprintf("pw-%d", i))
+		}()
+	}
+
+	// middleware-grade flag reads stay in flight across the writes above
+	var readers sync.WaitGroup
+	readers.Add(4)
+	done := make(chan struct{})
+	for range 4 {
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = svc.BootstrapRequired()
+				}
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+	close(done)
+	readers.Wait()
+
+	winners := bulk.SliceFilter(func(err error) bool { return err == nil }, results)
+	require.Len(t, winners, 1)
+	winner := slices.Index(results, nil)
+	for i, err := range results {
+		if i != winner {
+			require.ErrorIs(t, err, ErrAlreadyBootstrapped)
+		}
+	}
+
+	// the stored credential is the winner's, no loser replaced it
+	_, err := svc.Login(ctx, "jent", fmt.Sprintf("pw-%d", winner))
+	require.NoError(t, err)
+	for i := range attempts {
+		if i == winner {
+			continue
+		}
+		_, err := svc.Login(ctx, "jent", fmt.Sprintf("pw-%d", i))
+		require.ErrorIs(t, err, ErrInvalidCredentials)
+	}
+	assert.False(t, svc.BootstrapRequired())
 }

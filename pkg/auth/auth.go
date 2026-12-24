@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -76,8 +78,9 @@ func PrincipalFrom(ctx context.Context) (Principal, bool) {
 // lifetime, so restart re-reads it from the database.
 type Service struct {
 	st           *store.Store
-	username     string // the single user, from the unix account
-	bootstrapped bool   // a usable password hash exists
+	username     string      // the single user, from the unix account
+	passwordMu   sync.Mutex  // serializes password writes
+	bootstrapped atomic.Bool // a usable password hash exists, read without passwordMu
 	now          func() time.Time
 	ttl          time.Duration // session lifetime, refreshed on slide
 	slideEvery   time.Duration // minimum gap between expiry slides
@@ -119,7 +122,7 @@ func NewService(st *store.Store, opts ...Option) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read credential state: %w", err)
 	}
-	s.bootstrapped = ok
+	s.bootstrapped.Store(ok)
 	u, err := st.SoleUser(context.Background())
 	switch {
 	case errors.Is(err, store.ErrNotFound): // not seeded yet, EnsureUser runs next
@@ -133,7 +136,7 @@ func NewService(st *store.Store, opts ...Option) (*Service, error) {
 
 // BootstrapRequired reports whether no usable password exists yet.
 func (s *Service) BootstrapRequired() bool {
-	return !s.bootstrapped
+	return !s.bootstrapped.Load()
 }
 
 // EnsureUser seeds the users row from the current unix username on first
@@ -159,6 +162,14 @@ func (s *Service) EnsureUser(ctx context.Context, username string) error {
 // SetPassword writes a fresh bcrypt hash for the seeded user. It upserts,
 // which is what --password needs for headless setups.
 func (s *Service) SetPassword(ctx context.Context, password string) error {
+	s.passwordMu.Lock()
+	defer s.passwordMu.Unlock()
+	return s.setPasswordLocked(ctx, password)
+}
+
+// setPasswordLocked writes the hash and marks the service bootstrapped. The
+// caller must hold passwordMu.
+func (s *Service) setPasswordLocked(ctx context.Context, password string) error {
 	if s.username == "" {
 		return errors.New("no user row; seed one before setting a password")
 	}
@@ -172,14 +183,18 @@ func (s *Service) SetPassword(ctx context.Context, password string) error {
 	if err = s.st.UpsertUserPassword(ctx, s.username, string(hash)); err != nil {
 		return err
 	}
-	s.bootstrapped = true
+	s.bootstrapped.Store(true)
 	return nil
 }
 
-// Bootstrap sets the first password and refuses any later attempt.
+// Bootstrap sets the first password and refuses any later attempt. Overlapping
+// attempts serialize: exactly one establishes the credential, the rest report
+// ErrAlreadyBootstrapped instead of replacing it.
 func (s *Service) Bootstrap(ctx context.Context, password string) error {
+	s.passwordMu.Lock()
+	defer s.passwordMu.Unlock()
 	if !s.BootstrapRequired() {
 		return ErrAlreadyBootstrapped
 	}
-	return s.SetPassword(ctx, password)
+	return s.setPasswordLocked(ctx, password)
 }

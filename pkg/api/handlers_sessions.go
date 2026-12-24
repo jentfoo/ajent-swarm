@@ -35,6 +35,12 @@ type queueRecallReply struct {
 	PendingID string `json:"pendingId,omitempty"`
 }
 
+// queueRecallRequest optionally names one parked row by its client
+// correlation id, empty pops the newest park.
+type queueRecallRequest struct {
+	PendingID string `json:"pendingId,omitempty"`
+}
+
 // interruptReply names what an interrupt stopped, empty when nothing ran.
 type interruptReply struct {
 	Stopped string `json:"stopped,omitempty"`
@@ -131,10 +137,19 @@ func (s *apiServer) handleSubmitLine(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusAccepted, submitReply{PendingID: pendingID})
 }
 
-// handleSessionQueueRecall pops the newest parked prompt for edit-and-
-// resubmit, an empty result means nothing was parked.
+// handleSessionQueueRecall pops one parked prompt for edit-and-resubmit: the
+// row the body names, the newest park otherwise, an empty result means
+// nothing parked matched.
 func (s *apiServer) handleSessionQueueRecall(w http.ResponseWriter, r *http.Request) {
-	params, ok, err := s.fleet.QueueRecall(r.Context(), r.PathValue("id"))
+	var req queueRecallRequest
+	if !readOptionalRequest(w, r, &req) {
+		return
+	}
+	if len(req.PendingID) > maxPendingID {
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, "pendingId is too long")
+		return
+	}
+	params, ok, err := s.fleet.QueueRecall(r.Context(), r.PathValue("id"), req.PendingID)
 	if err != nil {
 		writeCommandFailure(w, err)
 		return

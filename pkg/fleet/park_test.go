@@ -250,7 +250,7 @@ func TestParkPersistence(t *testing.T) {
 
 		m2 := startParkFleetAt(t, store, time.Hour, home) // keep holding, read it back
 		waitForState(t, m2, f.SessionID(), ChildOnline)
-		params, ok, err := m2.QueueRecall(t.Context(), f.SessionID())
+		params, ok, err := m2.QueueRecall(t.Context(), f.SessionID(), "")
 		require.NoError(t, err)
 		assert.True(t, ok)
 		assert.Equal(t, "held", params.Line)
@@ -374,18 +374,48 @@ func TestPark(t *testing.T) {
 		require.NoError(t, m.QueueSubmit(t.Context(), f.SessionID(), ctl.SubmitParams{Line: "first"}))
 		require.NoError(t, m.QueueSubmit(t.Context(), f.SessionID(), ctl.SubmitParams{Line: "second"}))
 
-		params, ok, err := m.QueueRecall(t.Context(), f.SessionID())
+		params, ok, err := m.QueueRecall(t.Context(), f.SessionID(), "")
 		require.NoError(t, err)
 		assert.True(t, ok)
 		assert.Equal(t, "second", params.Line)
 
-		_, ok, err = m.QueueRecall(t.Context(), f.SessionID())
+		_, ok, err = m.QueueRecall(t.Context(), f.SessionID(), "")
 		require.NoError(t, err)
 		assert.True(t, ok) // "first" is still parked
 
-		_, ok, err = m.QueueRecall(t.Context(), f.SessionID())
+		_, ok, err = m.QueueRecall(t.Context(), f.SessionID(), "")
 		require.NoError(t, err)
 		assert.False(t, ok) // drained
+	})
+
+	t.Run("recall_pops_the_named_row", func(t *testing.T) {
+		t.Parallel()
+		m, f := newParkFleet(t, time.Hour)
+		f.Broadcast(ctl.EventTurnStart, nil) // hold the flush behind a live turn
+		waitForRunning(t, m, f, true)
+		require.NoError(t, m.QueueSubmit(t.Context(), f.SessionID(),
+			ctl.SubmitParams{Line: "first", PendingID: "p1"}))
+		require.NoError(t, m.QueueSubmit(t.Context(), f.SessionID(),
+			ctl.SubmitParams{Line: "second", PendingID: "p2"}))
+
+		// the named park leaves, its newer neighbor stays parked
+		params, ok, err := m.QueueRecall(t.Context(), f.SessionID(), "p1")
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, "first", params.Line)
+		assert.Equal(t, "p1", params.PendingID)
+
+		// an unknown id recalls nothing, it never falls back to the newest
+		params, ok, err = m.QueueRecall(t.Context(), f.SessionID(), "nobody")
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Empty(t, params.Line)
+
+		// the idless form still pops the newest survivor
+		params, ok, err = m.QueueRecall(t.Context(), f.SessionID(), "")
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, "second", params.Line)
 	})
 
 	t.Run("cap_refuses_extra_lines", func(t *testing.T) {
@@ -484,7 +514,7 @@ func TestPark(t *testing.T) {
 		t.Parallel()
 		m, _ := newParkFleet(t, time.Hour)
 		require.ErrorIs(t, m.QueueSubmit(t.Context(), "01NOBODY00000000", ctl.SubmitParams{Line: "hi"}), ErrUnknownSession)
-		_, _, err := m.QueueRecall(t.Context(), "01NOBODY00000000")
+		_, _, err := m.QueueRecall(t.Context(), "01NOBODY00000000", "")
 		require.ErrorIs(t, err, ErrUnknownSession)
 	})
 

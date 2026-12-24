@@ -209,7 +209,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         pendings={state.pendings}
         droppedRows={state.droppedRows}
         onEdit={() => void recallToEdit()}
-        onEditParked={() => void recallParked()}
+        onEditParked={(pendingId) => void recallParked(pendingId)}
       />
       {/* desktop keeps its composer visible but disabled behind a dialog. A
           phone hands that room to the answer cards instead, the draft waiting

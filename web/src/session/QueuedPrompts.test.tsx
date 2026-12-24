@@ -31,7 +31,7 @@ function renderChips({
   pendings?: PendingSubmit[]
   droppedRows?: DroppedQueueRow[]
   onEdit?: () => void
-  onEditParked?: () => void
+  onEditParked?: (pendingId: string) => void
 } = {}) {
   return render(
     <QueuedPrompts
@@ -153,6 +153,8 @@ describe('QueuedPrompts', () => {
     expect(edits[0]!.closest('.queue-chip')!.textContent).toContain('newest parked')
     await userEvent.setup().click(edits[0]!)
     expect(onEditParked).toHaveBeenCalledTimes(1)
+    // the edit names its row, so the recall pops exactly the prompt shown
+    expect(onEditParked).toHaveBeenCalledWith('q2')
   })
 
   it('keeps secret rows id only', () => {
@@ -235,6 +237,7 @@ describe('QueuedPrompts', () => {
     expect(edits[0]!.closest('.queue-chip')!.textContent).toContain('newest foreign')
     await userEvent.setup().click(edits[0]!)
     expect(onEditParked).toHaveBeenCalledTimes(1)
+    expect(onEditParked).toHaveBeenCalledWith('s1')
   })
 
   it('keeps park recall on a local optimistic row over server parks', async () => {

@@ -124,6 +124,36 @@ func TestSessionHandlers(t *testing.T) {
 			assert.False(t, res.Queued) // drained
 		})
 
+		t.Run("recall_pops_the_named_row", func(t *testing.T) {
+			code, _ := post[submitReply](h, base, submitRequest{Line: "row one", PendingID: "q1"})
+			require.Equal(t, http.StatusAccepted, code)
+			code, _ = post[submitReply](h, base, submitRequest{Line: "row two", PendingID: "q2"})
+			require.Equal(t, http.StatusAccepted, code)
+
+			code, res := post[queueRecallReply](h, base+"/recall", queueRecallRequest{PendingID: "q1"})
+			require.Equal(t, http.StatusOK, code)
+			assert.True(t, res.Queued)
+			assert.Equal(t, "row one", res.Line) // the named row, not the newest
+			assert.Equal(t, "q1", res.PendingID)
+
+			// an unknown id never falls back to another park
+			code, res = post[queueRecallReply](h, base+"/recall", queueRecallRequest{PendingID: "nobody"})
+			require.Equal(t, http.StatusOK, code)
+			assert.False(t, res.Queued)
+
+			// the untouched newer park is still there for the idless form
+			code, res = post[queueRecallReply](h, base+"/recall", nil)
+			require.Equal(t, http.StatusOK, code)
+			assert.True(t, res.Queued)
+			assert.Equal(t, "row two", res.Line)
+		})
+
+		t.Run("oversize_recall_id_is_refused", func(t *testing.T) {
+			code, body := post[errorBody](h, base+"/recall",
+				queueRecallRequest{PendingID: string(make([]byte, maxPendingID+1))})
+			requireCoded(h, http.StatusBadRequest, codeInvalidRequest, code, body)
+		})
+
 		t.Run("unknown_session_404_first", func(t *testing.T) {
 			code, body := post[errorBody](h, "/api/sessions/01NOBODY00000000/queue",
 				submitRequest{Line: "hi"})

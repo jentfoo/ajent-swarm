@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/jentfoo/ajent/pkg/command"
@@ -53,14 +54,17 @@ type msgParkSubmit struct {
 	reply  chan error
 }
 
-type msgParkRecall struct{ reply chan cmdParkRecall }
+type msgParkRecall struct {
+	pendingID string // empty pops the newest park
+	reply     chan cmdParkRecall
+}
 
 // msgRestoreParks hands a session parks moved onto it after its actor
 // attached, the rebind a recreated session runs.
 type msgRestoreParks struct{}
 
-// cmdParkRecall carries the popped parked prompt, ok is false when the park
-// list was empty.
+// cmdParkRecall carries the popped parked prompt, ok is false when nothing
+// parked matches.
 type cmdParkRecall struct {
 	params ctl.SubmitParams
 	ok     bool
@@ -100,20 +104,33 @@ func (a *sessionActor) handleParkSubmit(msg msgParkSubmit) {
 	}
 }
 
-// handleParkRecall pops the newest parked prompt for edit-and-resubmit.
+// handleParkRecall pops one parked prompt for edit-and-resubmit: the row the
+// given pending id names, or the newest when the id is empty. An unknown id
+// answers ok false, it never falls back to another park.
 func (a *sessionActor) handleParkRecall(msg msgParkRecall) {
 	if !a.ready() {
 		msg.reply <- cmdParkRecall{err: notReady()}
 		return
 	}
-	if len(a.parked) == 0 {
+	idx := -1
+	if msg.pendingID == "" {
+		idx = len(a.parked) - 1
+	} else {
+		for i := len(a.parked) - 1; i >= 0; i-- { // newest match, like the idless form
+			if a.parked[i].params.PendingID == msg.pendingID {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx < 0 {
 		msg.reply <- cmdParkRecall{}
 		return
 	}
-	last := a.parked[len(a.parked)-1]
-	a.parked = a.parked[:len(a.parked)-1]
-	a.dropPark(last)
-	msg.reply <- cmdParkRecall{params: last.params, ok: true}
+	row := a.parked[idx]
+	a.parked = slices.Delete(a.parked, idx, idx+1)
+	a.dropPark(row)
+	msg.reply <- cmdParkRecall{params: row.params, ok: true}
 	a.refreshStatus()
 	a.schedulePark()
 }
@@ -346,15 +363,16 @@ func (m *Manager) QueueSubmit(ctx context.Context, sessionID string, params ctl.
 	return err
 }
 
-// QueueRecall pops the newest parked prompt for edit-and-resubmit. ok is
-// false when nothing is parked.
-func (m *Manager) QueueRecall(ctx context.Context, sessionID string) (ctl.SubmitParams, bool, error) {
+// QueueRecall pops one parked prompt for edit-and-resubmit: the row the
+// pending id names, or the newest when the id is empty. ok is false when
+// nothing parked matches.
+func (m *Manager) QueueRecall(ctx context.Context, sessionID, pendingID string) (ctl.SubmitParams, bool, error) {
 	a := m.route(sessionID)
 	if a == nil {
 		return ctl.SubmitParams{}, false, ErrUnknownSession
 	}
 	res, err := mailboxCommand(ctx, a, func(reply chan cmdParkRecall) actorMsg {
-		return msgParkRecall{reply: reply}
+		return msgParkRecall{pendingID: pendingID, reply: reply}
 	})
 	if err != nil {
 		return ctl.SubmitParams{}, false, err

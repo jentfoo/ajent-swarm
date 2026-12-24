@@ -181,7 +181,7 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
         pendings={state.pendings}
         droppedRows={state.droppedRows}
         onEdit={() => void recallToEdit()}
-        onEditParked={() => void recallParked()}
+        onEditParked={(pendingId) => void recallParked(pendingId)}
       />
       {showRewind && (
         <RewindDialog

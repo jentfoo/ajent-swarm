@@ -26,7 +26,10 @@ const droppedTtlMs = 8_000
 // older rows collapsing into one "+N more" line. The wire's recall pops its
 // newest row into the composer, so only that chip offers it, and the newest
 // prompt parked for the next idle point offers the same through swarm's own
-// recall, a park this client does not hold optimistically counts too.
+// recall, a park this client does not hold optimistically counts too. Both
+// park edits name their row, so the recall pops the prompt the chip shows.
+// An optimistic row the server has not confirmed yet recalls nothing instead
+// of an unrelated park.
 // Refused submits expire refusedTtlMs after their refusal, dropped rows
 // droppedTtlMs after leaving, so recalled prompts never linger as chips.
 // Fresh refusals also announce through one sr-only polite region, so a failed
@@ -46,7 +49,7 @@ export function QueuedPrompts({
   pendings: PendingSubmit[]
   droppedRows: DroppedQueueRow[]
   onEdit: () => void
-  onEditParked: () => void
+  onEditParked: (pendingId: string) => void
 }) {
   const [now, setNow] = useState(() => Date.now())
   // tick only while a refused or dropped chip is fresh: expired rows stay in
@@ -82,7 +85,7 @@ export function QueuedPrompts({
         text={row.text}
         state="parked"
         editable={ownParkedNewest === '' && i === foreignParks.length - 1}
-        onEdit={onEditParked}
+        onEdit={() => onEditParked(row.id)}
       />
     )),
     ...queuedRows.map((row, i) => (
@@ -108,7 +111,7 @@ export function QueuedPrompts({
             text={p.text}
             state={p.state}
             editable={p.state === 'parked' && ownParkedNewest === p.id}
-            onEdit={onEditParked}
+            onEdit={() => onEditParked(p.id)}
           />,
         ]
       }

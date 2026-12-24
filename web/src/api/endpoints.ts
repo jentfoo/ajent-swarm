@@ -132,7 +132,10 @@ export const sessions = {
   // queue parks the line until the session has been idle for the park window
   queue: (id: string, line: string, pendingId?: string) =>
     post<SubmitReply>(withID(id, '/queue'), { line, pendingId }),
-  queueRecall: (id: string) => post<QueueRecallRow>(withID(id, '/queue/recall')),
+  // queueRecall pops one parked prompt back for editing: the row the pendingId
+  // names, the newest park otherwise, nothing matching answers queued:false
+  queueRecall: (id: string, pendingId?: string) =>
+    post<QueueRecallRow>(withID(id, '/queue/recall'), { pendingId }),
   // chain queues another session behind this one; only a final prompt's
   // answer rides the child's line, the child itself starts once the parent is
   // free of running turns and open dialogs

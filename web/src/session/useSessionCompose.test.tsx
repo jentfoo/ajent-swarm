@@ -24,18 +24,18 @@ function messageEntry(id: string, parent: string | undefined, role: string, text
 }
 
 class FetchRouter {
-  handler = vi.fn((url: string | URL, _init?: RequestInit): Response => {
+  handler = vi.fn((url: string | URL, init?: RequestInit): Response => {
     const key = String(url)
       .replace(/^https?:\/\/[^/]+/, '')
       .split('?')[0]
     const respond = this.routes.get(key)
     if (!respond) throw new Error(`unexpected fetch ${String(url)}`)
-    return respond()
+    return respond(init)
   })
 
-  private routes = new Map<string, () => Response>()
+  private routes = new Map<string, (init?: RequestInit) => Response>()
 
-  on(url: string, respond: () => Response): this {
+  on(url: string, respond: (init?: RequestInit) => Response): this {
     this.routes.set(url, respond)
     return this
   }
@@ -236,6 +236,48 @@ describe('useSessionCompose', () => {
     expect(result.current.toasts.some((t) => t.text === 'Placed above your existing draft.')).toBe(
       true,
     )
+  })
+
+  it('recallParked pops the named parked row above an existing draft', async () => {
+    let asked: unknown
+    fetcher.on(`/api/sessions/${VIEW}/queue/recall`, (init) => {
+      asked = JSON.parse(String(init?.body ?? '{}'))
+      return Response.json({ queued: true, line: 'parked prompt', pendingId: 'p1' })
+    })
+    const { result } = renderCompose(VIEW)
+    const ws = await openSocket()
+    act(() => {
+      ws.message({ type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+    })
+    await waitFor(() => expect(result.current.composerDisabled).toBe(false))
+
+    act(() => result.current.setDraft('my draft'))
+    await act(async () => {
+      await result.current.recallParked('p1')
+    })
+
+    // the row id rides the request so the named park pops, never the newest
+    expect(asked).toEqual({ pendingId: 'p1' })
+    expect(result.current.draft).toBe('parked prompt\nmy draft')
+  })
+
+  it('a parked recall naming nothing leaves the draft alone', async () => {
+    fetcher.on(`/api/sessions/${VIEW}/queue/recall`, () => Response.json({ queued: false }))
+    const { result } = renderCompose(VIEW)
+    const ws = await openSocket()
+    act(() => {
+      ws.message({ type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+    })
+    await waitFor(() => expect(result.current.composerDisabled).toBe(false))
+
+    act(() => result.current.setDraft('my draft'))
+    await act(async () => {
+      await result.current.recallParked('gone')
+    })
+
+    // the row left or never landed: no prefill, no toast
+    expect(result.current.draft).toBe('my draft')
+    expect(result.current.toasts).toEqual([])
   })
 
   it('accepts a search match above an existing draft with a notice', async () => {

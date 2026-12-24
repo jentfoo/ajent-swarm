@@ -28,10 +28,10 @@ interface SessionCompose {
   // recallToEdit pops the newest queued prompt back into the composer, secret
   // rows refuse upstream and their toast says so.
   recallToEdit: () => Promise<void>
-  // recallParked pops the newest prompt parked for the next idle point back
-  // into the composer and retires its optimistic row, quietly when nothing is
-  // parked.
-  recallParked: () => Promise<void>
+  // recallParked pops the named prompt parked for the next idle point back
+  // into the composer and retires its optimistic row, quietly when nothing
+  // parked matches.
+  recallParked: (pendingId: string) => Promise<void>
   // dialogs is the open-dialog set, while it holds input the composer disables.
   dialogs: InteractionPending[]
   composerDisabled: boolean
@@ -139,16 +139,19 @@ export function useSessionCompose(sessionId: string): SessionCompose {
     }
   }, [sessionId, placedAbove, pushToast])
 
-  const recallParked = useCallback(async () => {
-    try {
-      const row = await sessionAPI.queueRecall(sessionId)
-      if (row.queued && row.line) placedAbove(row.line)
-      // the popped row never flushes, so nothing else resolves its chip
-      if (row.pendingId) dispatch({ type: 'pendingRecalled', pendingId: row.pendingId })
-    } catch (err) {
-      pushToast(describeError(err, 'Recall failed.'), 'error')
-    }
-  }, [sessionId, dispatch, placedAbove, pushToast])
+  const recallParked = useCallback(
+    async (pendingId: string) => {
+      try {
+        const row = await sessionAPI.queueRecall(sessionId, pendingId)
+        if (row.queued && row.line) placedAbove(row.line)
+        // the popped row never flushes, so nothing else resolves its chip
+        if (row.pendingId) dispatch({ type: 'pendingRecalled', pendingId: row.pendingId })
+      } catch (err) {
+        pushToast(describeError(err, 'Recall failed.'), 'error')
+      }
+    },
+    [sessionId, dispatch, placedAbove, pushToast],
+  )
 
   // A dialog holding input disables the composer ahead of any wire refusal.
   // An ended run outranks it: nothing can answer anymore, so the placeholder

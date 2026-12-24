@@ -2,10 +2,10 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -150,6 +150,7 @@ func TestAuthHandlers(t *testing.T) {
 
 		t.Run("remote_peer_refused", func(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/bootstrap", strings.NewReader(`{"password":"x"}`))
+			req.Header.Set("Content-Type", "application/json")
 			req.RemoteAddr = "203.0.113.7:54321"
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
@@ -159,12 +160,48 @@ func TestAuthHandlers(t *testing.T) {
 
 		t.Run("loopback_accepted", func(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/bootstrap", strings.NewReader(`{"password":"hunter2"}`))
+			req.Header.Set("Content-Type", "application/json")
 			req.RemoteAddr = "127.0.0.1:54321"
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 
 			assert.Equal(t, http.StatusNoContent, rec.Code)
 		})
+	})
+
+	t.Run("cross_site_bootstrap_refused", func(t *testing.T) {
+		server, client := newTestAPI(t)
+
+		// post sends one bootstrap-shaped body with the content type and
+		// Sec-Fetch-Site a hostile page can manage
+		post := func(contentType, site string) int {
+			t.Helper()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+				server.URL+"/api/auth/bootstrap", strings.NewReader(`{"password":"evil"}`))
+			require.NoError(t, err)
+			if contentType != "" {
+				req.Header.Set("Content-Type", contentType)
+			}
+			if site != "" {
+				req.Header.Set("Sec-Fetch-Site", site)
+			}
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = resp.Body.Close() })
+			return resp.StatusCode
+		}
+
+		// a no-cors fetch cannot declare JSON, the JSON-looking body must not parse
+		assert.Equal(t, http.StatusUnsupportedMediaType, post("text/plain", ""))
+		// form posts carry a form type even with a JSON-looking body
+		assert.Equal(t, http.StatusUnsupportedMediaType, post("application/x-www-form-urlencoded", ""))
+		// browsers always attach Sec-Fetch-Site, a marked write is refused outright
+		assert.Equal(t, http.StatusForbidden, post("application/json", "cross-site"))
+
+		// none of the attempts set the password, the service still waits
+		code, body := callJSON[map[string]string](t, client, server.URL, http.MethodGet, "/api/me", nil)
+		assert.Equal(t, http.StatusServiceUnavailable, code)
+		assert.Equal(t, "bootstrap_required", body["error"])
 	})
 
 	t.Run("login_rate_limit", func(t *testing.T) {
@@ -250,8 +287,8 @@ func TestAuthHandlers(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
-					base+"/api/auth/bootstrap", jsonBody(map[string]string{"password": fmt.Sprintf("pw-%d", i)}))
+				req, err := jsonRequest(t.Context(), http.MethodPost,
+					base+"/api/auth/bootstrap", map[string]string{"password": fmt.Sprintf("pw-%d", i)})
 				if err != nil {
 					errs[i] = err
 					return
@@ -291,8 +328,8 @@ func TestAuthHandlers(t *testing.T) {
 
 			bootstrapAndLogin(t, client, base)
 
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/auth/login",
-				jsonBody(map[string]any{"username": "jent", "password": "hunter2"}))
+			req, err := jsonRequest(t.Context(), http.MethodPost, base+"/api/auth/login",
+				map[string]any{"username": "jent", "password": "hunter2"})
 			require.NoError(t, err)
 			req.Header.Set("X-Forwarded-Proto", "https")
 			resp, err := client.Do(req)
@@ -302,8 +339,8 @@ func TestAuthHandlers(t *testing.T) {
 			assert.True(t, cookieFrom(resp).Secure)
 
 			// a plain http forwarded proto does not mark the cookie
-			req2, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/auth/login",
-				jsonBody(map[string]any{"username": "jent", "password": "hunter2"}))
+			req2, err := jsonRequest(t.Context(), http.MethodPost, base+"/api/auth/login",
+				map[string]any{"username": "jent", "password": "hunter2"})
 			require.NoError(t, err)
 			req2.Header.Set("X-Forwarded-Proto", "http")
 			resp2, err := client.Do(req2)
@@ -328,8 +365,8 @@ func TestAuthHandlers(t *testing.T) {
 			client.Jar = jar
 			bootstrapAndLogin(t, client, server.URL)
 
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/auth/login",
-				jsonBody(map[string]any{"username": "jent", "password": "hunter2"}))
+			req, err := jsonRequest(t.Context(), http.MethodPost, server.URL+"/api/auth/login",
+				map[string]any{"username": "jent", "password": "hunter2"})
 			require.NoError(t, err)
 			resp, err := client.Do(req)
 			require.NoError(t, err)
@@ -342,8 +379,8 @@ func TestAuthHandlers(t *testing.T) {
 			base := server.URL
 			bootstrapAndLogin(t, client, base)
 
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/api/auth/login",
-				jsonBody(map[string]any{"username": "jent", "password": "hunter2"}))
+			req, err := jsonRequest(t.Context(), http.MethodPost, base+"/api/auth/login",
+				map[string]any{"username": "jent", "password": "hunter2"})
 			require.NoError(t, err)
 			resp, err := client.Do(req)
 			require.NoError(t, err)
@@ -369,12 +406,18 @@ func bootstrapOnly(t *testing.T, client *http.Client, baseURL string) {
 	require.Equal(t, http.StatusNoContent, code)
 }
 
-func jsonBody(v any) io.Reader {
+// jsonRequest builds a request carrying v as a JSON body, content type included.
+func jsonRequest(ctx context.Context, method, url string, v any) (*http.Request, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
-		panic("test body: " + err.Error())
+		return nil, err
 	}
-	return bytes.NewReader(raw)
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	return req, nil
 }
 
 func cookieFrom(resp *http.Response) *http.Cookie {

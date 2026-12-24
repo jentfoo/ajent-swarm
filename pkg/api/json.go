@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
+	"strings"
 )
 
 // maxBodyBytes bounds every request body, the API carries small JSON only.
@@ -12,12 +15,13 @@ const maxBodyBytes = 1 << 20
 
 // Wire codes shared across handlers, clients branch on codes, not prose.
 const (
-	codeInternalError   = "internal_error"
-	codeInvalidRequest  = "invalid_request"
-	codeNotFound        = "not_found"
-	codeConflict        = "conflict"
-	codeJobNotFound     = "job_not_found"
-	codeSessionNotFound = "session_not_found"
+	codeInternalError    = "internal_error"
+	codeInvalidRequest   = "invalid_request"
+	codeUnsupportedMedia = "unsupported_media_type"
+	codeNotFound         = "not_found"
+	codeConflict         = "conflict"
+	codeJobNotFound      = "job_not_found"
+	codeSessionNotFound  = "session_not_found"
 
 	// chain codes, clients branch on them for the dialog's error copy
 	codeChainInvalid    = "chain_invalid"
@@ -80,10 +84,27 @@ func readOptionalRequest(w http.ResponseWriter, r *http.Request, dst any) bool {
 
 // decodeBody shares the strict decoding both request readers apply, require
 // decides whether a missing body is an error. Anything past the first JSON
-// value is rejected with the same class as unknown fields.
+// value is rejected with the same class as unknown fields. A present body
+// must declare a JSON media type, so a cross-origin form or no-cors POST
+// cannot smuggle a payload past a handler.
 func decodeBody(w http.ResponseWriter, r *http.Request, dst any, require bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	dec := json.NewDecoder(r.Body)
+	buf := bufio.NewReader(r.Body)
+	if _, err := buf.Peek(1); errors.Is(err, io.EOF) {
+		if require { // no body, the declared type cannot matter
+			writeError(w, http.StatusBadRequest, codeInvalidRequest, "expected a JSON body")
+			return false
+		}
+		return true // an empty body leaves dst at its zero value
+	}
+	// charset parameters and +json suffix types stay allowed, lookalikes do not
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || (mt != "application/json" && !strings.HasSuffix(mt, "+json")) {
+		writeError(w, http.StatusUnsupportedMediaType, codeUnsupportedMedia,
+			"request bodies must be application/json")
+		return false
+	}
+	dec := json.NewDecoder(buf)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		var tooBig *http.MaxBytesError
@@ -91,7 +112,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, dst any, require bool) b
 		case errors.As(err, &tooBig):
 			writeError(w, http.StatusRequestEntityTooLarge, "body_too_large", tooBig.Error())
 		case errors.Is(err, io.EOF) && !require:
-			return true // an empty body leaves dst at its zero value
+			return true // a whitespace-only body still leaves dst at its zero value
 		case errors.Is(err, io.EOF):
 			writeError(w, http.StatusBadRequest, codeInvalidRequest, "expected a JSON body")
 		default:

@@ -12,16 +12,21 @@ import (
 // Middleware gates API requests. Before a password exists only the bootstrap
 // endpoint passes and everything else answers with the bootstrap-required
 // marker, afterwards a valid session cookie or bearer token is required.
-// Cookie-authenticated state-changing calls must additionally pass a Fetch
-// Metadata check (crossSiteWriteBlocked). Exempt routes still receive a
-// principal when credentials are valid, so they answer for themselves instead
-// of being rejected here. exempt must be provided, callers without exemptions
-// pass a func returning false.
+// Cookie-authenticated state-changing calls and the pending bootstrap write
+// must additionally pass a Fetch Metadata check (crossSiteWriteBlocked).
+// Exempt routes still receive a principal when credentials are valid, so they
+// answer for themselves instead of being rejected here. exempt must be
+// provided, callers without exemptions pass a func returning false.
 func (s *Service) Middleware(exempt func(*http.Request) bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if s.BootstrapRequired() {
 				if r.URL.Path == BootstrapPath {
+					// no credential exists pre-bootstrap, so the metadata check runs here
+					if crossSiteWriteBlocked(r) {
+						writeGateError(w, http.StatusForbidden, "cross_site_blocked")
+						return
+					}
 					next.ServeHTTP(w, r)
 					return
 				}

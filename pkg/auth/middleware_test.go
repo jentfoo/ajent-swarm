@@ -69,6 +69,31 @@ func TestMiddleware(t *testing.T) {
 
 			assert.Equal(t, http.StatusNoContent, rec.Code)
 		})
+
+		t.Run("bootstrap_cross_site_refused", func(t *testing.T) {
+			for _, site := range []string{"cross-site", "same-site"} {
+				t.Run(site, func(t *testing.T) {
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, BootstrapPath, nil)
+					req.Header.Set("Sec-Fetch-Site", site)
+					rec := httptest.NewRecorder()
+					handler.ServeHTTP(rec, req)
+
+					assert.Equal(t, http.StatusForbidden, rec.Code)
+					var body map[string]string
+					require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+					assert.Equal(t, "cross_site_blocked", body["error"])
+				})
+			}
+		})
+
+		t.Run("bootstrap_same_origin_passes", func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, BootstrapPath, nil)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+		})
 	})
 
 	t.Run("after_bootstrap", func(t *testing.T) {

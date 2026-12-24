@@ -94,6 +94,7 @@ func TestDaemon(t *testing.T) {
 				if reqErr != nil {
 					return false
 				}
+				req.Header.Set("Content-Type", "application/json")
 				resp, err := http.DefaultClient.Do(req)
 				if err != nil {
 					return false
@@ -399,6 +400,9 @@ func daemonJSON(t *testing.T, client *http.Client, base, method, path string,
 	}
 	req, err := http.NewRequestWithContext(t.Context(), method, base+path, reader)
 	require.NoError(t, err)
+	if reader != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()

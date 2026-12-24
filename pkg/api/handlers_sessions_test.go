@@ -836,8 +836,8 @@ func TestSessionHandlers(t *testing.T) {
 			} {
 				require.Equal(t, http.StatusBadRequest, ack(body))
 			}
-			code, body := post[errorBody](h, "/api/attention/ack", jsonBody(map[string]any{
-				"sessionId": f.SessionID(), "dialogId": 5, "bogus": true}))
+			code, body := post[errorBody](h, "/api/attention/ack", map[string]any{
+				"sessionId": f.SessionID(), "dialogId": 5, "bogus": true})
 			require.Equal(t, http.StatusBadRequest, code)
 			assert.Equal(t, codeInvalidRequest, body.Error) // strict: unknown fields refuse
 		})
@@ -845,7 +845,7 @@ func TestSessionHandlers(t *testing.T) {
 		t.Run("requires_auth", func(t *testing.T) {
 			anon := &http.Client{} // no cookie jar: nothing authenticated
 			code, _ := callJSON[struct{}](h.t, anon, h.server.URL, http.MethodPost,
-				"/api/attention/ack", jsonBody(map[string]any{"sessionId": "01A", "turnEnd": 1}))
+				"/api/attention/ack", map[string]any{"sessionId": "01A", "turnEnd": 1})
 			require.Equal(t, http.StatusUnauthorized, code)
 		})
 	})

@@ -128,6 +128,7 @@ func TestTokenHandlers(t *testing.T) {
 		srv := &apiServer{auth: svc}
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tokens",
 			strings.NewReader(`{"name":"ci"}`))
+		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		srv.handleTokenCreate(rec, req)
 

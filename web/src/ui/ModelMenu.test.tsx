@@ -164,6 +164,60 @@ describe('ModelMenu', () => {
     expect(filter).toHaveFocus()
   })
 
+  it('tabs from the filter onto the rows while one matches', async () => {
+    const user = userEvent.setup()
+    stubFetch((url) => {
+      if (url === '/api/sessions/01S/models') {
+        return Response.json({
+          active: 'anthropic/claude-sonnet',
+          models: [
+            { key: 'anthropic/claude-sonnet', short: 'sonnet' },
+            { key: 'anthropic/claude-haiku', short: 'haiku' },
+          ],
+        })
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    })
+
+    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    await user.tab()
+    await user.keyboard('{Enter}')
+    const filter = await screen.findByRole('searchbox', { name: 'Filter models' })
+    expect(filter).toHaveFocus()
+
+    await user.tab()
+    expect(screen.getByRole('menuitemradio', { name: /^sonnet/ })).toHaveFocus()
+    expect(screen.getByRole('menu', { name: 'Models' })).toBeInTheDocument()
+  })
+
+  it('dismisses on tab from a filter with no matches', async () => {
+    // the empty answer leaves no row for the walk to land on: tabbing out
+    // must close the menu instead of stranding focus behind it
+    const user = userEvent.setup()
+    stubFetch((url) => {
+      if (url === '/api/sessions/01S/models') {
+        return Response.json({
+          active: 'anthropic/claude-sonnet',
+          models: [{ key: 'anthropic/claude-sonnet', short: 'sonnet' }],
+        })
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    })
+
+    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    await user.tab()
+    await user.keyboard('{Enter}')
+    const filter = await screen.findByRole('searchbox', { name: 'Filter models' })
+    expect(filter).toHaveFocus()
+
+    await user.type(filter, 'zzz')
+    expect(screen.getByText('No models match.')).toBeInTheDocument()
+
+    fireEvent.keyDown(filter, { key: 'Tab' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /sonnet/ })).toHaveFocus()
+  })
+
   it('starts every open with a blank filter', async () => {
     const user = userEvent.setup()
     stubFetch((url) => {

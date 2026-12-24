@@ -662,6 +662,62 @@ describe('MenuPopover menu keys', () => {
     expect(screen.getByLabelText('Filter models')).toHaveFocus()
   })
 
+  it('tab from the filter walks onto the items', async () => {
+    // the layer's one editable resident: a forward Tab with enabled results
+    // keeps its native walk instead of dismissing
+    const user = userEvent.setup()
+    render(<ItemsHost labels={['first']} filter />)
+    await openWithKeyboard(user)
+    expect(screen.getByLabelText('Filter models')).toHaveFocus()
+
+    await user.tab()
+    expect(screen.getByRole('menuitem', { name: 'first' })).toHaveFocus()
+    expect(screen.getByRole('menu', { name: 'items menu' })).toBeInTheDocument()
+  })
+
+  it('tab from a filter miss dismisses', async () => {
+    // no enabled item can receive the walk, so it would strand focus outside
+    // the open menu: the dismissal rule answers instead
+    const user = userEvent.setup()
+    render(<ItemsHost labels={[]} filter />)
+    await openWithKeyboard(user)
+    expect(screen.getByLabelText('Filter models')).toHaveFocus()
+
+    fireEvent.keyDown(screen.getByLabelText('Filter models'), { key: 'Tab' })
+    expect(screen.queryByRole('menu', { name: 'items menu' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'trigger' })).toHaveFocus()
+  })
+
+  it('shift+tab from the filter dismisses too', async () => {
+    // nothing inside the layer precedes the filter, so the backward walk
+    // would strand the same way
+    const user = userEvent.setup()
+    render(<ItemsHost labels={['first']} filter />)
+    await openWithKeyboard(user)
+
+    fireEvent.keyDown(screen.getByLabelText('Filter models'), { key: 'Tab', shiftKey: true })
+    expect(screen.queryByRole('menu', { name: 'items menu' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'trigger' })).toHaveFocus()
+  })
+
+  it("leaves a stranger caret's tab alone", async () => {
+    // editable content outside the layer keeps its native Tab, the menu
+    // never dismisses for it
+    const user = userEvent.setup()
+    render(<ItemsHost labels={['first']} />)
+    await openWithKeyboard(user)
+
+    const outside = document.createElement('input')
+    document.body.appendChild(outside)
+    outside.focus()
+
+    fireEvent.keyDown(outside, { key: 'Tab' })
+    expect(screen.getByRole('menu', { name: 'items menu' })).toBeInTheDocument()
+
+    // scratch inputs must not leak into later keyboard walks' tab order
+    outside.remove()
+  })
+
   it('renders the header inside the layer but outside the menu', async () => {
     const user = userEvent.setup()
     render(<ItemsHost labels={['first']} filter />)

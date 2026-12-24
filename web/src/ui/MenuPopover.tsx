@@ -160,9 +160,11 @@ function enabledItems(menu: HTMLElement): HTMLElement[] {
 //
 // Layers carrying role="menu" also drive their items: keyboard opens move
 // focus to the current or first enabled item (pointer opens never steal),
-// arrows and Home/End walk among enabled items, and Tab closes so focus
-// cannot strand behind the visible menu. Children keep their own menu markup,
-// only placement and these keys live here.
+// arrows and Home/End walk among enabled items, and Tab dismisses whenever
+// the browser's walk would strand focus behind the visible menu -- the one
+// native walk inside the layer is a forward Tab from the header filter onto
+// enabled items. Children keep their own menu markup, only placement and
+// these keys live here.
 export function MenuPopover({
   anchorRef,
   onClose,
@@ -363,31 +365,36 @@ export function MenuPopover({
 }
 
 // onMenuKey drives a role=menu layer's roving focus: arrows walk the enabled
-// items with wrap-around, Home and End jump to the ends, and any plain Tab
-// closes so the browser's focus walk never strands behind the visible menu.
-// Presses in editable content keep their native meaning, and strangers'
-// carets are left alone -- only items and the trigger answer.
+// items with wrap-around, Home and End jump to the ends, and a Tab whose walk
+// would strand focus behind the visible menu closes it. Presses in editable
+// content keep their native meaning, and strangers' carets are left alone --
+// only items, the trigger and the layer's own filter answer.
 function onMenuKey(
   ev: KeyboardEvent,
   menu: HTMLElement,
   anchor: HTMLElement | null,
   close: () => void,
 ): void {
-  // presses in a text field keep their native meaning: the model menu's
-  // filter drives results, not item focus
   const target = ev.target
-  if (
+  const editable =
     target instanceof HTMLElement &&
     (target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
-  ) {
-    return
-  }
-  const active = document.activeElement
   if (ev.key === 'Tab') {
+    if (editable) {
+      // a stranger's caret keeps its native walk
+      if (!menu.contains(target)) return
+      // the layer's filter walks onto enabled results natively; a miss, or
+      // the backward walk, would strand outside the open menu, so it dismisses
+      if (!ev.shiftKey && enabledItems(menu).length > 0) return
+    }
     // closing restores the opener, then the walk continues from there
     close()
     return
   }
+  // other presses in a text field keep their native meaning: the model
+  // menu's filter drives results, not item focus
+  if (editable) return
+  const active = document.activeElement
   const items = enabledItems(menu)
   let at = items.indexOf(active as HTMLElement)
   if (at < 0 && active !== anchor) return // a caret elsewhere keeps its keys

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jentfoo/ajent-swarm/pkg/fleet"
 	"github.com/jentfoo/ajent-swarm/pkg/store"
@@ -30,6 +31,11 @@ const (
 
 // maxGateNote bounds the exit detail inside a skip reason.
 const maxGateNote = 200
+
+// triggerCaptureMax bounds the captured bytes of a trigger command's output:
+// the prompt keeps the first triggerOutputMax runes, four bytes each at
+// worst, and the rest of the stream is dropped as it arrives.
+const triggerCaptureMax = triggerOutputMax * utf8.UTFMax
 
 // Retry cadences are vars so tests can shrink them below their production
 // values while keeping the retry structure intact.
@@ -671,9 +677,35 @@ func (s *Scheduler) stopAfter(run store.Run) bool {
 	return !j.KeepAlive
 }
 
+// boundedBuffer captures a stream's head up to max bytes and drops the rest,
+// so capture memory never tracks the stream's total size. Writes always
+// report success: exec pipes the child's output through here, and a write
+// error would surface as a bogus command failure instead of its exit code.
+type boundedBuffer struct {
+	buf []byte
+	max int
+}
+
+// Write stores the head of p, reporting all of it consumed either way.
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if room := b.max - len(b.buf); room > 0 {
+		if room > len(p) {
+			room = len(p)
+		}
+		b.buf = append(b.buf, p[:room]...)
+	}
+	return len(p), nil
+}
+
+// String returns everything captured so far.
+func (b *boundedBuffer) String() string {
+	return string(b.buf)
+}
+
 // runTriggerCommand executes one gate under sh -c with a bounded wait,
-// returning its combined output and exit code, an interrupted context or a
-// timeout reports the Go error instead. The empty dir inherits swarm's cwd.
+// returning the head of its combined output and exit code, an interrupted
+// context or a timeout reports the Go error instead. The empty dir inherits
+// swarm's cwd.
 func runTriggerCommand(ctx context.Context, dir, command string) (string, int, error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), triggerCommandTimeout)
 	defer cancel()
@@ -682,16 +714,18 @@ func runTriggerCommand(ctx context.Context, dir, command string) (string, int, e
 	if dir != "" { // an optional/legacy empty workspace keeps the inherit
 		cmd.Dir = dir
 	}
-	out, err := cmd.CombinedOutput()
+	out := boundedBuffer{max: triggerCaptureMax}
+	cmd.Stdout, cmd.Stderr = &out, &out // combined output, but bounded
+	err := cmd.Run()
 	if err != nil {
 		code := -1
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			code = ee.ExitCode()
 		}
-		return string(out), code, err
+		return out.String(), code, err
 	}
-	return string(out), 0, nil
+	return out.String(), 0, nil
 }
 
 // gatePassed compares one gate outcome with the job's chosen policy. A veto

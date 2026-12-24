@@ -1014,6 +1014,67 @@ func TestApply(t *testing.T) {
 	}
 }
 
+func TestRunTriggerCommand(t *testing.T) {
+	t.Parallel()
+
+	t.Run("merges_stderr_and_exit_code", func(t *testing.T) {
+		out, code, err := runTriggerCommand(t.Context(), "", "echo boom >&2; exit 4")
+		require.ErrorContains(t, err, "exit status 4")
+		assert.Equal(t, 4, code)
+		assert.Equal(t, "boom\n", out)
+	})
+
+	t.Run("returns_success_output", func(t *testing.T) {
+		out, code, err := runTriggerCommand(t.Context(), "", "printf 'one\\ntwo'")
+		require.NoError(t, err)
+		assert.Zero(t, code)
+		assert.Equal(t, "one\ntwo", out)
+	})
+
+	t.Run("caps_huge_output", func(t *testing.T) {
+		// a stream far past the cap: capture stops at the bound while the
+		// command still runs to its own exit
+		want := strings.Repeat("0123456789\n", 2000)[:triggerCaptureMax]
+		out, code, err := runTriggerCommand(t.Context(), "", "yes 0123456789 | head -c 1000000")
+		require.NoError(t, err)
+		assert.Zero(t, code)
+		assert.Equal(t, want, out)
+	})
+
+	t.Run("cap_holds_full_rune_budget", func(t *testing.T) {
+		// multibyte output: the bounded head still carries every rune the
+		// prompt's clip may keep, so the cap never shrinks the retained text
+		out, _, err := runTriggerCommand(t.Context(), "", "yes 'héllo' | head -c 1000000")
+		require.NoError(t, err)
+		assert.Len(t, out, triggerCaptureMax)
+		assert.GreaterOrEqual(t, len([]rune(out)), triggerOutputMax)
+	})
+}
+
+func TestPrependGateOutput(t *testing.T) {
+	t.Parallel()
+
+	t.Run("keeps_head_within_budget", func(t *testing.T) {
+		out := strings.Repeat("x", triggerOutputMax+100)
+		prompt := prependGateOutput("gate", 0, out, "the prompt")
+
+		assert.Contains(t, prompt, strings.Repeat("x", triggerOutputMax))
+		assert.NotContains(t, prompt, strings.Repeat("x", triggerOutputMax+1))
+		assert.True(t, strings.HasSuffix(prompt, "the prompt"))
+	})
+
+	t.Run("trims_trailing_newlines", func(t *testing.T) {
+		prompt := prependGateOutput("gate", 0, "output\n\n\n", "the prompt")
+		assert.Equal(t,
+			"Pre-run command `gate` succeeded; its output:\n\noutput\n\n---\n\nthe prompt", prompt)
+	})
+
+	t.Run("names_failed_exit", func(t *testing.T) {
+		prompt := prependGateOutput("gate", 7, "out", "the prompt")
+		assert.Contains(t, prompt, "Pre-run command `gate` failed with exit 7")
+	})
+}
+
 // subscription hands back the fake's nth subscription, once the pump served it.
 func (h *testHarness) subscription(n int) fakeSub {
 	h.t.Helper()

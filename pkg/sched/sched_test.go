@@ -960,6 +960,26 @@ func TestScheduler(t *testing.T) {
 			assert.True(t, strings.HasSuffix(prompt, "summarize the changes"))
 		})
 
+		t.Run("gate_output_bounded", func(t *testing.T) {
+			h := newHarness(t, nil)
+			slot := time.Now().Add(10 * time.Millisecond)
+			id := h.addJob("gate-huge", func(j *store.Job) {
+				j.NextRunAt = &slot
+				j.Prompt = "do the thing"
+				j.TriggerCommand =
+					// the marker is assembled at runtime, the echoed command text
+					// must not carry it
+					"yes 'head of the stream' | head -c 1000000; echo TAIL\"BEYOND\"CAP"
+			})
+			h.start(t.Context())
+			h.waitForRun(id, store.RunOK)
+			prompt := h.submittedPrompt()
+
+			// the prompt carries the stream's bounded head, never its tail
+			assert.Contains(t, prompt, strings.Repeat("head of the stream\n", 100))
+			assert.NotContains(t, prompt, "TAILBEYONDCAP")
+		})
+
 		t.Run("launcher_job_skips_without_prompt", func(t *testing.T) {
 			h := newHarness(t, nil)
 			slot := time.Now().Add(10 * time.Millisecond)

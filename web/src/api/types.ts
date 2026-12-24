@@ -132,6 +132,7 @@ export interface Entry {
 export interface InitFrame {
   type: 'init'
   sessionId: string
+  pid?: number // the serving instance, twin rows ack their own
   state: CtlState
   entries: Entry[]
   cursor?: string // id of the oldest entry included, empty when history starts there
@@ -222,8 +223,9 @@ export interface SessionStatus {
   parkedPrompt?: string // oldest parked prompt, one line
   parkedAt?: number // unix ms the oldest parked
   // chain facts folded in at read time, present while a chain links sessions
-  chainedOn?: string // a live chain delivers into this session: the parent id
+  chainedOn?: string // a chain delivers into this session: the parent id
   chainedOnId?: string // that link's chain id
+  chainedOnFailed?: boolean // that inbound link failed inside its notice window
   deliveringTo?: string // a live chain this session feeds: the child id
   deliveringId?: string // that link's chain id
   chainFailure?: string // fresh failure cause, both endpoints carry it
@@ -280,8 +282,9 @@ export interface AttentionRow {
   ackedTurn?: number // the session's acknowledged turn end, unix milliseconds
   // chain facts folded in beside the derivation, ids only: clients name the
   // peer session locally and cancel through the per-role chain ids
-  chainedOn?: string // a live chain delivers into this session: the parent id
+  chainedOn?: string // a chain delivers into this session: the parent id
   chainedOnId?: string // that link's chain id
+  chainedOnFailed?: boolean // that inbound link failed inside its notice window
   deliveringTo?: string // a live chain this session feeds: the child id
   deliveringId?: string // that link's chain id
   chainFailure?: string // fresh failure cause, both endpoints carry it

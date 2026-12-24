@@ -61,11 +61,55 @@ describe('chainableSessions', () => {
   it('keeps a failed chain target', () => {
     const sessions = [
       session({ sessionId: PARENT, title: 'parent' }),
-      session({ sessionId: '01FAILED00000000', title: 'failed', chainFailure: 'child exited' }),
+      // the fold keeps the dead inbound link for the notice window, its scoped
+      // failed flag is what marks it dead to the registry
+      session({
+        sessionId: '01FAILED00000000',
+        title: 'failed',
+        chainedOn: PARENT,
+        chainedOnFailed: true,
+        chainFailure: 'child exited',
+      }),
     ]
-    // a landed chain drops its fold, the session takes a delivery again
     const targets = chainableSessions(sessions, PARENT)
     expect(targets.map((s) => s.sessionId)).toEqual(['01FAILED00000000'])
+  })
+
+  it('does not climb a failed link', () => {
+    const sessions = [
+      session({
+        sessionId: PARENT,
+        title: 'parent',
+        chainedOn: '01UP0000000000',
+        chainedOnFailed: true,
+        chainFailure: 'child exited',
+      }),
+      session({ sessionId: '01UP0000000000', title: 'up' }),
+      session({ sessionId: '01FREE0000000000', title: 'free' }),
+    ]
+    // the parent's own inbound is dead, so linking up closes nothing and the
+    // dead link's other endpoint takes a delivery again
+    const targets = chainableSessions(sessions, PARENT)
+    expect(targets.map((s) => s.sessionId)).toEqual(['01UP0000000000', '01FREE0000000000'])
+  })
+
+  it('keeps a live inbound beside a failed outbound', () => {
+    const sessions = [
+      session({ sessionId: '01ROOT000000000', title: 'root' }),
+      // the failure line names the outbound link only, both roles share it
+      session({
+        sessionId: PARENT,
+        title: 'parent',
+        chainedOn: '01ROOT000000000',
+        deliveringTo: '01DEAD0000000000',
+        chainFailure: 'child exited',
+      }),
+      session({ sessionId: PLAIN, title: 'plain' }),
+    ]
+    // from the root, the parent stays occupied by its live inbound; from a
+    // plain row the same inbound keeps the parent off the list
+    expect(chainableSessions(sessions, '01ROOT000000000').map((s) => s.sessionId)).toEqual([PLAIN])
+    expect(chainableSessions(sessions, PLAIN).map((s) => s.sessionId)).toEqual(['01ROOT000000000'])
   })
 
   it('keeps a mid-chain target', () => {

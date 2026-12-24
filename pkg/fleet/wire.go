@@ -44,13 +44,15 @@ type SessionState struct {
 
 // InitFrame answers a subscribe or sync: the reconciled snapshot plus a
 // bounded tail of committed entries, oldest first. Cursor is the id of the
-// oldest entry included, empty when the retained history starts there.
-// Receiving an init replaces everything the client holds for that session and
-// resets its watermark: ajent renumbers seq from zero on each instance, so an
-// init never merges into prior state.
+// oldest entry included, empty when the retained history starts there. PID
+// names the serving instance, so twin rows ack their own dialogs. Receiving
+// an init replaces everything the client holds for that session and resets
+// its watermark: ajent renumbers seq from zero on each instance, so an init
+// never merges into prior state.
 type InitFrame struct {
 	Type      string       `json:"type"`
 	SessionID string       `json:"sessionId"`
+	PID       int          `json:"pid,omitempty"` // the serving instance, twin rows ack their own
 	State     SessionState `json:"state"`
 	Entries   []ctl.Entry  `json:"entries"`
 	Cursor    string       `json:"cursor,omitempty"`

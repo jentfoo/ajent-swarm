@@ -66,7 +66,7 @@ function findSaved(rows: SavedSession[], sessionId: string): SavedSession | unde
 // ResumeButton relaunches the recording through the shared resume path. The
 // saved row is looked up on mount too, so a blocked recording or a missing
 // workspace disables the button with its reason instead of refusing at click
-// time; the click still reads a fresh row, so facts that moved after mount
+// time. The click still reads a fresh row, so facts that moved after mount
 // apply and the shared blocked rule holds even then.
 function ResumeButton({ sessionId }: { sessionId: string }): ReactElement {
   const [busy, setBusy] = useState(false)

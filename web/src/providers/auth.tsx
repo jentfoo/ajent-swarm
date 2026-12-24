@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import { ApiError, bumpAuthEpoch, onUnauthorized } from '../api/client'
 import { auth } from '../api/endpoints'
+import { describeError } from '../api/errors'
 import type { RecoveryState } from '../api/types'
 
 type AuthStatus = 'loading' | 'bootstrap' | 'anon' | 'authed'
@@ -16,13 +17,24 @@ interface AuthContextValue {
   recovery?: RecoveryState
   login: (username: string, password: string) => Promise<void>
   bootstrap: (password: string) => Promise<void>
+  // logout revokes the server session and drops to anon once it landed. A
+  // refused revocation keeps the session and raises logoutError instead, so
+  // the device never reads as signed out while its cookie still works
   logout: () => Promise<void>
+  // the last refused sign-out, empty once the next attempt starts
+  logoutError: string
+  // true while a sign-out is in flight, so every sign-out button stands down
+  loggingOut: boolean
   // clearRecovery opens the shell after the recovery screen's Continue, so a
   // reload is not the only way past a settled record
   clearRecovery: () => void
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
+
+// signOutWait bounds the revocation request, so a hung service cannot hold
+// the only sign-out control
+export const signOutWait = 15_000
 
 // AuthProvider resolves the gate state from /api/me once per mount and keeps
 // watching for session expiry: a fresh 401 drops back to anon so expired
@@ -34,6 +46,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     home?: string
     recovery?: RecoveryState
   }>({})
+  const [logoutError, setLogoutError] = useState('')
+  const [loggingOut, setLoggingOut] = useState(false)
+  // mirrors loggingOut synchronously, so an overlapping click cannot start a
+  // second sign-out behind a button that has not re-rendered disabled yet
+  const loggingOutRef = useRef(false)
 
   useEffect(() => {
     let alive = true
@@ -59,13 +76,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () =>
       onUnauthorized(() => {
         // An expired session surfaces anywhere, the login screen reads the
-        // current location from the router to restore it afterwards.
+        // current location from the router to restore it afterwards. The last
+        // refused sign-out belongs to the session that just ended.
+        setLogoutError('')
         setStatus((prev) => (prev === 'authed' ? 'anon' : prev))
       }),
     [],
   )
 
   const login = useCallback(async (username: string, password: string) => {
+    setLogoutError('')
     await auth.login(username, password)
     // The cookie is set, but polls dispatched while anon may still resolve
     // 401; the bump retires their notifications before status turns authed.
@@ -89,11 +109,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const logout = useCallback(async () => {
+    if (loggingOutRef.current) return
+    loggingOutRef.current = true
+    setLoggingOut(true)
+    setLogoutError('')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), signOutWait)
     try {
-      await auth.logout()
-    } finally {
+      await auth.logout(controller.signal)
+      // only a revoked session drops the device to anon
       setPrincipal({})
       setStatus('anon')
+    } catch (err) {
+      // a timeout leaves the cookie live, the next attempt retries
+      const text =
+        (err as { name?: string } | null)?.name === 'AbortError'
+          ? 'Sign out timed out. Try again.'
+          : describeError(err, 'Sign out failed.')
+      setLogoutError(text)
+    } finally {
+      clearTimeout(timer)
+      loggingOutRef.current = false
+      setLoggingOut(false)
     }
   }, [])
 
@@ -110,6 +147,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login,
       bootstrap,
       logout,
+      logoutError,
+      loggingOut,
       clearRecovery,
     }),
     [
@@ -120,6 +159,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login,
       bootstrap,
       logout,
+      logoutError,
+      loggingOut,
       clearRecovery,
     ],
   )

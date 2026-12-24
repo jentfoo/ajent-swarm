@@ -20,9 +20,10 @@ var ErrClosed = errors.New("log writer is closed")
 
 // Writer is an append-mode io.Writer that rotates its file once a write would
 // push it past max bytes, keeping at most backups numbered archives beside it
-// (path.1 newest .. path.N oldest). max of 0 disables rotation. A failed
-// rotation never wedges the writer: logging continues against the live file,
-// or recovers on a later Write after the live file could not be reopened.
+// (path.1 newest .. path.N oldest). max of 0 disables rotation, backups of 0
+// discards the rotated content. A failed rotation never wedges the writer:
+// logging continues against the live file, or recovers on a later Write after
+// the live file could not be reopened.
 type Writer struct {
 	mu      sync.Mutex
 	path    string
@@ -99,12 +100,23 @@ func (w *Writer) Close() error {
 	return err
 }
 
-// rotateLocked shifts the archives, renames the live file to path.1 and opens
-// a fresh one. On failure the writer keeps its last usable handle; only a
-// failed reopen clears w.file so Write can recover on a later call.
+// rotateLocked frees the live file for fresh writes once it passed the cap,
+// keeping at most w.backups archives: the over-cap content moves to path.1, or
+// drops when no slot exists. A failed rotation keeps the last usable handle.
+// Only a failed reopen leaves the writer without a file, so a later Write
+// retries it.
 func (w *Writer) rotateLocked() error {
 	if err := shiftArchives(w.path, w.backups); err != nil {
 		return err // the live file and its handle are untouched
+	}
+	if w.backups <= 0 {
+		// no slot to move the content into, so the over-cap bytes drop in place
+		if err := w.file.Truncate(0); err != nil {
+			return fmt.Errorf("truncate log %s: %w", w.path, err)
+		}
+		w.size = 0
+		w.lastFailure = ""
+		return nil
 	}
 	if err := os.Rename(w.path, archivePath(w.path, 1)); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("rotate log %s: %w", w.path, err)
@@ -176,11 +188,11 @@ func TruncateRotate(path string, maxBytes int64, backups int) error {
 	if maxBytes <= 0 || info.Size() <= maxBytes {
 		return nil
 	}
-	// no archive slots: just truncate, losing the over-cap content
+	// the shift prunes stray archives even with no slots to shift into
+	if err = shiftArchives(path, backups); err != nil {
+		return err
+	}
 	if backups > 0 {
-		if err = shiftArchives(path, backups); err != nil {
-			return err
-		}
 		if err = copyFile(path, archivePath(path, 1)); err != nil {
 			return err
 		}
@@ -198,13 +210,14 @@ func archivePath(path string, n int) string {
 
 // shiftArchives trims archives beyond the retention slots, drops the oldest
 // archive and moves each remaining one up a slot, leaving archive slot 1 free
-// for the current file. Missing archives are skipped.
+// for the current file. Missing archives are skipped. A non-positive backups
+// trims only.
 func shiftArchives(path string, backups int) error {
-	if backups <= 0 {
-		return nil
-	}
 	if err := trimArchives(path, backups); err != nil {
 		return err
+	}
+	if backups <= 0 {
+		return nil
 	}
 	// the oldest archive has no higher slot to move into, drop it
 	if err := os.Remove(archivePath(path, backups)); err != nil && !os.IsNotExist(err) {
@@ -225,7 +238,7 @@ func shiftArchives(path string, backups int) error {
 func trimArchives(path string, backups int) error {
 	dir, prefix := filepath.Dir(path), filepath.Base(path)+"."
 	entries, err := os.ReadDir(dir)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("shift log archives %s: %w", path, err)
 	}
 	for _, entry := range entries {
@@ -233,8 +246,9 @@ func trimArchives(path string, backups int) error {
 		if !ok || entry.IsDir() {
 			continue
 		}
+		// only canonical slot numbers, a .tmp- or .bak sibling is not an archive
 		n, err := strconv.Atoi(rest)
-		if err != nil || n <= backups {
+		if err != nil || strconv.Itoa(n) != rest || n <= backups {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !os.IsNotExist(err) {

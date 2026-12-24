@@ -29,7 +29,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const auth = useAuth()
   const location = useLocation()
   const navigate = useNavigate()
-  // workspace routes host the mode switch; elsewhere it would only navigate away
+  // workspace routes host the mode switch, elsewhere it would only navigate away
   const workspaceRoute = isWorkspaceRoute(location.pathname)
   // session views live at /s/, off the /sessions prefix, but light its link
   const sessionsRoute =
@@ -134,8 +134,14 @@ export default function AppShell({ children }: { children: ReactNode }) {
         {/* swarm-level settings live here; per-session ones ride each chat */}
         <GlobalSettingsMenu />
         <span className="account-name muted">{auth.username}</span>
-        <button type="button" onClick={() => void auth.logout()}>
-          Sign out
+        {/* a refused sign-out keeps the session, the line says so beside the button */}
+        {auth.logoutError !== '' && (
+          <span className="error-text" role="alert">
+            {auth.logoutError}
+          </span>
+        )}
+        <button type="button" disabled={auth.loggingOut} onClick={() => void auth.logout()}>
+          {auth.loggingOut ? 'Signing out…' : 'Sign out'}
         </button>
       </header>
 

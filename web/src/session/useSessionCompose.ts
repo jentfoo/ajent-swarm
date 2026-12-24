@@ -145,7 +145,7 @@ export function useSessionCompose(sessionId: string): SessionCompose {
         const row = await sessionAPI.queueRecall(sessionId, pendingId)
         if (row.queued && row.line) placedAbove(row.line)
         // the popped row never flushes, so nothing else resolves its chip
-        if (row.pendingId) dispatch({ type: 'pendingRecalled', pendingId: row.pendingId })
+        if (row.queued) dispatch({ type: 'pendingRecalled', pendingId: row.pendingId || pendingId })
       } catch (err) {
         pushToast(describeError(err, 'Recall failed.'), 'error')
       }

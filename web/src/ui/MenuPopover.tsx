@@ -383,7 +383,7 @@ function onMenuKey(
     if (editable) {
       // a stranger's caret keeps its native walk
       if (!menu.contains(target)) return
-      // the layer's filter walks onto enabled results natively; a miss, or
+      // the layer's filter walks onto enabled results natively. A miss, or
       // the backward walk, would strand outside the open menu, so it dismisses
       if (!ev.shiftKey && enabledItems(menu).length > 0) return
     }

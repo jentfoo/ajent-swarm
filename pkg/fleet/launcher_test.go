@@ -1730,6 +1730,46 @@ func TestDropChild(t *testing.T) {
 		assert.Equal(t, other.ID, kept.ID)
 	})
 
+	t.Run("recycled_pid_keeps_the_live_row", func(t *testing.T) {
+		t.Parallel()
+		cs := newFakeChildStore()
+		m := New(Options{
+			Log: testLogger(), PollInterval: time.Hour, ChildStore: cs,
+			Discover: func() ([]ctl.Instance, error) { return nil, nil },
+		})
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+
+		// one pid, two generations: the dead row predates the live one
+		dead := newRow(4242, "01DEADGEN000000001")
+		live := newRow(4242, "01LIVEGEN000000001")
+		external := newRow(4242, "01EXTGEN0000000001")
+		var err error
+		dead.ID, err = cs.CreateChild(t.Context(), dead)
+		require.NoError(t, err)
+		live.ID, err = cs.CreateChild(t.Context(), live)
+		require.NoError(t, err)
+		external.ID, err = cs.CreateChild(t.Context(), external)
+		require.NoError(t, err)
+
+		m.mu.Lock()
+		m.children[live.PID] = &childProc{rec: live}
+		m.externals[dead.PID] = external
+		m.childBySession[dead.SessionID] = &childProc{rec: dead}
+		m.mu.Unlock()
+
+		assert.True(t, m.dropChild(dead))
+
+		m.mu.Lock()
+		_, childKept := m.children[live.PID]
+		_, extKept := m.externals[dead.PID]
+		_, sessionRouted := m.childBySession[dead.SessionID]
+		m.mu.Unlock()
+		assert.True(t, childKept) // the live generation keeps the pid index
+		assert.True(t, extKept)
+		assert.False(t, sessionRouted) // the dead row's own routing goes
+	})
+
 	t.Run("failed_delete_keeps_the_row", func(t *testing.T) {
 		t.Parallel()
 		cs := newFakeChildStore()

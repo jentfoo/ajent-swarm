@@ -750,10 +750,14 @@ describe('attentionItemFor', () => {
     expect(attentionItemFor(items, 'solo', 7)?.sessionId).toBe('solo')
   })
 
-  it('falls back to session row', () => {
-    // a pid the digest does not know yet takes the session's first row
-    expect(attentionItemFor(items, 'twin', 303)?.pid).toBe(202)
-    // a listing row without a pid reads the session's first row too
+  it('never borrows a twin row for an unknown pid', () => {
+    // a pid the digest does not carry yet has no attention of its own, so the
+    // row reads unacknowledged instead of acking a twin's dialog
+    expect(attentionItemFor(items, 'twin', 303)).toBeUndefined()
+  })
+
+  it('falls back to the session row without a pid', () => {
+    // a listing row without a pid reads the session's first row
     expect(attentionItemFor(items, 'twin')?.pid).toBe(202)
     expect(attentionItemFor(items, 'gone')).toBeUndefined()
   })

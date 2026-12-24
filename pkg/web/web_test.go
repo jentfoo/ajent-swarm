@@ -103,6 +103,8 @@ func TestHandler(t *testing.T) {
 			{name: "missing_asset_not_found", path: "/nope.js", wantStatus: 404},
 			{name: "missing_extensionless_asset", path: "/assets/missing", wantStatus: 404, wantType: "text/plain"},
 			{name: "missing_fingerprinted_asset", path: "/assets/missing.js", wantStatus: 404},
+			{name: "assets_directory_not_found", path: "/assets", wantStatus: 404},
+			{name: "assets_trailing_slash_not_found", path: "/assets/", wantStatus: 404},
 			{name: "traversal_stays_contained", path: "/../pkg/auth/auth.go", wantStatus: 404},
 			{name: "post_rejected", path: "/", method: http.MethodPost, wantStatus: 405},
 		}
@@ -163,6 +165,8 @@ func TestHandler(t *testing.T) {
 			{name: "asset_skips_policy", path: "/favicon.svg"},
 			{name: "missing_asset_skips_policy", path: "/nope.js"},
 			{name: "missing_extensionless_asset", path: "/assets/missing"},
+			{name: "assets_directory", path: "/assets"},
+			{name: "assets_directory_slash", path: "/assets/"},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -193,6 +197,7 @@ func TestHandler(t *testing.T) {
 			{name: "directory_style_route", path: "/sessions/", wantClass: cacheRevalidate, wantETag: true},
 			{name: "missing_asset_revalidates", path: "/nope.js", wantClass: cacheRevalidate},
 			{name: "missing_extensionless_asset_revalidates", path: "/assets/missing", wantClass: cacheRevalidate},
+			{name: "assets_directory_revalidates", path: "/assets", wantClass: cacheRevalidate},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {

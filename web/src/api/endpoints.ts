@@ -48,7 +48,8 @@ export const auth = {
   me: () => get<MeReply>('/api/me'),
   login: (username: string, password: string) =>
     post<void>('/api/auth/login', { username, password }),
-  logout: () => post<void>('/api/auth/logout'),
+  // signal bounds the revocation, a hung service must not hold sign-out
+  logout: (signal?: AbortSignal) => post<void>('/api/auth/logout', undefined, { signal }),
   bootstrap: (password: string) => post<void>('/api/auth/bootstrap', { password }),
 }
 

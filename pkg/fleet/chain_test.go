@@ -294,6 +294,16 @@ func TestChainPreRun(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, -1, code)
 	})
+
+	t.Run("caps_huge_output", func(t *testing.T) {
+		// a stream far past the cap: capture stops at the bound while the
+		// command still runs to its own exit
+		want := strings.Repeat("0123456789\n", 2000)[:chainCaptureMax]
+		out, code, err := runChainCommand(t.Context(), "", "yes 0123456789 | head -c 1000000")
+		require.NoError(t, err)
+		assert.Zero(t, code)
+		assert.Equal(t, want, out)
+	})
 }
 
 func TestChainCollectResponseRequiresMark(t *testing.T) {
@@ -1435,6 +1445,21 @@ func TestChainFoldUnit(t *testing.T) {
 		assert.Equal(t, "child exited", child.ChainFailure)
 		assert.Equal(t, "child exited", parent.ChainFailure)
 		assert.Equal(t, "01C", parent.DeliveringTo)
+		// only the child's fold names a dead inbound link
+		assert.True(t, child.ChainedOnFailed)
+		assert.False(t, parent.ChainedOnFailed)
+	})
+
+	t.Run("failed_outbound_leaves_the_inbound_live", func(t *testing.T) {
+		t.Parallel()
+		row := Attention{digestFacts: digestFacts{SessionID: "01M"}, Kind: AttentionAwaiting}
+		foldChainFacts(&row.digestFacts, chainFold{inbound: "01A", inboundID: "chn_a"})
+		foldChainFacts(&row.digestFacts, chainFold{
+			outbound: "01Z", outboundID: "chn_z", failure: "child exited",
+		})
+		assert.Equal(t, "01A", row.ChainedOn)
+		assert.False(t, row.ChainedOnFailed)
+		assert.Equal(t, "child exited", row.ChainFailure)
 	})
 
 	t.Run("held_fold_marks_only_the_parent", func(t *testing.T) {

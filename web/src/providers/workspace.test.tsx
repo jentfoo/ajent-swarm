@@ -25,7 +25,7 @@ function digestRow(overrides: Partial<AttentionRow> & { sessionId: string }): At
 
 // ProviderProbe hands the provider's dialog acknowledgment and digest lookup
 // over, so tests use them without mounting a session surface.
-let ackDialog: (sessionId: string, dialogId: number) => void = () => {
+let ackDialog: (sessionId: string, dialogId: number, pid?: number) => void = () => {
   throw new Error('provider not mounted')
 }
 let itemFor: (sessionId: string, pid?: number) => AttentionItem | undefined = () => {
@@ -42,9 +42,9 @@ function ProviderProbe() {
 }
 
 // postLikeDialog answers one dialog the way SessionView and its mobile twin do.
-async function postLikeDialog(sessionId: string, dialogId: number) {
+async function postLikeDialog(sessionId: string, dialogId: number, pid?: number) {
   await act(async () => {
-    ackDialog(sessionId, dialogId)
+    ackDialog(sessionId, dialogId, pid)
   })
 }
 
@@ -136,11 +136,33 @@ describe('WorkspaceProvider acknowledgments', () => {
     ]
     await renderProvider()
 
-    // no row names this dialog yet, the session's first row keeps today's
-    // single-instance behavior instead of posting nothing at all
+    // no row names this dialog yet and the caller knows no pid, so the
+    // session's first row stands in instead of posting nothing at all
     await postLikeDialog('twin', 9)
     await vi.waitFor(() => {
       expect(ackBodies).toEqual(['{"sessionId":"twin","pid":101,"dialogId":9}'])
+    })
+  })
+
+  it('names the acting instance over a lagging digest', async () => {
+    attention = [
+      digestRow({ sessionId: 'twin', pid: 101 }),
+      digestRow({
+        sessionId: 'twin',
+        pid: 202,
+        running: true,
+        idle: false,
+        kind: 'working',
+        reason: 'reading main.go',
+      }),
+    ]
+    await renderProvider()
+
+    // the surface knows its pid from the init, so the sibling's row never
+    // stands in before the digest reaches this dialog
+    await postLikeDialog('twin', 9, 202)
+    await vi.waitFor(() => {
+      expect(ackBodies).toEqual(['{"sessionId":"twin","pid":202,"dialogId":9}'])
     })
   })
 
@@ -208,9 +230,10 @@ describe('WorkspaceProvider item lookup', () => {
 
     expect(itemFor('twin', 101)?.kind).toBe('needs-input')
     expect(itemFor('twin', 202)?.kind).toBe('awaiting')
-    // an absent or unknown pid stands in on the session's first row
+    // a pid the digest does not carry reads as no attention, never a twin's
+    expect(itemFor('twin', 303)).toBeUndefined()
+    // a listing row without a pid still stands in on the session's first row
     expect(itemFor('twin')?.pid).toBe(202)
-    expect(itemFor('twin', 303)?.pid).toBe(202)
     expect(itemFor('gone')).toBeUndefined()
   })
 })

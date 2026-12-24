@@ -1,5 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
-import type { ReactElement } from 'react'
+import { render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,13 +8,10 @@ import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
 import { MockWebSocket } from '../test/mockWebSocket'
 
-// The manifest's "New session" shortcut lands on the workspace with ?new=1.
-// The route hands the request to Sessions' launch panel instead of rendering
-// an inert workspace, and a plain visit keeps the persisted mode untouched.
+// WorkspaceRoute renders the persisted mode at the root and a deep-linked mode
+// at /focused and /tile, persisting the deep link for the next visit.
 
-// LocationProbe shows where the router landed, so tests can read both halves
-// of the handoff: the /sessions path and the param the panel opens for.
-function LocationProbe(): ReactElement {
+function LocationProbe() {
   const location = useLocation()
   return (
     <div>
@@ -61,8 +57,6 @@ describe('WorkspaceRoute', () => {
                   <Route path="/" element={<WorkspaceRoute />} />
                   <Route path="/focused" element={<WorkspaceRoute mode="focused" />} />
                   <Route path="/tile" element={<WorkspaceRoute mode="tile" />} />
-                  {/* the launch surface the shortcut hands over to */}
-                  <Route path="/sessions" element={<div>sessions</div>} />
                 </Routes>
                 <LocationProbe />
               </>
@@ -73,25 +67,19 @@ describe('WorkspaceRoute', () => {
     )
   }
 
-  it.each([
-    ['workspace root', '/?new=1'],
-    ['mode deep link', '/tile?new=1'],
-  ])('hands the shortcut param to sessions (%s)', async (_name, start) => {
-    renderRoute(start)
-
-    await waitFor(() => expect(screen.getByTestId('url')).toHaveTextContent('/sessions'))
-    expect(screen.getByTestId('search').textContent).toBe('?new=1')
-    // the handoff replaces the workspace outright, no inert frame renders first
-    expect(screen.queryByLabelText('Focus queue')).not.toBeInTheDocument()
-    expect(screen.queryByText('No panes open.')).not.toBeInTheDocument()
-  })
-
-  it('renders the workspace without the shortcut param', async () => {
+  it('renders the workspace without touching the URL', async () => {
     renderRoute('/')
 
     // the focused rail mounts on the persisted mode and the URL stays clean
     expect(await screen.findByLabelText('Focus queue')).toBeInTheDocument()
     expect(screen.getByTestId('url')).toHaveTextContent('/')
     expect(screen.getByTestId('search').textContent).toBe('')
+  })
+
+  it('renders a deep-linked mode', async () => {
+    renderRoute('/tile')
+
+    expect(await screen.findByText('No panes open.')).toBeVisible()
+    expect(screen.getByTestId('url')).toHaveTextContent('/tile')
   })
 })

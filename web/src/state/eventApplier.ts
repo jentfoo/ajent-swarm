@@ -5,7 +5,7 @@
 //   - events apply only above the watermark (ephemeral) and dedupe by entry
 //     id (committed)
 //   - a snapshot applies its event-covered fields only when stamped at or
-//     above the applied watermark, poll-only facts always merge; an exit is
+//     above the applied watermark, poll-only facts always merge. An exit is
 //     final though: a raced read restores nothing the exit cleared
 //   - keyed families replace wholesale, empty text removes a row
 //   - dialogs are state: rebuilt from snapshots, cleared when absent
@@ -162,6 +162,10 @@ export interface AppliedSessionState {
 
   exitReason?: string // set once session.exit applies, run ended and turn state closed
 
+  // pid of the instance whose init built this state, undefined until the
+  // first init
+  pid?: number
+
   lastTurnEndAt: number // wall clock of the last applied turn close, drives resnapshot
   healTick: number // bumped when a branch change left the chain incomplete
   // bumped when transcript content arrives (committed blocks, live output,
@@ -310,13 +314,21 @@ export function applierReducer(
       return next
     }
     case 'pendingRecalled': {
-      // A recalled park returns to the composer, its chip retires quietly.
-      const parked = state.pendings.find((p) => p.id === action.pendingId && p.state === 'parked')
-      if (!parked) return state
+      // the optimistic chip and the server's park row both go at once: parks
+      // spend no event number, so the next poll would keep the chip waiting
+      const parked = state.pendings.some((p) => p.id === action.pendingId && p.state === 'parked')
+      const rows = state.snapshot.parkedRows ?? []
+      if (!parked && !rows.some((row) => row.id === action.pendingId)) return state
       const next = cloneShallow(state)
-      next.pendings = state.pendings.map((p) =>
-        p.id === action.pendingId ? { ...p, state: 'dropped' as const } : p,
-      )
+      if (parked) {
+        next.pendings = state.pendings.map((p) =>
+          p.id === action.pendingId ? { ...p, state: 'dropped' as const } : p,
+        )
+      }
+      next.snapshot = {
+        ...next.snapshot,
+        parkedRows: rows.filter((row) => row.id !== action.pendingId),
+      }
       return next
     }
     case 'liveThinkingToggled': {
@@ -364,6 +376,7 @@ export function applierReducer(
 function applyInit(prev: AppliedSessionState, frame: InitFrame): AppliedSessionState {
   const next = initialSessionState()
   next.snapshot = frame.state
+  next.pid = frame.pid
   // the revision rides rebuilds: a resync replays the same transcript, it is
   // not new output
   next.contentRev = prev.contentRev
@@ -911,7 +924,7 @@ function applyResnapshot(state: AppliedSessionState, snap: CtlState): AppliedSes
   // read-only context instead of clearing or resurrecting.
   if (state.exitReason !== undefined) return next
   // Parks change without spending an event number, so the park list is
-  // poll-only too; absent means the server holds none.
+  // poll-only too, and absent means the server holds none.
   next.snapshot = { ...next.snapshot, parkedRows: snap.parkedRows ?? [] }
   if (!fresh) return next
 

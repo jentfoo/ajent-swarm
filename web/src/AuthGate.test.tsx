@@ -9,6 +9,7 @@ import { AuthProvider } from './providers/auth'
 import { SwarmProvider } from './providers/swarm'
 import { WorkspaceProvider } from './providers/workspace'
 import { MockWebSocket } from './test/mockWebSocket'
+import { stubPhoneLayout } from './test/matchMedia'
 
 // LocationProbe prints where the router landed, so tests can read both halves
 // of the login redirect contract: the /login URL and the state riding with it.
@@ -30,7 +31,10 @@ describe('AuthGate', () => {
 
   // fetchImpl answers every call a scenario needs. The provider stack mirrors
   // App.tsx, so AuthGate stays the only routed element, /login included.
-  function renderGate(initialEntry: string, fetchImpl: typeof fetch) {
+  function renderGate(
+    initialEntry: string | { pathname: string; state?: unknown },
+    fetchImpl: typeof fetch,
+  ) {
     vi.stubGlobal('WebSocket', MockWebSocket)
     vi.stubGlobal('fetch', vi.fn(fetchImpl))
     return render(
@@ -49,13 +53,17 @@ describe('AuthGate', () => {
     )
   }
 
-  function renderSignedIn(initialEntry: string) {
+  function renderSignedIn(initialEntry: string | { pathname: string; state?: unknown }) {
     return renderGate(initialEntry, (url) => {
       const path = String(url)
       if (path === '/api/me') {
         return Promise.resolve(Response.json({ username: 'you', via: 'cookie' }))
       }
       if (path === '/api/sessions' || path === '/api/attention') {
+        return Promise.resolve(Response.json([]))
+      }
+      // the mobile launcher's launch facts
+      if (path === '/api/models/options' || path === '/api/saved-sessions') {
         return Promise.resolve(Response.json([]))
       }
       return Promise.reject(new Error(`unexpected fetch ${path}`))
@@ -73,6 +81,32 @@ describe('AuthGate', () => {
     await waitFor(() => expect(screen.getByTestId('url')).toHaveTextContent('/login'))
     expect(screen.getByTestId('search').textContent).toBe('')
     expect(screen.getByTestId('state').textContent).toBe(JSON.stringify({ from: start }))
+  })
+
+  it.each([
+    ['workspace root', '/?new=1&keep=yes'],
+    ['mode deep link', '/tile?new=1&keep=yes'],
+  ])('hands the new-session shortcut to the launcher (%s)', async (_name, start) => {
+    renderSignedIn(start)
+
+    // the real route table lands on Sessions, whose launch panel opens and
+    // spends the param, while every other query param rides along untouched
+    expect(await screen.findByLabelText('Working directory')).toBeVisible()
+    await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?keep=yes'))
+    expect(screen.getByTestId('url')).toHaveTextContent('/sessions')
+    // the handoff replaces the workspace outright, no inert frame renders first
+    expect(screen.queryByLabelText('Focus queue')).not.toBeInTheDocument()
+    expect(screen.queryByText('No panes open.')).not.toBeInTheDocument()
+  })
+
+  it('hands the shortcut to the mobile launcher from a desktop deep link', async () => {
+    stubPhoneLayout()
+    renderSignedIn('/sessions?new=1&keep=yes')
+
+    // a phone has no sessions grid, so the same handoff lands on its launcher
+    expect(await screen.findByLabelText('Working directory')).toBeVisible()
+    await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?keep=yes'))
+    expect(screen.getByTestId('url')).toHaveTextContent(/^\/$/)
   })
 
   it('leads a first-run visit to /login into bootstrap', async () => {
@@ -171,13 +205,20 @@ describe('AuthGate', () => {
     expect(document.title).toBe('Rebuild sessions · ajent-swarm')
   })
 
-  it('sends a signed-in /login visit home', async () => {
-    renderSignedIn('/login')
+  it.each([
+    ['no saved target', undefined, '/'],
+    ['saved target', { from: '/tile?open=a,b' }, '/tile?open=a,b'],
+    ['unsafe saved target', { from: '//evil.example/tile' }, '/'],
+  ])('sends a signed-in /login visit onward (%s)', async (_name, state, expected) => {
+    renderSignedIn({ pathname: '/login', state })
 
-    // the shell's catch-all owns /login once signed in, the gate only hosts
-    // the login form while anon
+    // the gate only hosts the login form while anon, so a signed-in visitor
+    // skips the form for the saved target or home
     expect(await screen.findByRole('link', { name: 'Sessions' })).toBeVisible()
-    expect(screen.getByTestId('url')).toHaveTextContent('/')
+    expect(screen.getByTestId('url')).toHaveTextContent(expected.split('?')[0])
+    expect(screen.getByTestId('search').textContent).toBe(
+      expected.includes('?') ? expected.slice(expected.indexOf('?')) : '',
+    )
     expect(screen.queryByLabelText('Username')).not.toBeInTheDocument()
   })
 

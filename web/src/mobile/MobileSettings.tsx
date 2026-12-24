@@ -13,7 +13,7 @@ import { TitleModelSelect } from '../shell/TitleModelSelect'
 // screen, so there is no session picker here.
 export default function MobileSettings(): ReactElement {
   const { theme, setTheme } = useSwarm()
-  const { username, logout } = useAuth()
+  const { username, logout, logoutError, loggingOut } = useAuth()
 
   return (
     <div className="mobile-settings">
@@ -48,10 +48,16 @@ export default function MobileSettings(): ReactElement {
       <section aria-label="Account" className="card">
         <div className="setting-row">
           <span className="account-name">{username}</span>
-          <button type="button" onClick={() => void logout()}>
-            Sign out
+          <button type="button" disabled={loggingOut} onClick={() => void logout()}>
+            {loggingOut ? 'Signing out…' : 'Sign out'}
           </button>
         </div>
+        {/* a refused sign-out keeps the session, the line says why */}
+        {logoutError !== '' && (
+          <p className="error-text" role="alert">
+            {logoutError}
+          </p>
+        )}
       </section>
     </div>
   )

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -39,6 +41,28 @@ const (
 
 // liveRunStatuses are the statuses of runs that still occupy their slot.
 const liveRunStatuses = `('` + RunRunning + `','` + RunAwaitingInput + `')`
+
+// terminalRunStatuses are the statuses retention may delete and repair may
+// stamp. A status outside the live and terminal sets is unknown to this
+// binary and is never touched.
+var terminalRunStatuses = []string{RunOK, RunFailed, RunTimeout, RunSkipped}
+
+// terminalRunFilter is the SQL form of terminalRunStatuses.
+var terminalRunFilter = `status IN ` + sqlInList(terminalRunStatuses)
+
+// isTerminalRun reports whether status is terminal.
+func isTerminalRun(status string) bool {
+	return slices.Contains(terminalRunStatuses, status)
+}
+
+// sqlInList renders values as a quoted SQL IN list.
+func sqlInList(values []string) string {
+	quoted := make([]string, len(values))
+	for i, v := range values {
+		quoted[i] = "'" + v + "'"
+	}
+	return "(" + strings.Join(quoted, ",") + ")"
+}
 
 // ErrLiveRun reports a fire refused by the job's skip-if-running policy.
 var ErrLiveRun = errors.New("previous run is still active")
@@ -391,14 +415,8 @@ func countLiveRunsTx(ctx context.Context, tx *sql.Tx, jobID int64) (int64, error
 }
 
 // insertRunTx inserts one run row inside a transaction and returns its id.
-// A terminal row is stored complete: a missing finish time is stamped at
-// insertion, so a skip never reads as still running.
 func insertRunTx(ctx context.Context, tx *sql.Tx, r Run) (int64, error) {
-	live := r.Status == RunRunning || r.Status == RunAwaitingInput
-	if !live && r.FinishedAt == nil {
-		fin := time.Now()
-		r.FinishedAt = &fin
-	}
+	r = withTerminalFinish(r)
 	const q = `INSERT INTO runs (job_id, session_id, prompt, trigger, status,
         started_at, finished_at, error)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
@@ -419,8 +437,10 @@ func insertRunTx(ctx context.Context, tx *sql.Tx, r Run) (int64, error) {
 	return id, nil
 }
 
-// UpdateRun writes the mutable columns of one run row.
+// UpdateRun writes the mutable columns of one run row. A terminal row
+// always lands with a finish time.
 func (s *Store) UpdateRun(ctx context.Context, r Run) error {
+	r = withTerminalFinish(r)
 	const q = `UPDATE runs SET
         session_id = ?, prompt = ?, status = ?, finished_at = ?, error = ?
         WHERE id = ?`
@@ -433,6 +453,16 @@ func (s *Store) UpdateRun(ctx context.Context, r Run) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// withTerminalFinish returns r with a finish time for terminal statuses that
+// lack one, so no caller can store a terminal row that reads as running. The
+// start stands in: nothing ran past it.
+func withTerminalFinish(r Run) Run {
+	if isTerminalRun(r.Status) && r.FinishedAt == nil {
+		r.FinishedAt = &r.StartedAt
+	}
+	return r
 }
 
 // RunByID returns one run row by id.
@@ -551,6 +581,22 @@ func (s *Store) FailInterruptedRuns(ctx context.Context, now time.Time, reason s
 	return n, nil
 }
 
+// BackfillTerminalFinishes stamps a finish time onto terminal run rows
+// recorded before the store enforced one, using their start. Rows that already
+// carry a finish are untouched. Returns how many rows changed.
+func (s *Store) BackfillTerminalFinishes(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE runs SET finished_at = started_at
+        WHERE `+terminalRunFilter+` AND finished_at = 0`)
+	if err != nil {
+		return 0, fmt.Errorf("backfill run finish times: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("backfill run finish times: %w", err)
+	}
+	return n, nil
+}
+
 // abandonedQueuedShape matches rows in the crash state the prune targets:
 // parked by the queue endpoint, still enabled, their slot already claimed.
 const abandonedQueuedShape = `queued = 1 AND enabled = 1 AND next_run_at IS NULL`
@@ -610,14 +656,11 @@ func (s *Store) PruneAbandonedQueued(ctx context.Context) (PrunedQueued, error) 
 	return out, tx.Commit()
 }
 
-// terminalRunFilter is the exclusion both PruneRuns passes carry: a live
-// row's watcher still writes it and the overlap checks still count it.
-const terminalRunFilter = `status NOT IN ` + liveRunStatuses
-
 // PruneRuns deletes terminal run rows older than cutoff and then keeps at
 // most keepMax of the newest terminal rows, zero keepMax skips the count cap.
-// A zero cutoff skips the age prune. Live rows never go, however old or far
-// past the cap. Returns how many rows went.
+// A zero cutoff skips the age prune. Live and unknown rows never go, however
+// old or far past the cap: a live row's watcher still writes it and the
+// overlap checks still count it. Returns how many rows went.
 func (s *Store) PruneRuns(ctx context.Context, cutoff time.Time, keepMax int) (int64, error) {
 	var total int64
 	if !cutoff.IsZero() {

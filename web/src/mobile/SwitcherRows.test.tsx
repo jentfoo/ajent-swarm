@@ -508,7 +508,7 @@ describe('SwitcherRows', () => {
     )
 
     // the waiting twin's digest row leads, so a session-id lookup would lend
-    // its neutral item to the dialog row and hide the check-off; twin two's
+    // its neutral item to the dialog row and hide the check-off. Twin two's
     // stale row still claims one, its own idle instance refuses it live
     attention = [twinRow(202), twinDialog(101, 3, 'Allow write access?')]
     renderRows([

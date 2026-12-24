@@ -98,6 +98,14 @@ func (s *Scheduler) Start(ctx context.Context) {
 		s.log.Info("marked runs interrupted by restart", "count", n)
 	}
 
+	// skipped rows from before the store stamped finishes read as running until
+	// backfilled, so run history never shows a duration that never stops
+	if n, err := s.store.BackfillTerminalFinishes(bookkeeping); err != nil {
+		s.log.Warn("run finish-time backfill failed", "err", err)
+	} else if n > 0 {
+		s.log.Info("stamped finish times on terminal runs", "count", n)
+	}
+
 	// a crash mid-run leaves queued rows with no slot and no watcher to finish
 	// them, the sweep above already settled their runs
 	res, err := s.store.PruneAbandonedQueued(bookkeeping)

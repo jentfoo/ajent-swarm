@@ -116,6 +116,23 @@ describe('PromptEditor', () => {
     expect(sent.searchParams.get('query')).toBe('ma')
   })
 
+  it('completes a path carrying its own at sign', async () => {
+    const user = userEvent.setup()
+    const fetchSpy = fetchFor({ 'foo@bar': [{ path: 'foo@bar/main.go' }] })
+    vi.stubGlobal('fetch', fetchSpy)
+    render(<Harness source={workspace} />)
+
+    const area = screen.getByRole('textbox', { name: 'Prompt' })
+    await user.type(area, 'look at @foo@bar')
+    expect(await screen.findByRole('listbox', { name: 'Path suggestions' })).toBeInTheDocument()
+    // the inner at sign is part of the query, not a new opener
+    const sent = new URL(String(fetchSpy.mock.calls.at(-1)![0]), 'http://localhost')
+    expect(sent.searchParams.get('query')).toBe('foo@bar')
+
+    await user.tab()
+    expect(area).toHaveValue('look at @foo@bar/main.go ')
+  })
+
   it('completes_session_at_paths', async () => {
     const user = userEvent.setup()
     const fetchSpy = fetchFor({ ma: [{ path: 'session.go' }] })
@@ -323,7 +340,7 @@ describe('PromptEditor', () => {
     area.setSelectionRange(3, 3)
 
     // mid-text on the first row, a plain press jumps the caret to the
-    // prompt's start; mid-composition the IME keeps the arrow
+    // prompt's start. Mid-composition the IME keeps the arrow
     const mid = composed(area, 'ArrowUp')
     expect(mid.defaultPrevented).toBe(false)
     expect(area).toHaveValue('sitting draft')

@@ -70,14 +70,14 @@ type digestFacts struct {
 	ParkedAt     int64  `json:"parkedAt,omitempty"`     // when the oldest parked, unix ms
 
 	// Chain facts folded in at read time, never actor state: the registry
-	// owns them and spans actor churn. One id per role, so a session chained
-	// in both directions keeps both links addressable.
-	ChainedOn    string `json:"chainedOn,omitempty"`    // parent session id this session waits on
-	ChainedOnID  string `json:"chainedOnId,omitempty"`  // that link's chain id
-	DeliveringTo string `json:"deliveringTo,omitempty"` // child session id this session feeds
-	DeliveringID string `json:"deliveringId,omitempty"` // that link's chain id
-	ChainFailure string `json:"chainFailure,omitempty"` // fresh failure cause, both endpoints carry it
-	ChainHold    bool   `json:"chainHold,omitempty"`    // the outbound chain waits out this session's failed turn
+	// owns them and spans actor churn. One id per role.
+	ChainedOn       string `json:"chainedOn,omitempty"`       // parent session id this session waits on
+	ChainedOnID     string `json:"chainedOnId,omitempty"`     // that link's chain id
+	ChainedOnFailed bool   `json:"chainedOnFailed,omitempty"` // that link failed inside its notice window
+	DeliveringTo    string `json:"deliveringTo,omitempty"`    // child session id this session feeds
+	DeliveringID    string `json:"deliveringId,omitempty"`    // that link's chain id
+	ChainFailure    string `json:"chainFailure,omitempty"`    // fresh failure cause, both endpoints carry it
+	ChainHold       bool   `json:"chainHold,omitempty"`       // the outbound chain waits out this session's failed turn
 
 	// Group facts folded in at read time, never actor state. Color is a palette
 	// index, 1..8, and 0 means no group, which keeps omitempty honest.
@@ -588,6 +588,7 @@ func (a *sessionActor) buildInit() []byte {
 	return mustJSON(InitFrame{
 		Type:      FrameInit,
 		SessionID: a.key.sessionID,
+		PID:       a.inst.PID,
 		State:     a.serveState(),
 		Entries:   entries,
 		Cursor:    cursor,

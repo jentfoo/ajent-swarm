@@ -207,6 +207,45 @@ func newChainParkFleet(t *testing.T) (*Manager, *fleettest.Stub, *fleettest.Stub
 	return m, parent, child
 }
 
+// newBackoffActor builds a manager-connected actor that never dialed, over a
+// park store seeded with the given lines: the view is unseeded, standing in
+// for the reconnect wait a recreated session's parks land in. A short park
+// window lets the queue flush once the test connects the actor.
+func newBackoffActor(t *testing.T, lines ...string) (*sessionActor, *fleettest.Stub, *memParkStore) {
+	t.Helper()
+	const sid = "01PARKBACKOFF000000"
+	home := testutil.IsolateDir(t)
+	store := newMemParkStore()
+	for _, line := range lines {
+		_, err := store.SavePark(t.Context(), ParkedPrompt{SessionID: sid, Line: line, QueuedAt: time.Now()})
+		require.NoError(t, err)
+	}
+	f := fleettest.New(t, home, fleettest.Options{SessionID: sid, Token: "tok-backoff"})
+	f.SetSnapshot(ctl.State{
+		Session: ctl.Session{ID: f.SessionID()},
+		Model:   ctl.ModelState{Key: "anthropic/claude-test"},
+	})
+	first, second := stubEntries()
+	f.WriteTranscript(t, first, second)
+	inst := ctl.Instance{
+		SessionID: f.SessionID(), Token: "tok-backoff", PID: os.Getpid(), Socket: f.Path(),
+	}
+	m := New(Options{
+		Log:            testLogger(),
+		Discover:       func() ([]ctl.Instance, error) { return []ctl.Instance{inst}, nil },
+		PollInterval:   time.Hour, // the watch idles: the test goroutine drives the actor
+		BackoffBase:    testBackoff,
+		BackoffMax:     testBackoffHi,
+		ParkIdleWindow: 50 * time.Millisecond,
+		ParkStore:      store,
+	})
+	m.Start(t.Context())
+	t.Cleanup(m.Stop)
+	a := newSessionActor(m, inst)
+	t.Cleanup(a.closeConn)
+	return a, f, store
+}
+
 func TestParkPersistence(t *testing.T) {
 	t.Parallel()
 	t.Run("parked_lines_survive_restart", func(t *testing.T) {
@@ -595,5 +634,48 @@ func TestPark(t *testing.T) {
 		require.Eventually(t, func() bool { return len(submittedLines(child)) == 1 },
 			2*time.Second, testPoll)
 		assert.Equal(t, "queued prompt", submittedLines(child)[0])
+	})
+}
+
+func TestRestoreParks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rebind_during_backoff", func(t *testing.T) {
+		t.Parallel()
+		a, _, store := newBackoffActor(t, "later")
+		require.Nil(t, a.view) // never dialed: the reconnect backoff holds the actor
+
+		// a rebind's parks land while the actor still waits to connect, the
+		// recreate race the CI run hit; prepare arms the flush at connect
+		a.handle(msgRestoreParks{})
+		require.Len(t, a.parked, 1)
+		assert.Equal(t, "later", a.parked[0].params.Line)
+		assert.Nil(t, a.parkTimer) // nothing flushes while disconnected
+		assert.True(t, a.busyFloor.IsZero())
+		assert.Len(t, store.all(), 1) // the row stays until the line lands
+	})
+
+	t.Run("flush_after_reconnect", func(t *testing.T) {
+		t.Parallel()
+		a, f, store := newBackoffActor(t, "later")
+		a.handle(msgRestoreParks{}) // parks land during the backoff wait
+		require.Len(t, a.parked, 1)
+
+		// the dial lands: prepare raises the floor and re-arms the flush
+		require.True(t, a.tryConnect())
+		require.True(t, a.ready())
+		assert.False(t, a.busyFloor.IsZero())
+
+		// the test goroutine stands in as the actor, draining until the flush
+		require.Eventually(t, func() bool {
+			select {
+			case msg := <-a.mailbox:
+				a.handle(msg)
+			default:
+			}
+			return len(submittedLines(f)) == 1
+		}, 2*time.Second, testPoll)
+		assert.Equal(t, []string{"later"}, submittedLines(f))
+		assert.Empty(t, store.all()) // the delivered row never resubmits
 	})
 }

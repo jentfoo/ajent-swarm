@@ -42,6 +42,7 @@ function attentionRow(overrides: Partial<AttentionRow> & { sessionId: string }):
 
 let sessionsReply: SessionStatus[]
 let attentionReply: AttentionRow[]
+let savedReply: unknown[]
 let fetchSpy: ReturnType<typeof vi.fn>
 let groupPosts: { path: string; body: unknown }[]
 let groupCreates: { members: string[] }[]
@@ -65,6 +66,7 @@ describe('SessionsHome', () => {
     localStorage.clear()
     sessionsReply = [session()]
     attentionReply = []
+    savedReply = []
     groupPosts = []
     groupCreates = []
     fetchSpy = vi.fn((url: string | URL | Request, init?: RequestInit) => {
@@ -110,7 +112,7 @@ describe('SessionsHome', () => {
         return Promise.resolve(Response.json([]))
       }
       if (base === '/api/saved-sessions') {
-        return Promise.resolve(Response.json([]))
+        return Promise.resolve(Response.json(savedReply))
       }
       throw new Error(`unexpected fetch ${init?.method ?? 'GET'} ${base}`)
     })
@@ -521,6 +523,29 @@ describe('SessionsHome', () => {
     // custom path stays an explicit choice
     await user.selectOptions(screen.getByLabelText('Working directory'), '')
     expect(screen.getByLabelText('Directory path')).toBeInTheDocument()
+  })
+
+  it('stands the launch down for a newer-format recording', async () => {
+    sessionsReply = [session({ sessionId: '01A', workspace: '/repo/alpha' })]
+    savedReply = [
+      {
+        id: '01BLOCKED00000000',
+        target: '01BLOCKED00000000',
+        messages: 0,
+        updatedMs: 0,
+        blocked: true,
+      },
+    ]
+    renderHome()
+    const user = userEvent.setup()
+    await screen.findByText('alpha')
+
+    await user.click(screen.getByRole('button', { name: 'Launch session' }))
+    await user.type(screen.getByLabelText('Session id or name (optional)'), '01BLOCKED00000000')
+
+    // the saved row's fact names the refusal and holds the launch
+    expect(await screen.findByRole('alert')).toHaveTextContent('newer format')
+    expect(screen.getByRole('button', { name: 'Launch' })).toBeDisabled()
   })
 
   it('badges held seats and stays quiet on free ones', async () => {

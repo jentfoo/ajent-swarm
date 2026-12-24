@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,7 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jentfoo/ajent-swarm/pkg/auth"
-	"github.com/jentfoo/ajent-swarm/pkg/store"
 )
 
 func TestAuthHandlers(t *testing.T) {
@@ -108,18 +106,15 @@ func TestAuthHandlers(t *testing.T) {
 	})
 
 	t.Run("logout_revocation", func(t *testing.T) {
-		t.Run("failed_deletion_answers_500", func(t *testing.T) {
-			// the store only has to outlive the service constructor, closing it
-			// makes the handler's delete fail like a transient store fault
-			st, err := store.Open(filepath.Join(t.TempDir(), store.FileName))
-			require.NoError(t, err)
-			svc, err := auth.NewService(st)
-			require.NoError(t, err)
-			require.NoError(t, st.Close())
-
+		t.Run("failed_deletion_keeps_cookie", func(t *testing.T) {
+			svc, token := newLogoutSession(t)
 			srv := &apiServer{auth: svc}
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/logout", nil)
-			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: "some-token"})
+
+			// a canceled context fails the store delete like a transient fault
+			failedCtx, cancel := context.WithCancel(t.Context())
+			cancel()
+			req := httptest.NewRequestWithContext(failedCtx, http.MethodPost, "/api/auth/logout", nil)
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
 			rec := httptest.NewRecorder()
 			srv.handleLogout(rec, req)
 
@@ -128,10 +123,28 @@ func TestAuthHandlers(t *testing.T) {
 			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 			assert.Equal(t, codeInternalError, body.Error)
 
-			// the cookie still clears, the failure rides the status not the header
-			cleared := cookieFrom(rec.Result())
-			require.NotNil(t, cleared)
-			assert.Empty(t, cleared.Value)
+			// the credential is still valid, so the cookie must not clear and
+			// leave the device reading as signed out
+			assert.Empty(t, rec.Result().Cookies())
+			_, _, err := svc.Session(t.Context(), token)
+			require.NoError(t, err)
+		})
+
+		t.Run("successful_deletion_clears_cookie", func(t *testing.T) {
+			svc, token := newLogoutSession(t)
+			srv := &apiServer{auth: svc}
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/logout", nil)
+			req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: token})
+			rec := httptest.NewRecorder()
+			srv.handleLogout(rec, req)
+
+			assert.Equal(t, http.StatusNoContent, rec.Code)
+			cookies := rec.Result().Cookies()
+			require.Len(t, cookies, 1)
+			assert.Equal(t, -1, cookies[0].MaxAge)
+			_, _, err := svc.Session(t.Context(), token)
+			assert.ErrorIs(t, err, auth.ErrInvalidSession)
 		})
 
 		t.Run("missing_cookie_stays_204", func(t *testing.T) {
@@ -404,6 +417,17 @@ func bootstrapOnly(t *testing.T, client *http.Client, baseURL string) {
 	code, _ := callJSON[struct{}](t, client, baseURL, http.MethodPost, "/api/auth/bootstrap",
 		map[string]string{"password": "hunter2"})
 	require.Equal(t, http.StatusNoContent, code)
+}
+
+// newLogoutSession returns a bootstrapped service and a live session token.
+func newLogoutSession(t *testing.T) (*auth.Service, string) {
+	t.Helper()
+	svc := newTestService(t)
+	ctx := t.Context()
+	require.NoError(t, svc.SetPassword(ctx, "hunter2"))
+	token, err := svc.Login(ctx, "jent", "hunter2")
+	require.NoError(t, err)
+	return svc, token
 }
 
 // jsonRequest builds a request carrying v as a JSON body, content type included.

@@ -169,7 +169,7 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
         autoFocusDialogs={focused}
         onAnsweredLocally={(dialogId) => {
           dispatch({ type: 'dialogAnswered', dialogId })
-          acknowledgeDialog(sessionId, dialogId) // acting clears the queue row
+          acknowledgeDialog(sessionId, dialogId, state.pid) // acting clears the queue row
         }}
         onOutcomeDismissed={(dialogId) => dispatch({ type: 'outcomeDismissed', dialogId })}
       />
@@ -201,7 +201,7 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
           dispatch({ type: 'pendingSubmitted', pendingId, text: line })
           // Sending feedback counts as acting: the raised review row's
           // server turn end settles, a later turn will re-raise.
-          acknowledgeTurn(sessionId, submitTurnEnd(itemFor(sessionId)))
+          acknowledgeTurn(sessionId, submitTurnEnd(itemFor(sessionId, state.pid)))
         }}
         onSubmitFailed={(pendingId) => dispatch({ type: 'pendingFailed', pendingId })}
         onQueue={(line, pendingId) =>

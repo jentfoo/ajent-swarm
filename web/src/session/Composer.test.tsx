@@ -2038,6 +2038,32 @@ describe('Composer attachments', () => {
     expect(box.value).toBe('look at this while it uploads\n\n@/state/shot.png')
   })
 
+  it('holds both submit verbs until the upload lands', async () => {
+    const user = userEvent.setup()
+    const { fetchSpy, wire } = wireUploads()
+    vi.stubGlobal('fetch', fetchSpy)
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.type(box, 'look at this')
+    const file = new File(['png-bytes'], 'shot.png', { type: 'image/png' })
+    await user.upload(screen.getByTestId('attach-input'), file)
+
+    // a prompt never leaves before its references do: neither verb rides the
+    // wire while the upload holds, Enter included
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Queue prompt for the next idle point' }),
+    ).toBeDisabled()
+    await user.keyboard('{Enter}')
+    const submits = fetchSpy.mock.calls.filter(([url]) => /\/(submit|queue)$/.test(String(url)))
+    expect(submits).toHaveLength(0)
+
+    wire[0]!.resolve(Response.json({ path: '/state/shot.png' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled())
+    expect(box.value).toContain('@/state/shot.png')
+  })
+
   it('recall_prefill_mid_upload_survives', async () => {
     const user = userEvent.setup()
     const { fetchSpy, wire } = wireUploads()

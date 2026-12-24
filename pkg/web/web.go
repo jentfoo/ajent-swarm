@@ -23,6 +23,9 @@ const indexHTML = "index.html"
 // name means those responses can cache forever and never need revalidation.
 const assetsDir = "assets/"
 
+// assetsRoot is the bare assets directory, a request for it is never a route.
+const assetsRoot = "assets"
+
 // The two cache classes: only /assets/ caches long-term, everything else
 // must revalidate on every load so an upgraded binary wins on the next visit.
 const (
@@ -59,6 +62,9 @@ func Handler() http.Handler {
 		}
 
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		// fingerprinted names are never routes, so an assets/ miss stays a
+		// visible 404 rather than serving the document
+		isAsset := name == assetsRoot || strings.HasPrefix(name, assetsDir)
 		if name == "" || name == indexHTML {
 			// the root and a direct /index.html are document responses too
 			serveDocument(w, r, sub, docETag)
@@ -66,12 +72,8 @@ func Handler() http.Handler {
 		}
 		f, err := sub.Open(name)
 		if err != nil {
-			// fingerprinted names are never routes, an assets/ miss stays a
-			// visible 404 rather than serving the document
-			if path.Ext(name) != "" || strings.HasPrefix(name, assetsDir) {
-				// no negative caching: a rebuilt asset must apply at once
-				w.Header().Set("Cache-Control", cacheRevalidate)
-				http.NotFound(w, r)
+			if isAsset || path.Ext(name) != "" {
+				serveNotFound(w, r)
 				return
 			}
 			serveDocument(w, r, sub, docETag)
@@ -81,6 +83,10 @@ func Handler() http.Handler {
 
 		fi, err := f.Stat()
 		if err == nil && fi.IsDir() {
+			if isAsset {
+				serveNotFound(w, r)
+				return
+			}
 			// directory hits are SPA routes in disguise (e.g. /sessions/)
 			serveDocument(w, r, sub, docETag)
 			return
@@ -89,7 +95,7 @@ func Handler() http.Handler {
 		// validators track the cache class: a matching If-None-Match yields a
 		// 304, fingerprinted assets cache forever and never revalidate
 		cache := cacheRevalidate
-		if strings.HasPrefix(name, assetsDir) {
+		if isAsset {
 			cache = cacheImmutable
 		} else if etag, ok := etags[name]; ok {
 			w.Header().Set("ETag", etag)
@@ -98,6 +104,13 @@ func Handler() http.Handler {
 		content := f.(io.ReadSeeker)
 		http.ServeContent(w, r, path.Base(name), time.Time{}, content)
 	})
+}
+
+// serveNotFound answers a visible 404. No negative caching, so a rebuilt
+// asset applies at once.
+func serveNotFound(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", cacheRevalidate)
+	http.NotFound(w, r)
 }
 
 // serveDocument serves the SPA document with its content security policy and
@@ -118,7 +131,7 @@ func serveDocument(w http.ResponseWriter, r *http.Request, fsys fs.FS, etag stri
 }
 
 // fileETags maps every non-asset file in fsys to the strong etag of its
-// bytes; fingerprinted assets never revalidate and carry none. Panics for a
+// bytes. Fingerprinted assets never revalidate and carry none. Panics for a
 // broken embed, like the dist check in Handler.
 func fileETags(fsys fs.FS) map[string]string {
 	out := make(map[string]string)

@@ -16,13 +16,16 @@ function chainCandidate(parentId: string, s: SessionStatus): boolean {
 }
 
 // chainableSessions derives the sessions a chain from parentId may deliver
-// into: every candidate except one already taking a delivery and one whose
-// link would close a loop behind the parent. Mirrors CreateChain's conflict
-// and cycle checks, keep in step.
+// into: every candidate except one already taking a live delivery and one
+// whose link would close a loop behind the parent. Mirrors CreateChain's
+// conflict and cycle checks, keep in step.
 export function chainableSessions(sessions: SessionStatus[], parentId: string): SessionStatus[] {
   // one live delivery per session, so the inbound fold is both the occupied
-  // fact and the edge the cycle walk climbs
-  const inbound = new Map(sessions.map((s) => [s.sessionId, s.chainedOn]))
+  // fact and the edge the cycle walk climbs. A failed inbound link keeps its
+  // fold for the notice window while the registry treats it as dead.
+  const inbound = new Map(
+    sessions.map((s) => [s.sessionId, s.chainedOnFailed ? undefined : s.chainedOn]),
+  )
   return sessions.filter(
     (s) =>
       chainCandidate(parentId, s) &&

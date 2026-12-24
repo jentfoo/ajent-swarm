@@ -25,12 +25,17 @@ describe('applierReducer init', () => {
     const reply = messageEntry('01B', '01A', 'assistant', 'hi there')
     const state = snap({ head: '01B' })
 
-    let s = apply(initialSessionState(), { type: 'init', frame: initFrame(state, [root, reply]) })
+    let s = apply(initialSessionState(), {
+      type: 'init',
+      // the init names its serving instance, twin acks key on it
+      frame: { ...initFrame(state, [root, reply]), pid: 4242 },
+    })
     expect(s.entries.size).toBe(2)
     expect(s.chain.ids).toEqual(['01A', '01B'])
     expect(s.chain.rooted).toBe(true)
     expect(s.snapshot.head).toBe('01B')
     expect(s.seq).toBe(0)
+    expect(s.pid).toBe(4242)
 
     // An event below a later watermark still applies after init: the
     // subscription forwards only post-attach events.
@@ -407,6 +412,30 @@ describe('applierReducer queue rows', () => {
     // the reply was lost after the park landed: the flush still names the row
     s = apply(s, ev('queued', 1, { rows: [{ id: 'q1', text: 'run the tests' }] }))
     expect(s.pendings[0].state).toBe('queued')
+  })
+
+  it('recalled park drops its server row at once', () => {
+    // a park this client holds no optimistic row for reads off the server's
+    // park list, and parks spend no event number that would clear it
+    let s = apply(initialSessionState(), {
+      type: 'snapshot',
+      state: snap({
+        parkedRows: [
+          { id: 'q9', text: 'from another device' },
+          { id: 'q8', text: 'older' },
+        ],
+      }),
+    })
+    s = apply(s, { type: 'pendingRecalled', pendingId: 'q9' })
+    expect(s.snapshot.parkedRows).toEqual([{ id: 'q8', text: 'older' }])
+
+    // the optimistic shape retires the same way, beside its chip
+    s = apply(s, { type: 'pendingSubmitted', pendingId: 'q1', text: 'mine', parked: true })
+    s = apply(s, { type: 'pendingRecalled', pendingId: 'q1' })
+    expect(s.pendings[0].state).toBe('dropped')
+
+    // nothing left to retire: a replay returns the same state
+    expect(apply(s, { type: 'pendingRecalled', pendingId: 'q1' })).toBe(s)
   })
 })
 

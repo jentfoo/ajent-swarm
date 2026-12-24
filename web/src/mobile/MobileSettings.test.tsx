@@ -191,4 +191,26 @@ describe('MobileSettings', () => {
       expect(screen.queryByText('you')).not.toBeInTheDocument()
     })
   })
+
+  it('keeps the account and says why when sign-out is refused', async () => {
+    const fetchSpy = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+      if (path === '/api/settings') return Response.json({ titleModel: '' })
+      if (path === '/api/models/options') return Response.json(REGISTRY)
+      if (path === '/api/auth/logout' && init?.method === 'POST') {
+        return Response.json({ error: 'internal_error' }, { status: 500 })
+      }
+      return Response.json([])
+    })
+    vi.stubGlobal('fetch', fetchSpy)
+
+    renderSettings()
+    expect(await screen.findByText('you')).toBeInTheDocument()
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Sign out' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The service hit an internal error.')
+    expect(screen.getByText('you')).toBeInTheDocument()
+  })
 })

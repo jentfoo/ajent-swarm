@@ -67,6 +67,9 @@ const maxDialogAcksPerSession = 50
 // log once and leave the cache empty: every item reads unacknowledged until a
 // write-through lands, so nothing settles silently wrong.
 func (m *Manager) loadAcks(ctx context.Context) {
+	m.ackWriteMu.Lock()
+	defer m.ackWriteMu.Unlock()
+
 	wctx, cancel := context.WithTimeout(ctx, storeWriteWait)
 	defer cancel()
 	dialogs, err := m.ackStore.DialogAcks(wctx)
@@ -103,6 +106,9 @@ func (m *Manager) AckDialog(ctx context.Context, sessionID string, pid int, dial
 		return ErrNoAckStore
 	}
 
+	m.ackWriteMu.Lock()
+	defer m.ackWriteMu.Unlock()
+
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeWriteWait)
 	defer cancel()
 	now := time.Now()
@@ -114,6 +120,23 @@ func (m *Manager) AckDialog(ctx context.Context, sessionID string, pid int, dial
 	m.pruneDialogAcksLocked(sessionID)
 	m.mu.Unlock()
 	return nil
+}
+
+// moveDialogAcksLocked rekeys a session's cached acknowledgments onto its
+// recreated id, like the store's RebindSession, then prunes to the per-session
+// bound. mu must be held.
+func (m *Manager) moveDialogAcksLocked(oldID, newID string) {
+	for _, key := range bulk.MapKeysSlice(m.dialogAcks) {
+		if key.sessionID != oldID {
+			continue
+		}
+		at := m.dialogAcks[key]
+		delete(m.dialogAcks, key)
+		key.sessionID = newID
+		// a colliding row gives way, as the store's move does
+		m.dialogAcks[key] = at
+	}
+	m.pruneDialogAcksLocked(newID)
 }
 
 // pruneDialogAcksLocked drops a session's oldest cached acknowledgments past
@@ -146,6 +169,9 @@ func (m *Manager) AckTurn(ctx context.Context, sessionID string, turnEnd int64) 
 	if m.ackStore == nil {
 		return ErrNoAckStore
 	}
+
+	m.ackWriteMu.Lock()
+	defer m.ackWriteMu.Unlock()
 
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeWriteWait)
 	defer cancel()

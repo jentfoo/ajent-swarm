@@ -53,6 +53,27 @@ func TestWriter(t *testing.T) {
 		assert.NoFileExists(t, path+".1")
 	})
 
+	t.Run("writer_zero_backups_drops_content", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "swarm.log")
+		require.NoError(t, os.WriteFile(path, []byte("live"), 0o600))
+		require.NoError(t, os.WriteFile(path+".1", []byte("stale"), 0o600))
+		require.NoError(t, os.WriteFile(path+".3", []byte("older"), 0o600))
+
+		w, err := NewWriter(path, 10, 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = w.Close() })
+
+		_, err = w.Write([]byte(strings.Repeat("x", 10)))
+		require.NoError(t, err)
+
+		// the over-cap bytes drop in place and no archive survives the cap
+		live, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, strings.Repeat("x", 10), string(live))
+		assert.NoFileExists(t, path+".1")
+		assert.NoFileExists(t, path+".3")
+	})
+
 	t.Run("write_after_close", func(t *testing.T) {
 		w, err := NewWriter(filepath.Join(t.TempDir(), "swarm.log"), 10, 1)
 		require.NoError(t, err)
@@ -162,11 +183,12 @@ func TestWriter(t *testing.T) {
 	t.Run("writer_recovers_after_failed_rename", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "swarm.log")
-		// a directory parked at path.1 blocks renaming the live file onto it,
-		// with no archive slots to shift first
+		// a non-empty directory parked at path.1 blocks renaming the live file
+		// onto it, an empty one would be dropped as the oldest archive slot
 		require.NoError(t, os.Mkdir(path+".1", 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(path+".1", "keeper"), []byte("x"), 0o600))
 
-		w, err := NewWriter(path, 10, 0)
+		w, err := NewWriter(path, 10, 1)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 
@@ -185,7 +207,7 @@ func TestWriter(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, blocked.IsDir())
 
-		require.NoError(t, os.Remove(path+".1"))
+		require.NoError(t, os.RemoveAll(path+".1"))
 		_, err = w.Write([]byte(line))
 		require.NoError(t, err)
 
@@ -201,7 +223,7 @@ func TestWriter(t *testing.T) {
 	t.Run("writer_recovers_when_reopen_fails", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "swarm.log")
-		w, err := NewWriter(path, 10, 0)
+		w, err := NewWriter(path, 10, 1)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 
@@ -236,7 +258,7 @@ func TestWriter(t *testing.T) {
 	t.Run("close_while_unhealthy", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "swarm.log")
-		w, err := NewWriter(path, 10, 0)
+		w, err := NewWriter(path, 10, 1)
 		require.NoError(t, err)
 
 		var reports bytes.Buffer
@@ -258,12 +280,14 @@ func TestWriter(t *testing.T) {
 	t.Run("failure_reported_once_per_condition", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "swarm.log")
-		w, err := NewWriter(path, 10, 0)
+		w, err := NewWriter(path, 10, 1)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = w.Close() })
 
 		line := strings.Repeat("e", 16) + "\n"
+		// a non-empty blocker survives the oldest-slot drop and jams the shift
 		require.NoError(t, os.Mkdir(path+".1", 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(path+".1", "keeper"), []byte("x"), 0o600))
 		for i := 0; i < 2; i++ {
 			_, err = w.Write([]byte(line))
 			require.NoError(t, err)
@@ -273,11 +297,12 @@ func TestWriter(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(string(live), "logrotate:"))
 
 		// a successful rotation re-arms reporting for the next failure
-		require.NoError(t, os.Remove(path+".1"))
+		require.NoError(t, os.RemoveAll(path+".1"))
 		_, err = w.Write([]byte(line))
 		require.NoError(t, err)
 		require.NoError(t, os.Remove(path+".1"))
 		require.NoError(t, os.Mkdir(path+".1", 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(path+".1", "keeper"), []byte("x"), 0o600))
 		_, err = w.Write([]byte(line))
 		require.NoError(t, err)
 
@@ -489,8 +514,7 @@ func TestTruncateRotate(t *testing.T) {
 		got, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Empty(t, got)
-		stale, err := os.ReadFile(path + ".1")
-		require.NoError(t, err)
-		assert.Equal(t, "stale", string(stale))
+		// zero slots still prunes, the archive cap holds for copytruncate too
+		assert.NoFileExists(t, path+".1")
 	})
 }

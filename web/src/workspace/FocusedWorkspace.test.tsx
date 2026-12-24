@@ -1458,7 +1458,7 @@ describe('FocusedWorkspace', () => {
     )
     renderFocused()
 
-    // the cursor waits on the viewed session's row, not the rail's first; the
+    // the cursor waits on the viewed session's row, not the rail's first. The
     // hosted dialog session's header repeats its name, so the wait reads the
     // rows instead of the text
     await waitFor(() => expect(railRows()).toHaveLength(3))

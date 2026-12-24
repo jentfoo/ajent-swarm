@@ -11,9 +11,21 @@ import { reportLaunchGroup } from './reportLaunchGroup'
 const blockedResumeCopy = 'Recorded in a newer format, so this session cannot be resumed.'
 
 // blockedResumeReason explains a refused resume, empty when one may proceed.
-// Surfaces render it in place of the action; resume() refuses the same way.
+// Surfaces render it in place of the action, and resume() refuses the same way.
 export function blockedResumeReason(row: Pick<SavedSession, 'blocked'>): string {
   return row.blocked ? blockedResumeCopy : ''
+}
+
+// blockedTarget reads the saved listing for a target the caller could not
+// vouch for, so a newer-format recording refuses with its reason instead of
+// a late launch error. An unreadable listing defers to the launch's pre-check.
+async function blockedTarget(target: string): Promise<boolean> {
+  try {
+    const rows = await fleet.saved()
+    return rows.find((r) => r.id === target || r.target === target)?.blocked === true
+  } catch {
+    return false
+  }
 }
 
 // ResumeOptions are the launch options a manual resume passes back, so the
@@ -65,6 +77,10 @@ export function useResume(onResumed?: (sessionId: string) => void | Promise<void
       setResumingId(target)
       setError('')
       try {
+        if (options?.blocked === undefined && (await blockedTarget(target))) {
+          setError(blockedResumeCopy)
+          return
+        }
         // blocked is the refusal flag, never a launch field: the request keeps
         // the strict launch shape
         const { model, commandPrefix } = options ?? {}

@@ -1199,41 +1199,68 @@ func TestRecoveryNamedRecreate(t *testing.T) {
 
 func TestRebindSessionAcks(t *testing.T) {
 	t.Parallel()
-	m := New(Options{
-		Log:           testLogger(),
-		Discover:      func() ([]ctl.Instance, error) { return nil, nil },
-		RecoveryStore: newMemRecoveryStore(),
+	newManager := func() *Manager {
+		return New(Options{
+			Log:           testLogger(),
+			Discover:      func() ([]ctl.Instance, error) { return nil, nil },
+			RecoveryStore: newMemRecoveryStore(),
+		})
+	}
+
+	t.Run("merged_ledger_prunes_to_bound", func(t *testing.T) {
+		m := newManager()
+		m.mu.Lock()
+		for i := range maxDialogAcksPerSession + 10 {
+			m.dialogAcks[dialogAckKey{"01OLD", 7, uint64(i + 1)}] = int64(1_000 + i)
+		}
+		for i := range maxDialogAcksPerSession - 5 {
+			m.dialogAcks[dialogAckKey{"01NEW", 9, uint64(i + 1)}] = int64(5_000 + i)
+		}
+		m.turnAcks["01OLD"] = 900
+		m.mu.Unlock()
+
+		require.NoError(t, m.rebindSession(t.Context(), "01OLD", "01NEW"))
+
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		assert.Len(t, m.dialogAcks, maxDialogAcksPerSession)
+		_, kept := m.dialogAcks[dialogAckKey{"01NEW", 9, 1}]
+		assert.True(t, kept) // the session's own acks all survive
+		_, kept = m.dialogAcks[dialogAckKey{"01NEW", 7, 60}]
+		assert.True(t, kept) // the old ledger's newest join the merged set
+		_, kept = m.dialogAcks[dialogAckKey{"01NEW", 7, 55}]
+		assert.False(t, kept) // ...down to the bound
+		_, kept = m.dialogAcks[dialogAckKey{"01NEW", 7, 1}]
+		assert.False(t, kept) // the merged oldest drop
+		for key := range m.dialogAcks {
+			assert.Equal(t, "01NEW", key.sessionID)
+		}
+		assert.Equal(t, int64(1_059), m.dialogAcks[dialogAckKey{"01NEW", 7, 60}]) // the stamp moves with the key
+		assert.Equal(t, int64(900), m.turnAcks["01NEW"])
+		assert.NotContains(t, m.turnAcks, "01OLD")
 	})
 
-	m.mu.Lock()
-	for i := range maxDialogAcksPerSession + 10 {
-		m.dialogAcks[dialogAckKey{"01OLD", 7, uint64(i + 1)}] = int64(1_000 + i)
-	}
-	for i := range maxDialogAcksPerSession - 5 {
-		m.dialogAcks[dialogAckKey{"01NEW", 9, uint64(i + 1)}] = int64(5_000 + i)
-	}
-	m.turnAcks["01OLD"] = 900
-	m.mu.Unlock()
+	t.Run("repeated_rebinds_stay_bounded", func(t *testing.T) {
+		m := newManager()
+		for step, pair := range [][2]string{{"01A", "01B"}, {"01B", "01C"}, {"01C", "01D"}} {
+			m.mu.Lock()
+			for i := range maxDialogAcksPerSession {
+				at := int64(step*2*maxDialogAcksPerSession + i)
+				m.dialogAcks[dialogAckKey{pair[0], 7, uint64(i + 1)}] = at
+				m.dialogAcks[dialogAckKey{pair[1], 8, uint64(i + 101)}] = at + 1
+			}
+			m.mu.Unlock()
+			require.NoError(t, m.rebindSession(t.Context(), pair[0], pair[1]))
 
-	require.NoError(t, m.rebindSession(t.Context(), "01OLD", "01NEW"))
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	assert.Len(t, m.dialogAcks, maxDialogAcksPerSession)
-	_, kept := m.dialogAcks[dialogAckKey{"01NEW", 9, 1}]
-	assert.True(t, kept) // the session's own acks all survive
-	_, kept = m.dialogAcks[dialogAckKey{"01NEW", 7, 60}]
-	assert.True(t, kept) // the old ledger's newest join the merged set
-	_, kept = m.dialogAcks[dialogAckKey{"01NEW", 7, 55}]
-	assert.False(t, kept) // ...down to the bound
-	_, kept = m.dialogAcks[dialogAckKey{"01NEW", 7, 1}]
-	assert.False(t, kept) // the merged oldest drop
-	for key := range m.dialogAcks {
-		assert.Equal(t, "01NEW", key.sessionID)
-	}
-	assert.Equal(t, int64(1_059), m.dialogAcks[dialogAckKey{"01NEW", 7, 60}]) // the stamp moves with the key
-	assert.Equal(t, int64(900), m.turnAcks["01NEW"])
-	assert.NotContains(t, m.turnAcks, "01OLD")
+			// each hop merges two full ledgers, the bound must hold every time
+			m.mu.Lock()
+			assert.Len(t, m.dialogAcks, maxDialogAcksPerSession)
+			for key := range m.dialogAcks {
+				assert.Equal(t, pair[1], key.sessionID)
+			}
+			m.mu.Unlock()
+		}
+	})
 }
 
 // TestRecoveryIntegration resumes a real ajent session across a simulated

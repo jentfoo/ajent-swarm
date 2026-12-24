@@ -22,17 +22,18 @@ export function instanceKey(sessionId: string, pid?: number): string {
   return `${sessionId}:${pid ?? 0}`
 }
 
-// attentionItemFor resolves one listing row's digest item: the instance's
-// own row when the listing knows its pid, else the session's first row while
-// the digest lags behind a restart.
+// attentionItemFor resolves one listing row's digest item. A known pid must
+// match its own instance, so twins never borrow each other's attention while
+// the digest lags a restart. Without a pid the session's first row stands in.
 export function attentionItemFor(
   items: readonly AttentionItem[],
   sessionId: string,
   pid?: number,
 ): AttentionItem | undefined {
-  const own =
-    pid !== undefined ? items.find((i) => i.sessionId === sessionId && i.pid === pid) : undefined
-  return own ?? items.find((i) => i.sessionId === sessionId)
+  if (pid !== undefined) {
+    return items.find((i) => i.sessionId === sessionId && i.pid === pid)
+  }
+  return items.find((i) => i.sessionId === sessionId)
 }
 
 // isActionable marks the attention kinds a check-off can settle.
@@ -54,8 +55,9 @@ export interface AttentionItem {
   oneshot?: boolean // a one-shot (cli prompted) run
   // chain facts verbatim from the digest, ids only: one id per role so a
   // session chained in both directions keeps both links addressable
-  chainedOn?: string // a live chain delivers into this session: the parent id
+  chainedOn?: string // a chain delivers into this session: the parent id
   chainedOnId?: string // that link's chain id
+  chainedOnFailed?: boolean // that inbound link failed inside its notice window
   deliveringTo?: string // a live chain this session feeds: the child id
   deliveringId?: string // that link's chain id
   chainFailure?: string // fresh failure cause, both endpoints carry it
@@ -86,6 +88,7 @@ export function deriveItem(row: AttentionRow): AttentionItem {
     oneshot: row.oneshot,
     chainedOn: row.chainedOn,
     chainedOnId: row.chainedOnId,
+    chainedOnFailed: row.chainedOnFailed,
     deliveringTo: row.deliveringTo,
     deliveringId: row.deliveringId,
     chainFailure: row.chainFailure,

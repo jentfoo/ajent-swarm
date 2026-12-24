@@ -71,7 +71,7 @@ export class SwarmStream {
   private socketStateValue: SocketState = 'closed'
   private connListeners = new Set<() => void>()
 
-  // session -> callback -> live registrations; a session stays subscribed
+  // session -> callback -> live registrations, a session stays subscribed
   // while any registration remains
   private listeners = new Map<string, Map<FrameListener, number>>()
   private noticeListeners = new Set<FrameListener>()

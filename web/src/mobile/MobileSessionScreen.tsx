@@ -197,7 +197,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         ended={ended.show}
         onAnsweredLocally={(dialogId) => {
           dispatch({ type: 'dialogAnswered', dialogId })
-          acknowledgeDialog(sessionId, dialogId)
+          acknowledgeDialog(sessionId, dialogId, state.pid)
         }}
         onOutcomeDismissed={(dialogId) => dispatch({ type: 'outcomeDismissed', dialogId })}
       />
@@ -230,7 +230,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
           onSubmit={(line, pendingId) => {
             dispatch({ type: 'pendingSubmitted', pendingId, text: line })
             // the raised review row's server turn end settles, a later turn re-raises
-            acknowledgeTurn(sessionId, submitTurnEnd(itemFor(sessionId)))
+            acknowledgeTurn(sessionId, submitTurnEnd(itemFor(sessionId, state.pid)))
           }}
           onSubmitFailed={(pendingId) => dispatch({ type: 'pendingFailed', pendingId })}
           onQueue={(line, pendingId) =>

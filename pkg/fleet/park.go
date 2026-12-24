@@ -112,12 +112,12 @@ func (a *sessionActor) handleParkRecall(msg msgParkRecall) {
 		msg.reply <- cmdParkRecall{err: notReady()}
 		return
 	}
-	idx := -1
-	if msg.pendingID == "" {
-		idx = len(a.parked) - 1
-	} else {
-		for i := len(a.parked) - 1; i >= 0; i-- { // newest match, like the idless form
-			if a.parked[i].params.PendingID == msg.pendingID {
+	idx := len(a.parked) - 1 // the newest park by default
+	if msg.pendingID != "" {
+		// the newest match, like the idless form, in case a client reuses an id
+		idx = -1
+		for i, park := range slices.Backward(a.parked) {
+			if park.params.PendingID == msg.pendingID {
 				idx = i
 				break
 			}
@@ -143,7 +143,8 @@ func (a *sessionActor) modelProvider() string {
 
 // schedulePark arms the flush timer off the parked lines' quiet target: the
 // oldest park, the provider's busy moment or a release or reconnect floor,
-// whichever is latest, plus the window. Only the actor goroutine calls this.
+// whichever is latest, plus the window. Only the actor goroutine calls this,
+// always with a seeded view: a disconnected actor defers to prepare's arm.
 func (a *sessionActor) schedulePark() {
 	if a.parkTimer != nil {
 		a.parkTimer.Stop()
@@ -291,9 +292,14 @@ func (a *sessionActor) restoreParks() {
 	a.log.Info("parked prompts restored", "session", a.key.sessionID, "count", len(rows))
 }
 
-// handleRestoreParks applies a rebind's moved parks onto a live actor.
+// handleRestoreParks applies a rebind's moved parks onto a live actor. A
+// still-connecting actor holds them in memory: prepare raises the floor and
+// arms the flush once the view exists.
 func (a *sessionActor) handleRestoreParks() {
 	a.restoreParks()
+	if !a.ready() {
+		return
+	}
 	if len(a.parked) > 0 {
 		a.busyFloor = time.Now()
 	}

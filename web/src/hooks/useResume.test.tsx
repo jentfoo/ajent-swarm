@@ -69,6 +69,8 @@ describe('useResume', () => {
         if (path === '/api/me') {
           return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
         }
+        // the caller passed no blocked fact, so the target is looked up first
+        if (path === '/api/saved-sessions') return Response.json([])
         if (path === '/api/sessions' && init?.method === 'POST') {
           launches.push(JSON.parse(String(init.body)))
           return Response.json({ sessionId: '01R', pid: 7 })
@@ -204,6 +206,38 @@ describe('useResume', () => {
     renderHarness()
 
     await user.click(screen.getByRole('button', { name: 'resume blocked' }))
+
+    expect(await screen.findByTestId('error')).toHaveTextContent('newer format')
+    expect(screen.getByTestId('path')).toHaveTextContent('/')
+    expect(launches).toEqual([])
+  })
+
+  it('looks up an unvouched target in the saved listing', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const path = String(url)
+        if (path === '/api/me') {
+          return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+        }
+        if (path === '/api/saved-sessions') {
+          return Response.json([
+            { id: '01T', target: '01T', messages: 0, updatedMs: 0, blocked: true },
+          ])
+        }
+        if (path === '/api/sessions' && init?.method === 'POST') {
+          launches.push(JSON.parse(String(init.body)))
+          return Response.json({ sessionId: '01R', pid: 7 })
+        }
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderHarness()
+
+    // no blocked fact rides the call, the listing decides before any launch
+    await user.click(screen.getByRole('button', { name: 'resume' }))
 
     expect(await screen.findByTestId('error')).toHaveTextContent('newer format')
     expect(screen.getByTestId('path')).toHaveTextContent('/')

@@ -178,7 +178,7 @@ describe('SwarmStream subscriptions', () => {
     un1() // full teardown: exactly one unsubscribe on the wire
     expect(JSON.parse(ws.sent[1])).toEqual({ type: 'unsubscribe', sessionId: 's1' })
 
-    // a fresh view of the same callback joins again; the retired cleanups
+    // a fresh view of the same callback joins again, and the retired cleanups
     // must not disturb the new registration
     const un3 = stream.subscribe('s1', onFrame)
     expect(ws.sent[2]).toEqual(JSON.stringify({ type: 'subscribe', sessionId: 's1' }))

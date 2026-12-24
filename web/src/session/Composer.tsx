@@ -170,9 +170,10 @@ export function Composer({
   // uploads tracks the running batch's chips, a mid-batch join appends to
   // them, the next batch replaces them
   const [uploads, setUploads] = useState<UploadItem[]>([])
-  // attaching flags a batch on the wire for the paperclip, attachingRef is
-  // the synchronous flag: the picker, a paste and a drop all reach attach
-  // before the state could re-render, a mid-batch call joins the queue
+  // attaching flags a batch on the wire for the paperclip and stands Send
+  // and Queue down, so a prompt never leaves before its references land;
+  // attachingRef is the synchronous flag: the picker, a paste and a drop all
+  // reach attach before the state could re-render, a mid-batch call joins the queue
   const [attaching, setAttaching] = useState(false)
   const attachingRef = useRef(false)
   // removedUploads drops a queued chip before its turn: the pool reads it when
@@ -244,7 +245,7 @@ export function Composer({
   const excluded = kind === 'shell-excluded'
   const shell = excluded || kind === 'shell'
 
-  const sendPress = useSubmitPress(areaRef, line === '', disabled)
+  const sendPress = useSubmitPress(areaRef, line === '', disabled || attaching)
 
   // submitLine lands one draft line through its verb's endpoint: prompts mint
   // the client pendingId that paints an optimistic row, slash and shell lines
@@ -259,7 +260,7 @@ export function Composer({
       failureText: string,
     ) => {
       const trimmed = draft.trim()
-      if (trimmed === '' || disabled) return
+      if (trimmed === '' || disabled || attachingRef.current) return
       if (inFlight.current[verb].has(trimmed)) return
       // Shell runs and slash commands commit no message entry, so only
       // prompts paint an optimistic row, classification matches ajent's

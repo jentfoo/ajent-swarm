@@ -134,7 +134,7 @@ function renderWhen(
 
 // formatSlot renders one fire time for a human scanning a schedule: weekday,
 // short date and clock time. A daily job's zone is passed through so its
-// preview reads the wall clock the job itself schedules in; a zone the runtime
+// preview reads the wall clock the job itself schedules in. A zone the runtime
 // cannot format in falls back to the viewer's zone, never a crash.
 export function formatSlot(iso: string | null | undefined, tz?: string): string {
   const zone = usableZone(tz)

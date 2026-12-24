@@ -651,6 +651,8 @@ func TestJobs(t *testing.T) {
 		mk(RunOK, base.Add(time.Hour))
 		mk(RunOK, base.Add(2*time.Hour))
 		live := mk(RunRunning, base.Add(3*time.Hour))
+		// a status this binary does not know (a newer one wrote it) is never touched
+		unknown := mk("paused", base.Add(-4*time.Hour))
 
 		// the age prune takes only terminal rows, however old the live ones are
 		n, err := st.PruneRuns(ctx, base, 0)
@@ -665,25 +667,27 @@ func TestJobs(t *testing.T) {
 
 		runs, err := st.Runs(ctx, jobID, 100)
 		require.NoError(t, err)
-		require.Len(t, runs, 4)
-		assert.Equal(t, RunRunning, runs[0].Status) // the newest row, still live
-		assert.Nil(t, runs[0].FinishedAt)
-		assert.Equal(t, RunOK, runs[1].Status)
-		assert.Equal(t, RunAwaitingInput, runs[2].Status)
-		assert.Equal(t, RunRunning, runs[3].Status)
+		require.Len(t, runs, 5)
+		// newest row first by id, so the late-seeded unknown status leads
+		assert.Equal(t, "paused", runs[0].Status)
+		assert.Equal(t, RunRunning, runs[1].Status) // still live
+		assert.Nil(t, runs[1].FinishedAt)
+		assert.Equal(t, RunOK, runs[2].Status) // the one terminal row the cap kept
+		assert.Equal(t, RunAwaitingInput, runs[3].Status)
+		assert.Equal(t, RunRunning, runs[4].Status)
 
 		// the surviving live rows still count: skip-if-running refuses a new fire
 		_, err = st.BeginManualRun(ctx, jobID, true, 10, Run{JobID: &jobID,
 			Trigger: TriggerSchedule, Status: RunRunning, StartedAt: base.Add(4 * time.Hour)})
 		require.ErrorIs(t, err, ErrLiveRun)
 
-		// a later sweep still cannot take the live rows
+		// a later sweep still cannot take the live or unknown rows
 		n, err = st.PruneRuns(ctx, base.Add(4*time.Hour), 0)
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), n)
 
 		// the watchers keep writing until their terminal outcome lands
-		for _, runID := range []int64{running, awaiting, live} {
+		for _, runID := range []int64{running, awaiting, live, unknown} {
 			run, err := st.RunByID(ctx, runID)
 			require.NoError(t, err)
 			fin := base.Add(5 * time.Hour)
@@ -695,7 +699,7 @@ func TestJobs(t *testing.T) {
 		// settled rows are retention's to take again
 		n, err = st.PruneRuns(ctx, base.Add(6*time.Hour), 0)
 		require.NoError(t, err)
-		assert.Equal(t, int64(3), n)
+		assert.Equal(t, int64(4), n)
 		runs, err = st.Runs(ctx, jobID, 100)
 		require.NoError(t, err)
 		assert.Empty(t, runs)
@@ -745,5 +749,58 @@ func TestJobs(t *testing.T) {
 		got, err = st.RunByID(ctx, runID)
 		require.NoError(t, err)
 		assert.Nil(t, got.FinishedAt)
+
+		// a terminal update without a finish stamps the start, so a watcher that
+		// forgets the stamp still leaves a complete row
+		run.Status = RunFailed
+		require.NoError(t, st.UpdateRun(ctx, run))
+		got, err = st.RunByID(ctx, runID)
+		require.NoError(t, err)
+		require.NotNil(t, got.FinishedAt)
+		assert.True(t, got.FinishedAt.Equal(started))
+	})
+}
+
+func TestBackfillTerminalFinishes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("stamps_only_unfinished_terminal", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		id, err := st.CreateJob(ctx, sampleJob("backfill"))
+		require.NoError(t, err)
+		jobID := id
+		started := time.Unix(1000, 0)
+		for _, status := range []string{RunOK, RunFailed, RunTimeout, RunSkipped, RunRunning} {
+			_, err := st.BeginManualRun(ctx, jobID, false, 10, Run{JobID: &jobID,
+				Trigger: TriggerSchedule, Status: status, StartedAt: started})
+			require.NoError(t, err)
+		}
+		// age every terminal row back to the pre-stamp shape by hand
+		_, err = st.db.ExecContext(ctx, `UPDATE runs SET finished_at = 0
+			WHERE `+terminalRunFilter)
+		require.NoError(t, err)
+
+		n, err := st.BackfillTerminalFinishes(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, int64(4), n)
+
+		// a second pass finds nothing left to do
+		n, err = st.BackfillTerminalFinishes(ctx)
+		require.NoError(t, err)
+		assert.Zero(t, n)
+
+		runs, err := st.Runs(ctx, jobID, 100)
+		require.NoError(t, err)
+		require.Len(t, runs, 5)
+		for _, run := range runs {
+			if run.Status == RunRunning {
+				assert.Nil(t, run.FinishedAt)
+				continue
+			}
+			require.NotNil(t, run.FinishedAt)
+			assert.True(t, run.FinishedAt.Equal(started))
+		}
 	})
 }

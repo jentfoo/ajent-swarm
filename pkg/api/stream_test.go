@@ -136,6 +136,7 @@ func TestStream(t *testing.T) {
 		require.NoError(t, json.Unmarshal(readWSRaw(t, ws), &msg))
 		assert.Equal(t, fleet.FrameInit, msg.Type)
 		assert.Equal(t, f.SessionID(), msg.SessionID)
+		assert.Equal(t, os.Getpid(), msg.PID) // the serving instance, twin acks key on it
 		assert.Equal(t, "p/m", msg.State.Model.Key)
 		require.Len(t, msg.Entries, 2) // committed history backfills the init
 

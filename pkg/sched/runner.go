@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jentfoo/ajent-swarm/pkg/bounded"
 	"github.com/jentfoo/ajent-swarm/pkg/fleet"
 	"github.com/jentfoo/ajent-swarm/pkg/store"
 	"github.com/jentfoo/ajent/pkg/ctl"
@@ -677,34 +678,9 @@ func (s *Scheduler) stopAfter(run store.Run) bool {
 	return !j.KeepAlive
 }
 
-// boundedBuffer captures a stream's head up to max bytes and drops the rest,
-// so capture memory never tracks the stream's total size. Writes always
-// report success: exec pipes the child's output through here, and a write
-// error would surface as a bogus command failure instead of its exit code.
-type boundedBuffer struct {
-	buf []byte
-	max int
-}
-
-// Write stores the head of p, reporting all of it consumed either way.
-func (b *boundedBuffer) Write(p []byte) (int, error) {
-	if room := b.max - len(b.buf); room > 0 {
-		if room > len(p) {
-			room = len(p)
-		}
-		b.buf = append(b.buf, p[:room]...)
-	}
-	return len(p), nil
-}
-
-// String returns everything captured so far.
-func (b *boundedBuffer) String() string {
-	return string(b.buf)
-}
-
 // runTriggerCommand executes one gate under sh -c with a bounded wait,
-// returning the head of its combined output and exit code, an interrupted
-// context or a timeout reports the Go error instead. The empty dir inherits
+// returning the head of its combined output and exit code; an interrupted
+// context or a timeout reports the Go error instead. An empty dir inherits
 // swarm's cwd.
 func runTriggerCommand(ctx context.Context, dir, command string) (string, int, error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), triggerCommandTimeout)
@@ -714,8 +690,8 @@ func runTriggerCommand(ctx context.Context, dir, command string) (string, int, e
 	if dir != "" { // an optional/legacy empty workspace keeps the inherit
 		cmd.Dir = dir
 	}
-	out := boundedBuffer{max: triggerCaptureMax}
-	cmd.Stdout, cmd.Stderr = &out, &out // combined output, but bounded
+	out := bounded.NewBuffer(triggerCaptureMax)
+	cmd.Stdout, cmd.Stderr = out, out // combined output
 	err := cmd.Run()
 	if err != nil {
 		code := -1

@@ -285,10 +285,16 @@ func (m *Manager) dropChild(rec ChildRecord) bool {
 			return false
 		}
 	}
+	// the pid indexes are shared with a recycled pid's other generation, so
+	// only this row's own entry goes
 	m.mu.Lock()
-	delete(m.children, rec.PID)
-	delete(m.externals, rec.PID)
-	if cur, ok := m.childBySession[rec.SessionID]; ok && cur.rec.PID == rec.PID {
+	if cur, ok := m.children[rec.PID]; ok && cur.rec.ID == rec.ID {
+		delete(m.children, rec.PID)
+	}
+	if cur, ok := m.externals[rec.PID]; ok && cur.ID == rec.ID {
+		delete(m.externals, rec.PID)
+	}
+	if cur, ok := m.childBySession[rec.SessionID]; ok && cur.rec.PID == rec.PID && cur.rec.ID == rec.ID {
 		delete(m.childBySession, rec.SessionID)
 	}
 	m.mu.Unlock()

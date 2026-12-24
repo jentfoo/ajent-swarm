@@ -811,7 +811,7 @@ func (m *Manager) recreateSession(entry recoveryEntry) {
 		return
 	}
 	m.setRecoveryStatus(entry.SessionID, RecoveryStatusRecreated, "")
-	if a := m.route(newID); a != nil { // parks moved after the actor attached
+	if a := m.route(newID); a != nil { // parks moved onto a routable actor, connecting ones hold them until prepare
 		select {
 		case a.mailbox <- msgRestoreParks{}:
 		default:
@@ -824,6 +824,9 @@ func (m *Manager) recreateSession(entry recoveryEntry) {
 // first and then across the registries, and releases the chains that waited
 // on the old id.
 func (m *Manager) rebindSession(ctx context.Context, oldID, newID string) error {
+	// held across the store move too, so no ack lands on the old id in between
+	m.ackWriteMu.Lock()
+	defer m.ackWriteMu.Unlock()
 	if err := m.recoveryStore.RebindSession(ctx, oldID, newID); err != nil {
 		return err
 	}
@@ -877,18 +880,7 @@ func (m *Manager) rebindSession(ctx context.Context, oldID, newID string) error 
 		m.turnAcks[newID] = at
 		delete(m.turnAcks, oldID)
 	}
-	dialogs := bulk.MapKeysSlice(m.dialogAcks)
-	for _, key := range dialogs {
-		if key.sessionID != oldID {
-			continue
-		}
-		at := m.dialogAcks[key]
-		delete(m.dialogAcks, key)
-		key.sessionID = newID
-		// the moved stamp displaces a colliding row, as the store's move does
-		m.dialogAcks[key] = at
-	}
-	m.pruneDialogAcksLocked(newID)
+	m.moveDialogAcksLocked(oldID, newID)
 	m.recoveredAt[newID] = now
 	delete(m.recoveredKept, oldID) // the transcript is gone, nothing recorded counts
 	if run := m.recovery; run != nil {

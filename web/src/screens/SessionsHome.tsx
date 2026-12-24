@@ -10,7 +10,7 @@ import { useLaunchFacts } from '../hooks/useLaunchFacts'
 import { useLaunchForm, type LaunchTarget } from '../hooks/useLaunchForm'
 import { useNewSessionShortcut } from '../hooks/useNewSessionShortcut'
 import { useListSelection, linearRange } from '../hooks/useListSelection'
-import { useResume } from '../hooks/useResume'
+import { useResume, blockedResumeReason } from '../hooks/useResume'
 import { useStop } from '../hooks/useStop'
 import { useSwarm } from '../providers/swarm'
 import { useAuth } from '../providers/auth'
@@ -626,18 +626,21 @@ function LaunchPanel({ home }: { home?: string }) {
   const form = useLaunchForm(workspaceOptions)
 
   // No mode picker: an empty target launches new, a saved-session id resumes
-  // it, anything else is a create-or-resume session name.
+  // it, anything else is a create-or-resume session name. A newer-format
+  // recording names its refusal and stands the launch down.
   const [target, setTarget] = useState('')
+  const trimmed = target.trim()
+  const savedHit = trimmed === '' ? undefined : saved.find((row) => row.id === trimmed)
+  const refusal = savedHit === undefined ? '' : blockedResumeReason(savedHit)
   const launchTarget = useCallback((): LaunchTarget => {
-    const t = target.trim()
-    if (t === '') return { mode: 'new' }
-    const savedHit = saved.find((row) => row.id === t)
+    if (trimmed === '') return { mode: 'new' }
     if (savedHit !== undefined) return { mode: 'resume', target: savedHit.target }
-    return { mode: 'session', target: t }
-  }, [target, saved])
+    return { mode: 'session', target: trimmed }
+  }, [trimmed, savedHit])
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault()
+    if (refusal !== '') return
     const res = await form.launch(launchTarget())
     if (res !== null) navigate(`/s/${encodeURIComponent(res.sessionId)}`)
   }
@@ -656,8 +659,14 @@ function LaunchPanel({ home }: { home?: string }) {
         </label>
         <ModelSelect form={form} models={models} />
       </div>
-      {form.error && <p className="error-text">{form.error}</p>}
-      <button className="primary" type="submit" disabled={form.busy}>
+      {refusal !== '' ? (
+        <p className="error-text" role="alert">
+          {refusal}
+        </p>
+      ) : (
+        form.error && <p className="error-text">{form.error}</p>
+      )}
+      <button className="primary" type="submit" disabled={form.busy || refusal !== ''}>
         Launch
       </button>
     </form>

@@ -76,8 +76,9 @@ export default function LoginScreen() {
 
 // fromLocation reads the redirect target AuthGate stored on its way to
 // /login. History state is client-writable, so only same-origin absolute
-// paths are honored and anything else falls back home.
-function fromLocation(state: unknown): string {
+// paths are honored and anything else falls back home. Empty when none was
+// stored, so callers pick their own default.
+export function fromLocation(state: unknown): string {
   const from = (state as { from?: unknown } | null)?.from
   if (typeof from !== 'string') return ''
   // "//" is a protocol-relative URL and "\\" parses like one, both off-site

@@ -13,7 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/jentfoo/ajent-swarm/pkg/bounded"
 	"github.com/jentfoo/ajent/pkg/ctl"
 	"github.com/jentfoo/ajent/pkg/llm"
 	"github.com/jentfoo/ajent/pkg/session"
@@ -65,6 +67,8 @@ const (
 	chainCommandMax       = 2000            // mirrors the job command bound
 	chainCommandTimeout   = 5 * time.Minute // a hung command cannot wedge the pump
 	chainCommandOutputMax = 4 << 10         // output folded ahead of the child line
+	// chainCaptureMax bounds the captured bytes: four per kept rune at worst
+	chainCaptureMax = chainCommandOutputMax * utf8.UTFMax
 )
 
 // Chain refusals, the API layer maps each onto its coded response.
@@ -776,6 +780,7 @@ func foldChainFacts(f *digestFacts, fold chainFold) {
 	if fold.inbound != "" {
 		f.ChainedOn = fold.inbound
 		f.ChainedOnID = fold.inboundID
+		f.ChainedOnFailed = fold.failure != ""
 	}
 	if fold.outbound != "" {
 		f.DeliveringTo = fold.outbound
@@ -1525,8 +1530,8 @@ func (m *Manager) chainPrepare(ctx context.Context, snap *chainSnap, composed st
 }
 
 // runChainCommand executes one command under sh -c in dir with a bounded
-// wait, returning its combined output and exit code. A command that never
-// exits reports a negative code and the Go error.
+// wait, returning the head of its combined output and exit code. A command
+// that never exits reports a negative code and the Go error.
 func runChainCommand(ctx context.Context, dir, command string) (string, int, error) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chainCommandTimeout)
 	defer cancel()
@@ -1535,16 +1540,18 @@ func runChainCommand(ctx context.Context, dir, command string) (string, int, err
 	if dir != "" { // an unknown child workspace keeps the inherit
 		cmd.Dir = dir
 	}
-	out, err := cmd.CombinedOutput()
+	out := bounded.NewBuffer(chainCaptureMax)
+	cmd.Stdout, cmd.Stderr = out, out // combined output
+	err := cmd.Run()
 	if err != nil {
 		code := -1
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			code = ee.ExitCode()
 		}
-		return string(out), code, err
+		return out.String(), code, err
 	}
-	return string(out), 0, nil
+	return out.String(), 0, nil
 }
 
 // chainCommandOutcome names one command's ending for the block header.

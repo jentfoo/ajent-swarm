@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes, useLocation } from 'react-router'
+import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-router'
 import type { ReactElement } from 'react'
 
 import { useAuth } from './providers/auth'
@@ -11,7 +11,7 @@ import MobileSettings from './mobile/MobileSettings'
 import EndedSessionScreen from './mobile/EndedSessionScreen'
 import BootstrapScreen from './screens/BootstrapScreen'
 import JobsHome from './screens/JobsHome'
-import LoginScreen from './screens/LoginScreen'
+import LoginScreen, { fromLocation } from './screens/LoginScreen'
 import RecoveryScreen from './screens/RecoveryScreen'
 import RunsHistory from './screens/RunsHistory'
 import SessionView from './screens/SessionView'
@@ -24,7 +24,8 @@ import { workspaceRoutes } from './workspace/routes'
 // anon, and a redirect to /login that keeps the current path and query so an
 // expired session returns where it started. A startup recovery in progress
 // replaces the shell with its rebuild screen on every device, since held
-// chains must not race a manual resume from the roster.
+// chains must not race a manual resume from the roster. Once signed in, the
+// manifest's new-session shortcut redirects to the layout's launcher.
 //
 // Two chrome variants host the same route ideas. Desktop keeps the pane-capable
 // bar, mobile swaps in its own routes (launcher and switcher as
@@ -33,6 +34,7 @@ import { workspaceRoutes } from './workspace/routes'
 export default function AuthGate(): ReactElement {
   const { status, recovery } = useAuth()
   const location = useLocation()
+  const [searchParams] = useSearchParams()
   const mobile = useMediaQuery(mobileLayout)
 
   if (status === 'loading') {
@@ -51,6 +53,25 @@ export default function AuthGate(): ReactElement {
   }
   if (recovery === 'pending' || recovery === 'resuming') {
     return <RecoveryScreen />
+  }
+
+  // a signed-in visitor at /login (a parallel tab logged in, or back navigation)
+  // has no form to show, so the saved target or home takes over
+  if (location.pathname === '/login') {
+    return <Navigate to={fromLocation(location.state) || '/'} replace />
+  }
+
+  // the manifest's "New session" shortcut lands on whatever route the PWA
+  // opened, so every layout funnels ?new=1 to its own launcher with the rest
+  // of the location intact
+  const launcherPath = mobile ? '/' : '/sessions'
+  if (searchParams.get('new') === '1' && location.pathname !== launcherPath) {
+    return (
+      <Navigate
+        to={{ pathname: launcherPath, search: searchParams.toString(), hash: location.hash }}
+        replace
+      />
+    )
   }
 
   if (mobile) {

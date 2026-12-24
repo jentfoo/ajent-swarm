@@ -72,13 +72,14 @@ interface WorkspaceContextValue {
   // the dwell-gated needs-input count routes compose into their tab titles
   titleCount: number
   // itemFor resolves one session's digest item: the instance's own when the
-  // caller knows its pid, else the session's first row while the digest lags.
+  // caller knows its pid, else the session's first row. An unknown pid reads
+  // as no attention until the digest catches up.
   itemFor(sessionId: string, pid?: number): AttentionItem | undefined
 
   // Acknowledgments by acting or explicit check-off. Either way the ledger is
   // server state: one POST settles every device, this one on the refresh that
-  // follows.
-  acknowledgeDialog: (sessionId: string, dialogId: number) => void
+  // follows. A pid names the acting instance, so twins never settle each other.
+  acknowledgeDialog: (sessionId: string, dialogId: number, pid?: number) => void
   acknowledgeTurn: (sessionId: string, turnEnd: number) => void
   acknowledgeItem: (item: AttentionItem) => void
 
@@ -190,15 +191,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   )
 
   const acknowledgeDialog = useCallback(
-    (sessionId: string, dialogId: number) => {
-      // twin instances share a session id and each holds its own dialogs, so
-      // the digest row carrying this one names the pid; while the digest lags
-      // behind the answer the session's first row stands in
-      const rows = attention.filter((row) => row.sessionId === sessionId)
-      const pid = (rows.find((row) => row.dialogId === dialogId) ?? rows[0])?.pid
-      acknowledge({ sessionId, pid, dialogId })
+    (sessionId: string, dialogId: number, pid?: number) => {
+      // twin instances share a session id and each holds its own dialogs: the
+      // digest row carrying this dialog names the pid, a caller that knows
+      // its instance needs no lookup
+      const owner =
+        pid ?? items.find((i) => i.sessionId === sessionId && i.dialogId === dialogId)?.pid
+      acknowledge({
+        sessionId,
+        pid: owner ?? attentionItemFor(items, sessionId)?.pid,
+        dialogId,
+      })
     },
-    [attention, acknowledge],
+    [items, acknowledge],
   )
 
   const acknowledgeTurn = useCallback(

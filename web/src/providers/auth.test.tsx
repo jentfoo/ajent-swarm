@@ -1,25 +1,31 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { AuthProvider, useAuth } from './auth'
+import { AuthProvider, useAuth, signOutWait } from './auth'
 import { request } from '../api/client'
 
-// Probe drives the gate machine directly: the span mirrors the status and the
-// buttons fire one bootstrap and one login attempt.
+// Probe drives the gate machine directly: the span mirrors the status, the
+// buttons fire one bootstrap, login and logout attempt, and the logout line
+// mirrors the provider's refused state.
 function Probe() {
-  const { status, bootstrap, login } = useAuth()
+  const { status, bootstrap, login, logout, logoutError, loggingOut } = useAuth()
   return (
     <div>
       <span data-testid="status">{status}</span>
       <button onClick={() => void bootstrap('hunter2').catch(() => {})}>Bootstrap</button>
       <button onClick={() => void login('you', 'hunter2').catch(() => {})}>Login</button>
+      <button disabled={loggingOut} onClick={() => void logout()}>
+        Logout
+      </button>
+      <span data-testid="logout-error">{logoutError}</span>
     </div>
   )
 }
 
 describe('AuthProvider', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -80,8 +86,12 @@ describe('AuthProvider', () => {
 
   // stubLoginFlow covers the sign-in sequence: the mount me is anon, login
   // sets the cookie, the next me is authed. sessionsReply feeds any /api/
-  // sessions poll dispatched alongside the flow.
-  function stubLoginFlow(sessionsReply: () => Promise<Response>) {
+  // sessions poll dispatched alongside the flow, logoutReply answers the
+  // sign-out.
+  function stubLoginFlow(
+    sessionsReply: () => Promise<Response>,
+    logoutReply?: (init?: RequestInit) => Response | Promise<Response>,
+  ) {
     let meCalls = 0
     vi.stubGlobal(
       'fetch',
@@ -96,6 +106,9 @@ describe('AuthProvider', () => {
         }
         if (path === '/api/auth/login' && init?.method === 'POST') {
           return Promise.resolve(new Response(null, { status: 204 }))
+        }
+        if (path === '/api/auth/logout' && init?.method === 'POST' && logoutReply) {
+          return Promise.resolve(logoutReply(init))
         }
         throw new Error(`unexpected fetch ${init?.method ?? 'GET'} ${path}`)
       }),
@@ -139,5 +152,85 @@ describe('AuthProvider', () => {
       await request('/api/sessions').catch(() => undefined)
     })
     await statusIs('anon')
+  })
+
+  const sessionsEmpty = () => Promise.resolve(Response.json([]))
+
+  async function mountSignedIn(logoutReply: (init?: RequestInit) => Response | Promise<Response>) {
+    stubLoginFlow(sessionsEmpty, logoutReply)
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    )
+    await statusIs('anon')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Login' }))
+    await statusIs('authed')
+  }
+
+  it('keeps the session on a refused sign-out until a retry lands', async () => {
+    let refuse = true
+    await mountSignedIn(() => {
+      if (refuse) {
+        refuse = false
+        return Response.json({ error: 'internal_error' }, { status: 500 })
+      }
+      return new Response(null, { status: 204 })
+    })
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Logout' }))
+
+    // the server session outlived the attempt, so the device keeps it too and
+    // the refusal reads beside the action instead of vanishing into anon
+    await waitFor(() => expect(screen.getByTestId('logout-error').textContent).not.toBe(''))
+    expect(screen.getByTestId('status').textContent).toBe('authed')
+    expect(screen.getByTestId('logout-error').textContent).toBe(
+      'The service hit an internal error.',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Logout' }))
+
+    await statusIs('anon')
+    expect(screen.getByTestId('logout-error').textContent).toBe('')
+  })
+
+  it('forgets a refused sign-out once the session ends', async () => {
+    await mountSignedIn(() => Response.json({ error: 'unauthorized' }, { status: 401 }))
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Logout' }))
+
+    // the cookie was already dead: the 401 drops to anon and names why, the
+    // next sign-in starts clean instead of repeating the old refusal
+    await statusIs('anon')
+    await waitFor(() => expect(screen.getByTestId('logout-error').textContent).not.toBe(''))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Login' }))
+    await statusIs('authed')
+    expect(screen.getByTestId('logout-error').textContent).toBe('')
+  })
+
+  it('releases a hung sign-out once the wait passes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    await mountSignedIn(
+      (init) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('The operation was aborted.', 'AbortError')),
+          )
+        }),
+    )
+
+    // the request never answers on its own: the bounded wait aborts it, the
+    // button reopens and the line says the session is still live
+    fireEvent.click(screen.getByRole('button', { name: 'Logout' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Logout' })).toBeDisabled())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(signOutWait)
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('logout-error').textContent).toBe('Sign out timed out. Try again.'),
+    )
+    expect(screen.getByRole('button', { name: 'Logout' })).toBeEnabled()
+    expect(screen.getByTestId('status').textContent).toBe('authed')
   })
 })

@@ -39,7 +39,7 @@ type subscription struct {
 	mu      sync.Mutex
 	pending *stagedDelta
 	dropped bool // overflowed or closed, nothing more is enqueued or delivered
-	retired bool // replaced by its session's next instance, never greet again
+	retired bool // host went away, rehost clears it to greet again
 }
 
 // stagedDelta is one coalescing message not yet enqueued: consecutive deltas
@@ -112,8 +112,7 @@ func coalesceKey(ev ctl.Event) (key string, ok bool) {
 
 // greet enqueues the subscribe answer for a fresh attachment, plus a lifecycle
 // frame when the instance is degraded, unless the subscription was already
-// retired by its instance's replacement. It reports whether the queue
-// overflowed.
+// retired by its previous host. It reports whether the queue overflowed.
 func (s *subscription) greet(init []byte, child *ChildFrame) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,8 +126,8 @@ func (s *subscription) greet(init []byte, child *ChildFrame) bool {
 	return fire
 }
 
-// retire marks the subscription as replaced and queues its retirement notice,
-// reporting whether the queue overflowed.
+// retire marks the subscription as retired by its host and queues the
+// retirement notice, reporting whether the queue overflowed.
 func (s *subscription) retire() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,7 +145,7 @@ func (s *subscription) retire() bool {
 }
 
 // rehost clears the retirement marker so the subscription can greet the next
-// instance serving its session.
+// actor serving its session.
 func (s *subscription) rehost() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

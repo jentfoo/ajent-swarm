@@ -104,6 +104,25 @@ func subscribeTest(t *testing.T, m *Manager, sessionID string) (*Subscription, <
 	return sub, out
 }
 
+// rawSub registers one bare subscription on the manager, the shape the
+// adoption paths move between actors.
+func rawSub(t *testing.T, m *Manager, sessionID string, onDrop func()) *subscription {
+	t.Helper()
+	sub := &subscription{
+		sessionID: sessionID,
+		q:         make(chan []byte, subQueue),
+		closed:    make(chan struct{}),
+		deliver:   func([]byte) {},
+		onDrop:    onDrop,
+	}
+	m.mu.Lock()
+	m.nextSubID++
+	sub.id = m.nextSubID
+	m.registerLocked(sub)
+	m.mu.Unlock()
+	return sub
+}
+
 // frame is one raw stream frame beside its decoded envelope.
 type frame struct {
 	raw []byte
@@ -594,6 +613,40 @@ func TestManager(t *testing.T) {
 		assert.Equal(t, ctl.EventIdle, ev.env.Event.Name)
 	})
 
+	t.Run("removal_rehosts_onto_twin", func(t *testing.T) {
+		t.Parallel()
+		m, home := newTestFleet(t, nil)
+		const id = "01TWINADOPT0000000"
+		older, newer := twinStubs(t, home, id, "twin-adopt-a.jsonl", "twin-adopt-b.jsonl")
+		publishTwins(t, m, older, newer)
+
+		sub, out := subscribeTest(t, m, id)
+		expectRaw(t, out, FrameInit)
+
+		// the host instance's record leaves while its twin stays tracked: the
+		// subscription must move to the survivor, with no new instance starting
+		older.RemoveRegistry()
+		expectChildState(t, out, ChildGone)
+
+		init := expectFrame(t, out, FrameInit) // the survivor greets with a fresh init
+		var msg InitFrame
+		require.NoError(t, json.Unmarshal(init.raw, &msg))
+		assert.Equal(t, id, msg.SessionID)
+
+		m.mu.Lock()
+		moved := sub.s.hostKey
+		m.mu.Unlock()
+		assert.Equal(t, "tok-newest", moved.token) // the survivor hosts it now
+		routed := m.route(id)
+		require.NotNil(t, routed)
+		assert.Equal(t, routed.key, moved) // the twin a fresh subscriber would get
+
+		// the survivor's stream reaches the viewer again
+		ev := newer.Broadcast(ctl.EventIdle, ctl.IdleData{Idle: true})
+		frame := expectFrame(t, out, FrameEvent)
+		assert.Equal(t, ev.Seq, frame.env.Event.Seq)
+	})
+
 	t.Run("never_dials_dead_record", func(t *testing.T) {
 		t.Parallel()
 		m, home := newTestFleet(t, nil)
@@ -1071,29 +1124,10 @@ func TestManager(t *testing.T) {
 func TestAttachAdopted(t *testing.T) {
 	t.Parallel()
 
-	// adoptedSub indexes one raw subscription on the manager, the shape the
-	// adoption handoff moves between actors.
-	adoptedSub := func(t *testing.T, m *Manager, onDrop func()) *subscription {
-		t.Helper()
-		sub := &subscription{
-			sessionID: "01ADOPTDROP00000000",
-			q:         make(chan []byte, subQueue),
-			closed:    make(chan struct{}),
-			deliver:   func([]byte) {},
-			onDrop:    onDrop,
-		}
-		m.mu.Lock()
-		m.nextSubID++
-		sub.id = m.nextSubID
-		m.registerLocked(sub)
-		m.mu.Unlock()
-		return sub
-	}
-
 	t.Run("queues_the_mailbox_send", func(t *testing.T) {
 		t.Parallel()
 		m := New(Options{Log: testLogger()})
-		sub := adoptedSub(t, m, func() {})
+		sub := rawSub(t, m, "01ADOPTDROP00000000", func() {})
 
 		a := &sessionActor{mailbox: make(chan actorMsg, 1)}
 		m.attachAdopted(a, sub)
@@ -1112,7 +1146,7 @@ func TestAttachAdopted(t *testing.T) {
 		t.Parallel()
 		m := New(Options{Log: testLogger()})
 		dropped := new(bool)
-		sub := adoptedSub(t, m, func() { *dropped = true })
+		sub := rawSub(t, m, "01ADOPTDROP00000000", func() { *dropped = true })
 
 		// a full mailbox stands in for a wedged actor: the send refuses rather
 		// than block the watch loop
@@ -1132,6 +1166,55 @@ func TestAttachAdopted(t *testing.T) {
 		m.mu.Unlock()
 		assert.False(t, tracked)
 		assert.False(t, bySession)
+	})
+}
+
+func TestAdoptLocked(t *testing.T) {
+	t.Parallel()
+
+	const id = "01ADOPTKEY00000000"
+	host := actorKey{sessionID: id, token: "tok"}
+
+	t.Run("claims_and_rehosts", func(t *testing.T) {
+		t.Parallel()
+		m := New(Options{Log: testLogger()})
+		sub := rawSub(t, m, id, func() {})
+		require.False(t, sub.retire()) // the orphaning pass retired it
+
+		m.mu.Lock()
+		adopt := m.adoptLocked([]*subscription{sub}, host)
+		m.mu.Unlock()
+
+		require.Len(t, adopt, 1)
+		assert.Equal(t, host, sub.hostKey)
+		assert.False(t, sub.retired) // rehosted: the new host may greet it again
+	})
+
+	t.Run("skips_unregistered", func(t *testing.T) {
+		t.Parallel()
+		m := New(Options{Log: testLogger()})
+		sub := rawSub(t, m, id, func() {})
+		m.forget(sub) // unsubscribed since the pass began
+
+		m.mu.Lock()
+		adopt := m.adoptLocked([]*subscription{sub}, host)
+		m.mu.Unlock()
+
+		assert.Empty(t, adopt)
+	})
+
+	t.Run("skips_already_hosted", func(t *testing.T) {
+		t.Parallel()
+		m := New(Options{Log: testLogger()})
+		sub := rawSub(t, m, id, func() {})
+		other := actorKey{sessionID: sub.sessionID, token: "other"}
+		m.mu.Lock()
+		sub.hostKey = other
+		adopt := m.adoptLocked([]*subscription{sub}, host)
+		m.mu.Unlock()
+
+		assert.Empty(t, adopt)
+		assert.Equal(t, other, sub.hostKey)
 	})
 }
 

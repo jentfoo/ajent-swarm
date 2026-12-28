@@ -381,7 +381,8 @@ func (m *Manager) watch(ctx context.Context) {
 }
 
 // diff starts actors for new instances and stops those whose record left,
-// retaining first-sighted externals so their rows outlive tracking.
+// rehosting orphaned subscriptions onto a surviving actor of their session,
+// and retaining first-sighted externals so their rows outlive tracking.
 func (m *Manager) diff() error {
 	live, err := m.discover()
 	if err != nil {
@@ -403,7 +404,7 @@ func (m *Manager) diff() error {
 			}
 		}
 	}
-	// their subscribers wait for a replacement instance to adopt them
+	// their subscribers orphan here, the adoption pass below rehosts them
 	for _, a := range stopping {
 		gone = append(gone, m.orphanLocked(a.key)...)
 	}
@@ -462,15 +463,6 @@ func (m *Manager) diff() error {
 		key := actorKey{sessionID: inst.SessionID, token: inst.Token}
 		m.mu.Lock()
 		a := m.actors[key]
-		var adopt []*subscription
-		for _, sub := range rebinds[inst.SessionID] {
-			// still registered and not adopted onto an earlier instance this pass
-			if live := m.subs[sub.id]; live == sub && sub.hostKey == (actorKey{}) {
-				sub.hostKey = key
-				sub.rehost() // the replacement may greet it again
-				adopt = append(adopt, sub)
-			}
-		}
 		m.mu.Unlock()
 		if a == nil { // stopped again before this pass ran
 			continue
@@ -480,14 +472,26 @@ func (m *Manager) diff() error {
 			defer m.wg.Done()
 			a.run() //nolint:contextcheck // the actor binds ctx at spawn, not per call
 		}()
-		for _, sub := range adopt {
+	}
+	// every orphan lands on the actor a fresh subscriber would get: a
+	// replacement instance this pass started, or a twin already tracked, so
+	// adoption never waits on a new instance that may never come
+	for sessionID, orphans := range rebinds {
+		m.mu.Lock()
+		a := m.actorForLocked(sessionID)
+		var adopt []*subscription
+		if a != nil {
+			adopt = m.adoptLocked(orphans, a.key)
+		}
+		m.mu.Unlock()
+		for _, sub := range adopt { // empty unless a host was found
 			m.attachAdopted(a, sub)
 		}
 	}
 	return nil
 }
 
-// attachAdopted hands one adopted subscription to its replacement actor. The
+// attachAdopted hands one adopted subscription to its new host actor. The
 // send refuses rather than block the watch loop, and the refusal abandons the
 // subscription fail-open: the viewer reconnects into a fresh init.
 func (m *Manager) attachAdopted(a *sessionActor, sub *subscription) {
@@ -587,14 +591,29 @@ func (m *Manager) markExternalGone(a *sessionActor) {
 	m.log.Info("external session left the control registry", "pid", rec.PID, "session", rec.SessionID)
 }
 
-// orphanLocked detaches every subscription hosted by one actor key, so its
-// session's next tracked instance can adopt them, returning who was detached.
-// mu must be held.
+// orphanLocked detaches every subscription hosted by one actor key, so
+// another actor serving the session can adopt them, returning who was
+// detached. mu must be held.
 func (m *Manager) orphanLocked(key actorKey) []*subscription {
 	out := bulk.SliceFilter(func(sub *subscription) bool { return sub.hostKey == key },
 		bulk.MapValuesSlice(m.bySession[key.sessionID]))
 	for _, sub := range out {
 		sub.hostKey = actorKey{}
+	}
+	return out
+}
+
+// adoptLocked rehosts still-registered orphans onto one host key, returning
+// those claimed. mu must be held.
+func (m *Manager) adoptLocked(orphans []*subscription, key actorKey) []*subscription {
+	var out []*subscription
+	for _, sub := range orphans {
+		// still registered and not hosted again since the pass began
+		if live := m.subs[sub.id]; live == sub && sub.hostKey == (actorKey{}) {
+			sub.hostKey = key
+			sub.rehost() // the host may greet it again
+			out = append(out, sub)
+		}
 	}
 	return out
 }

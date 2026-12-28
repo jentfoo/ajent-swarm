@@ -565,7 +565,7 @@ func (a *sessionActor) attachSub(sub *subscription) {
 			Type: FrameChild, SessionID: a.key.sessionID, State: a.state, Detail: a.detail,
 		}
 	}
-	if sub.greet(a.buildInit(), child) { // retired mid-attach: the replacement owns it now
+	if sub.greet(a.buildInit(), child) { // retired mid-attach: its next host owns it now
 		sub.fireDrop()
 		return
 	}
@@ -575,7 +575,7 @@ func (a *sessionActor) attachSub(sub *subscription) {
 // flushPending serves everyone who subscribed before the first backfill.
 func (a *sessionActor) flushPending() {
 	for sub := range a.pending {
-		if sub.greet(a.buildInit(), nil) { // retired while waiting: the replacement owns it
+		if sub.greet(a.buildInit(), nil) { // retired while waiting: its next host owns it
 			sub.fireDrop()
 			continue
 		}

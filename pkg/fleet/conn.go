@@ -529,16 +529,18 @@ func (a *sessionActor) handle(m actorMsg) {
 }
 
 // applyEvent reconciles one upstream event into the view and fans it out.
+// Subscribers receive only what the view accepts: an event at or below the
+// watermark is already folded into the state the last init carried, and an
+// init resets the client watermark, so a replay would reapply stale facts.
 func (a *sessionActor) applyEvent(ev ctl.Event) {
 	exited := ev.Name == ctl.EventSessionExit // always last before close
-	if a.view != nil {
-		a.view.apply(ev)
+	if a.view != nil && a.view.apply(ev) {
+		a.hub.publishEvent(a.key.sessionID, ev)
 	}
-	a.hub.publishEvent(a.key.sessionID, ev)
 	if exited {
 		var d ctl.SessionExitData
 		_ = ev.Decode(&d)
-		a.exit(d.Reason)
+		a.exit(d.Reason) // ends the run even when the watermark drops it
 		return
 	}
 	a.refreshStatus()

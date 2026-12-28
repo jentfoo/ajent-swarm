@@ -146,18 +146,19 @@ func wireEntry(e session.Entry) ctl.Entry {
 }
 
 // apply runs the watermark machine over one upstream event: events at or
-// below the last applied seq drop, everything above updates the view. The
-// caller forwards every event it applies to subscribers verbatim.
-func (v *view) apply(ev ctl.Event) {
+// below the last applied seq drop and report false, everything above updates
+// the view and reports true. The caller forwards only accepted events to
+// subscribers, so one decision governs both the view and the fanout.
+func (v *view) apply(ev ctl.Event) bool {
 	if ev.Seq <= v.seq {
-		return
+		return false
 	}
 	v.seq = ev.Seq
 	switch ev.Name {
 	case ctl.EventEntryAppend:
 		var d ctl.EntryData
 		if err := ev.Decode(&d); err != nil || d.Entry.ID == "" {
-			return
+			return true
 		}
 		v.appendEntry(d.Entry)
 		if v.firstPrompt == "" {
@@ -167,7 +168,7 @@ func (v *view) apply(ev ctl.Event) {
 	case ctl.EventBranchChanged: // committed family, the head's other event
 		var d ctl.BranchChangedData
 		if err := ev.Decode(&d); err != nil || d.Head == "" {
-			return
+			return true
 		}
 		v.head = d.Head
 
@@ -177,7 +178,7 @@ func (v *view) apply(ev ctl.Event) {
 	case ctl.EventActivity:
 		var row ctl.ActivityRow
 		if err := ev.Decode(&row); err != nil || row.Key == "" {
-			return
+			return true
 		}
 		if row.Text == "" {
 			delete(v.activity, row.Key)
@@ -188,21 +189,21 @@ func (v *view) apply(ev ctl.Event) {
 	case ctl.EventTools:
 		var d ctl.ToolsData
 		if err := ev.Decode(&d); err != nil {
-			return
+			return true
 		}
 		v.tools = nonNilClone(d.Rows)
 
 	case ctl.EventQueued: // full replacement, oldest first
 		var d ctl.QueuedData
 		if err := ev.Decode(&d); err != nil {
-			return
+			return true
 		}
 		v.queuedRows = d.Rows
 
 	case ctl.EventQueueDropped: // names rows a removal cleared, resolve by id
 		var d ctl.QueueDroppedData
 		if err := ev.Decode(&d); err != nil || len(d.Rows) == 0 {
-			return
+			return true
 		}
 		dropped := bulk.SliceToSetBy(func(row ctl.QueueRow) string { return row.ID }, d.Rows)
 		v.queuedRows = slices.DeleteFunc(v.queuedRows, func(row ctl.QueueRow) bool {
@@ -234,14 +235,14 @@ func (v *view) apply(ev ctl.Event) {
 	case ctl.EventToolStart:
 		var d ctl.ToolStartData
 		if err := ev.Decode(&d); err != nil || d.ID == "" {
-			return
+			return true
 		}
 		v.openToolCalls[d.ID] = struct{}{}
 
 	case ctl.EventToolResult: // closes the call even when it never started here
 		var d ctl.ToolResultData
 		if err := ev.Decode(&d); err != nil {
-			return
+			return true
 		}
 		delete(v.openToolCalls, d.ID)
 
@@ -267,14 +268,14 @@ func (v *view) apply(ev ctl.Event) {
 	case ctl.EventInteractionPending:
 		var d ctl.InteractionPendingData
 		if err := ev.Decode(&d); err != nil || d.ID == 0 {
-			return
+			return true
 		}
 		v.pendingInteraction(d)
 
 	case ctl.EventInteractionSettled:
 		var d ctl.InteractionSettledData
 		if err := ev.Decode(&d); err != nil || d.ID == 0 {
-			return
+			return true
 		}
 		v.interactions = slices.DeleteFunc(v.interactions, func(p ctl.InteractionPendingData) bool {
 			return p.ID == d.ID
@@ -284,12 +285,13 @@ func (v *view) apply(ev ctl.Event) {
 	case ctl.EventSeatLost: // displaced without probing, the new holder is named
 		var d ctl.SeatLostData
 		if err := ev.Decode(&d); err != nil || d.To == "" {
-			return
+			return true
 		}
 		// ajent broadcasts every takeover to all controllers, so a frame naming
 		// swarm is our own claim's echo: the seat is ours again
 		v.seat = ctl.SeatState{Held: true, Holder: d.To, Yours: d.To == holderName}
 	}
+	return true
 }
 
 // applyStatus handles the one-of-three status family.

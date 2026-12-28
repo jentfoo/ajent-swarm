@@ -90,6 +90,35 @@ func queuedEvent(a *sessionActor) ctl.Event {
 		ctl.QueuedData{Rows: []ctl.QueueRow{{ID: "c1", Text: "queued"}}})
 }
 
+func TestApplyEvent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("subscribers_see_only_accepted_events", func(t *testing.T) {
+		t.Parallel()
+		a, _ := newDrivenActor(t)
+		require.True(t, a.tryConnect())
+		a.publishChild(ChildOnline, "") // what run() announces before serving
+		sub, out, _ := newTestSub(t, a.key.sessionID)
+		t.Cleanup(sub.close)
+		a.handle(msgAttach{sub: sub})
+		expectFrame(t, out, FrameInit)
+
+		// an event at the watermark was covered by the backfill the init
+		// carries: the view drops it and the stream stays silent
+		covered := ctl.NewEvent(ctl.EventQueued, a.view.seq,
+			ctl.QueuedData{Rows: []ctl.QueueRow{{ID: "covered", Text: "mid backfill"}}})
+		a.handle(msgUpstream{gen: a.gen, ev: covered})
+		assert.Nil(t, pollFrame(out))
+		assert.Empty(t, a.view.queuedRows)
+
+		// the next seq applies and streams
+		fresh := queuedEvent(a)
+		a.handle(msgUpstream{gen: a.gen, ev: fresh})
+		fr := expectFrame(t, out, FrameEvent)
+		assert.Equal(t, fresh.Seq, fr.env.Event.Seq)
+	})
+}
+
 func TestTryConnect(t *testing.T) {
 	t.Parallel()
 	// IsolateHome pins AJENT_HOME via t.Setenv, so no t.Parallel here
@@ -107,6 +136,44 @@ func TestTryConnect(t *testing.T) {
 		assert.Len(t, a.view.queuedRows, 1)
 		a.handle(msgUpstream{gen: a.gen - 1, ev: queuedEvent(a)})
 		assert.Equal(t, seq+1, a.view.seq)
+	})
+
+	t.Run("backfill_stale_events_never_stream", func(t *testing.T) {
+		t.Parallel()
+		m, home := newTestFleet(t, nil)
+		f := fleettest.New(t, home, fleettest.Options{SessionID: "01BACKFILLSTALE000"})
+		first, second := stubEntries()
+		f.WriteTranscript(t, first, second)
+
+		// the hold parks the first backfill mid-flight: the connection is live
+		// and decoding events while the view does not exist yet
+		parked := f.Hold(ctl.MethodState)
+		f.WriteRegistry(t, os.Getpid(), time.Now())
+		_, out := subscribeTest(t, m, f.SessionID())
+		<-parked
+
+		// an event decoded during backfill lands on the actor before its view
+		// exists, and the released state reply's watermark covers it
+		stale := f.Broadcast(ctl.EventQueued,
+			ctl.QueuedData{Rows: []ctl.QueueRow{{ID: "stale", Text: "mid backfill"}}})
+		f.Release()
+
+		// the waiting viewer flushes once the view exists, and the replay of
+		// what that init already carries never follows it
+		expectFrame(t, out, FrameInit)
+		fresh := f.Broadcast(ctl.EventQueued,
+			ctl.QueuedData{Rows: []ctl.QueueRow{{ID: "fresh", Text: "live"}}})
+		var frames []frame
+		for {
+			fr := readFrame(t, out)
+			frames = append(frames, fr)
+			if fr.env.Type == FrameEvent && fr.env.Event.Seq == fresh.Seq {
+				break
+			}
+		}
+		assert.False(t, slices.ContainsFunc(frames, func(fr frame) bool {
+			return fr.env.Type == FrameEvent && fr.env.Event.Seq == stale.Seq
+		}))
 	})
 
 	t.Run("failed_prepare_never_reads_live", func(t *testing.T) {

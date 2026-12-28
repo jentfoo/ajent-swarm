@@ -42,7 +42,7 @@ func TestView(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				v := emptyView()
 				ev := seqEvent(ctl.EventIdle, tc.seq, ctl.IdleData{Idle: true})
-				v.apply(ev)
+				assert.Equal(t, tc.want, v.apply(ev))
 				assert.Equal(t, tc.want, v.idle)
 				if tc.want {
 					assert.Equal(t, tc.seq, v.seq)

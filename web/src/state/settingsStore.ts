@@ -41,7 +41,9 @@ const initialState: CacheState = {
 }
 
 let state: CacheState = initialState
-// bumped by every write start and settle, drops reads that raced a write
+// rises on write start and settle, drops any read issued inside a write's
+// lifecycle so no reply lands over a confirmed value, saving flag or not.
+// a refused write leaves it alone so a mid-attempt read still re-syncs.
 let version = 0
 let refresh: Promise<void> | null = null
 // newest request per field wins, so one setting's save never blocks or

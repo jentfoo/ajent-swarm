@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetSettingsForTest, setAutoGroup, setTitleModel, useSettings } from './settingsStore'
 
 // The shared settings cache: a failed read leaves the defaults guesses, a
-// later one-field write must surface the server's whole document instead of
-// passing a guess off as stored state, and a settled value never rolls back
-// to an older snapshot.
+// later one-field write surfaces the server's whole document, a settled
+// value never rolls back to an older snapshot, and a read that raced a
+// write drops instead of landing over its confirmed value.
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -155,6 +155,105 @@ describe('settingsStore', () => {
     // and the titling reply's older grouping value must not roll the flip back
     expect(result.current.autoGroup).toBe(false)
     expect(result.current.titleModel).toBe('namer-model')
+  })
+
+  it('read lands while saving', async () => {
+    const getWaiters: Array<(res: Response) => void> = []
+    const putWaiters: Array<(res: Response) => void> = []
+    vi.stubGlobal(
+      'fetch',
+      settingsBackend(
+        () => new Promise<Response>((resolve) => getWaiters.push(resolve)),
+        () => new Promise<Response>((resolve) => putWaiters.push(resolve)),
+      ),
+    )
+    const first = renderHook(() => useSettings())
+    await waitFor(() => expect(getWaiters).toHaveLength(1))
+    await act(async () => {
+      getWaiters.shift()!(Response.json({ titleModel: '', autoGroup: true }))
+    })
+
+    await act(async () => {
+      void setAutoGroup(false)
+    })
+    // a read issued mid-write replies while the flip is still saving
+    const second = renderHook(() => useSettings())
+    await waitFor(() => expect(getWaiters).toHaveLength(1))
+    await act(async () => {
+      getWaiters.shift()!(Response.json({ titleModel: 'read-title', autoGroup: true }))
+    })
+    // the write owns its field, the free field takes the read
+    expect(first.result.current.savingAutoGroup).toBe(true)
+    expect(first.result.current.autoGroup).toBe(false)
+    expect(first.result.current.titleModel).toBe('read-title')
+    expect(second.result.current.savingAutoGroup).toBe(true)
+    expect(second.result.current.titleModel).toBe('read-title')
+
+    await act(async () => {
+      putWaiters.shift()!(Response.json({ titleModel: 'read-title', autoGroup: false }))
+    })
+    expect(first.result.current.savingAutoGroup).toBe(false)
+    expect(first.result.current.autoGroup).toBe(false)
+    expect(first.result.current.titleModel).toBe('read-title')
+  })
+
+  it('drops a pre-write read', async () => {
+    const getWaiters: Array<(res: Response) => void> = []
+    const putWaiters: Array<(res: Response) => void> = []
+    vi.stubGlobal(
+      'fetch',
+      settingsBackend(
+        () => new Promise<Response>((resolve) => getWaiters.push(resolve)),
+        () => new Promise<Response>((resolve) => putWaiters.push(resolve)),
+      ),
+    )
+    const { result } = renderHook(() => useSettings())
+    await waitFor(() => expect(getWaiters).toHaveLength(1))
+    // the write starts while the mount's read is still out, then settles
+    await act(async () => {
+      void setAutoGroup(false)
+    })
+    await act(async () => {
+      putWaiters.shift()!(Response.json({ titleModel: '', autoGroup: false }))
+    })
+    expect(result.current.autoGroup).toBe(false)
+
+    // the read issued before the write replies stale, it must not apply
+    await act(async () => {
+      getWaiters.shift()!(Response.json({ titleModel: 'stale', autoGroup: true }))
+    })
+    expect(result.current.autoGroup).toBe(false)
+    expect(result.current.titleModel).toBe('')
+  })
+
+  it('refused write still re-syncs', async () => {
+    const getWaiters: Array<(res: Response) => void> = []
+    vi.stubGlobal(
+      'fetch',
+      settingsBackend(
+        () => new Promise<Response>((resolve) => getWaiters.push(resolve)),
+        () => Response.json({}, { status: 500 }),
+      ),
+    )
+    const first = renderHook(() => useSettings())
+    await waitFor(() => expect(getWaiters).toHaveLength(1))
+    await act(async () => {
+      getWaiters.shift()!(Response.json({ titleModel: '', autoGroup: true }))
+    })
+
+    await act(async () => {
+      void setAutoGroup(false)
+    })
+    // a read issued during the refused attempt still carries the server truth
+    const second = renderHook(() => useSettings())
+    await waitFor(() => expect(getWaiters).toHaveLength(1))
+    await waitFor(() => expect(first.result.current.autoGroupError).not.toBe(''))
+    await act(async () => {
+      getWaiters.shift()!(Response.json({ titleModel: 'srv-title', autoGroup: true }))
+    })
+    expect(first.result.current.autoGroup).toBe(true)
+    expect(first.result.current.titleModel).toBe('srv-title')
+    expect(second.result.current.titleModel).toBe('srv-title')
   })
 
   it('load error clears when answered', async () => {

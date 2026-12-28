@@ -5,6 +5,7 @@ import type { InteractionPending } from '../api/types'
 import { MultiPickList, TextAnswer, useMultiPick } from './DialogBodies'
 import { answerDigitCount, useDialogAnswerKeys } from './dialogKeys'
 import { useDialogResolve } from './dialogResolve'
+import type { DialogAnswerOutcome } from './dialogResolve'
 import { isPermitDialog, permitNoteLabel, pickPermitOption, permitChoices } from './decisionNote'
 import { useSubmitPress } from './submitPress'
 
@@ -21,6 +22,7 @@ interface DialogCardBodyProps {
   // renders as inert context, every control is gone
   readOnly?: boolean
   onAnsweredLocally: (dialogId: number) => void
+  onAnswerOutcome: DialogAnswerOutcome
   onNoteIntent: (answeredId: number, text: string, deny: boolean) => void
 }
 
@@ -45,6 +47,7 @@ export function DialogCardBody({
   head = false,
   readOnly = false,
   onAnsweredLocally,
+  onAnswerOutcome,
   onNoteIntent,
 }: DialogCardBodyProps): ReactElement {
   if (readOnly) return <EndedDialogBody dialog={dialog} />
@@ -58,6 +61,7 @@ export function DialogCardBody({
         sessionId={sessionId}
         head={head}
         onAnsweredLocally={onAnsweredLocally}
+        onAnswerOutcome={onAnswerOutcome}
       />
     )
   }
@@ -68,6 +72,7 @@ export function DialogCardBody({
       layout={layout}
       head={head}
       onAnsweredLocally={onAnsweredLocally}
+      onAnswerOutcome={onAnswerOutcome}
       onNoteIntent={onNoteIntent}
     />
   )
@@ -102,13 +107,19 @@ function StandardDialogBody({
   layout,
   head = false,
   onAnsweredLocally,
+  onAnswerOutcome,
   onNoteIntent,
 }: DialogCardBodyProps): ReactElement {
   // The autofocus decision pins at card mount: a stack position or dock focus
   // gained later never moves the caret, even if this card becomes the head.
   const [mayFocus] = useState(head)
   const [note, setNote] = useState('')
-  const { busy, error, resolve } = useDialogResolve(sessionId, dialog.id, onAnsweredLocally)
+  const { busy, error, resolve } = useDialogResolve(
+    sessionId,
+    dialog.id,
+    onAnsweredLocally,
+    onAnswerOutcome,
+  )
   const { picked, toggle } = useMultiPick()
 
   const multi = dialog.multi === true && dialog.options !== undefined
@@ -331,11 +342,13 @@ function SecretDialogScreen({
   sessionId,
   head,
   onAnsweredLocally,
+  onAnswerOutcome,
 }: {
   dialog: InteractionPending
   sessionId: string
   head: boolean
   onAnsweredLocally: (dialogId: number) => void
+  onAnswerOutcome: DialogAnswerOutcome
 }): ReactElement {
   // the autofocus decision pins at card mount: a grant gained later never
   // moves the caret, matching the standard body
@@ -343,7 +356,12 @@ function SecretDialogScreen({
   const [text, setText] = useState('')
   const [show, setShow] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
-  const { busy, error, resolve } = useDialogResolve(sessionId, dialog.id, onAnsweredLocally)
+  const { busy, error, resolve } = useDialogResolve(
+    sessionId,
+    dialog.id,
+    onAnsweredLocally,
+    onAnswerOutcome,
+  )
   const empty = text === ''
   const press = useSubmitPress(inputRef, empty, busy)
 

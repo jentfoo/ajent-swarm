@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef } from 'react'
 import { ApiError } from '../api/client'
 import { sessions } from '../api/endpoints'
 import type { InteractionPending, ResolveAnswer } from '../api/types'
+import type { DialogAnswerOutcome } from './dialogResolve'
 
 // Markers match case-insensitively as substrings so upstream wording drift
 // ("Deny this call", "add a reason for denying") never breaks the flow. Option
@@ -186,6 +187,7 @@ export function usePermitNoteAutoAnswer(
   sessionId: string,
   dialogs: InteractionPending[],
   onAnswered: (dialogId: number) => void,
+  onAnswerOutcome: DialogAnswerOutcome,
 ): {
   suppressed: ReadonlySet<number>
   recordIntent: (answeredId: number, text: string, deny: boolean) => void
@@ -194,11 +196,13 @@ export function usePermitNoteAutoAnswer(
   const intentsRef = useRef(new Map<number, PermitNoteIntent>())
   const timersRef = useRef(new Map<number, ReturnType<typeof setTimeout>>())
   const inFlightRef = useRef(new Set<number>())
-  // the callback rides a ref, so parent re-renders never rearm the scan
+  // the callbacks ride refs, so parent re-renders never rearm the scan
   const answeredRef = useRef(onAnswered)
+  const outcomeRef = useRef(onAnswerOutcome)
   useEffect(() => {
     answeredRef.current = onAnswered
-  }, [onAnswered])
+    outcomeRef.current = onAnswerOutcome
+  }, [onAnswered, onAnswerOutcome])
 
   // layout effect so suppression lands before the ask can paint a frame
   useLayoutEffect(() => {
@@ -229,13 +233,18 @@ export function usePermitNoteAutoAnswer(
       answeredRef.current(id)
       sessions
         .resolve(sessionId, body)
-        .catch((err: unknown) => {
-          // settled keeps its benign meaning everywhere, matching the card, the
-          // lost race still reads as this surface's answer. Any other failure
-          // re-renders the ask for hand answering with the intent spent.
-          if (err instanceof ApiError && err.code === 'settled') return
-          applySuppression({ type: 'reveal', id })
-        })
+        .then(
+          () => outcomeRef.current(id, true),
+          (err: unknown) => {
+            // settled keeps its benign meaning everywhere, matching the card,
+            // the lost race still reads as this surface's answer. Any other
+            // failure reports refused and re-renders the ask for hand
+            // answering with the intent spent.
+            const settled = err instanceof ApiError && err.code === 'settled'
+            outcomeRef.current(id, settled)
+            if (!settled) applySuppression({ type: 'reveal', id })
+          },
+        )
         .finally(() => {
           inFlightRef.current.delete(id)
         })

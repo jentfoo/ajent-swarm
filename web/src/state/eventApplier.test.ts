@@ -217,6 +217,24 @@ describe('applierReducer dialogs', () => {
     s = apply(s, ev('interaction.settled', 4, { id: 7, kind: 'confirm', answered: true, index: 0 }))
     expect(s.resolvedElsewhere).toHaveLength(1)
   })
+
+  it('releases a refused claim so a later outcome still paints', () => {
+    let s = apply(initialSessionState(), ev('interaction.pending', 1, dialog(7)))
+    s = apply(s, { type: 'dialogAnswered', dialogId: 7 })
+    // the resolve is refused: the claim releases while the dialog stays open
+    s = apply(s, { type: 'dialogAnswerRefused', dialogId: 7 })
+    expect(s.ownDialogs.has(7)).toBe(false)
+
+    // another surface's later outcome reads as answered elsewhere again
+    s = apply(s, ev('interaction.settled', 2, { id: 7, kind: 'confirm', answered: true, index: 1 }))
+    expect(s.resolvedElsewhere).toEqual([{ id: 7, answered: true, cancelled: false, index: 1 }])
+  })
+
+  it('ignores a refusal for a dialog never claimed', () => {
+    const before = initialSessionState()
+    const s = apply(before, { type: 'dialogAnswerRefused', dialogId: 7 })
+    expect(s).toBe(before)
+  })
 })
 
 describe('applierReducer queue rows', () => {

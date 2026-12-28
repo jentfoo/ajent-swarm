@@ -6,19 +6,26 @@ import { describe, expect, it, vi } from 'vitest'
 import { useDialogResolve } from './dialogResolve'
 
 // One card's answer state: the dialog id rides every post, settled stays
-// benign, refusals surface as the card's error line, and a busy card answers
-// nothing twice.
+// benign, refusals surface as the card's error line, ownership claims at
+// submission and releases on a refusal, and a busy card answers nothing twice.
 
 function ResolveProbe({
   sessionId,
   dialogId,
   onAnsweredLocally,
+  onAnswerOutcome,
 }: {
   sessionId: string
   dialogId: number
   onAnsweredLocally: (dialogId: number) => void
+  onAnswerOutcome: (dialogId: number, landed: boolean) => void
 }) {
-  const { busy, error, resolve } = useDialogResolve(sessionId, dialogId, onAnsweredLocally)
+  const { busy, error, resolve } = useDialogResolve(
+    sessionId,
+    dialogId,
+    onAnsweredLocally,
+    onAnswerOutcome,
+  )
   const [landed, setLanded] = useState('')
   return (
     <div>
@@ -64,7 +71,14 @@ describe('useDialogResolve', () => {
     const user = userEvent.setup()
     const { bodies } = stubFetch(() => Response.json({ settled: false }))
     const onAnsweredLocally = vi.fn()
-    render(<ResolveProbe sessionId="01S" dialogId={7} onAnsweredLocally={onAnsweredLocally} />)
+    render(
+      <ResolveProbe
+        sessionId="01S"
+        dialogId={7}
+        onAnsweredLocally={onAnsweredLocally}
+        onAnswerOutcome={vi.fn()}
+      />,
+    )
 
     await user.click(screen.getByRole('button', { name: 'answer' }))
     expect(bodies).toEqual([{ dialogId: 7, index: 1 }])
@@ -74,7 +88,14 @@ describe('useDialogResolve', () => {
   it('reports a landed answer as true', async () => {
     const user = userEvent.setup()
     stubFetch(() => Response.json({ settled: false }))
-    render(<ResolveProbe sessionId="01S" dialogId={7} onAnsweredLocally={vi.fn()} />)
+    render(
+      <ResolveProbe
+        sessionId="01S"
+        dialogId={7}
+        onAnsweredLocally={vi.fn()}
+        onAnswerOutcome={vi.fn()}
+      />,
+    )
 
     await user.click(screen.getByRole('button', { name: 'answer' }))
     expect(screen.getByTestId('landed')).toHaveTextContent('true')
@@ -86,13 +107,23 @@ describe('useDialogResolve', () => {
       Response.json({ error: 'settled', message: 'first answer won' }, { status: 409 }),
     )
     const onAnsweredLocally = vi.fn()
-    render(<ResolveProbe sessionId="01S" dialogId={7} onAnsweredLocally={onAnsweredLocally} />)
+    const onAnswerOutcome = vi.fn()
+    render(
+      <ResolveProbe
+        sessionId="01S"
+        dialogId={7}
+        onAnsweredLocally={onAnsweredLocally}
+        onAnswerOutcome={onAnswerOutcome}
+      />,
+    )
 
     await user.click(screen.getByRole('button', { name: 'answer' }))
     expect(screen.getByTestId('error')).toHaveTextContent('')
     // a settled dialog is gone either way, so the answer reports as landed
     expect(screen.getByTestId('landed')).toHaveTextContent('true')
     expect(onAnsweredLocally).toHaveBeenCalledWith(7)
+    // the settled answer hardens the claim, attention may settle on it
+    expect(onAnswerOutcome).toHaveBeenCalledWith(7, true)
   })
 
   it('surfaces a refusal as the card error', async () => {
@@ -101,13 +132,21 @@ describe('useDialogResolve', () => {
       Response.json({ error: 'busy', message: 'turn owns the loop' }, { status: 409 }),
     )
     const onAnsweredLocally = vi.fn()
-    render(<ResolveProbe sessionId="01S" dialogId={7} onAnsweredLocally={onAnsweredLocally} />)
+    const onAnswerOutcome = vi.fn()
+    render(
+      <ResolveProbe
+        sessionId="01S"
+        dialogId={7}
+        onAnsweredLocally={onAnsweredLocally}
+        onAnswerOutcome={onAnswerOutcome}
+      />,
+    )
 
     await user.click(screen.getByRole('button', { name: 'answer' }))
     expect(screen.getByTestId('error')).toHaveTextContent('turn owns the loop')
-    // ownership still lands: the dialog stays answerable, another surface's
-    // settle may close it meanwhile
-    expect(onAnsweredLocally).toHaveBeenCalledWith(7)
+    // the claim released again: the dialog stays open, so a later outcome
+    // from another surface must still paint
+    expect(onAnswerOutcome).toHaveBeenCalledWith(7, false)
     // a refused answer reports as not landed so a caller can keep its draft
     expect(screen.getByTestId('landed')).toHaveTextContent('false')
   })
@@ -115,22 +154,41 @@ describe('useDialogResolve', () => {
   it('marks ownership at submission, ahead of the response', async () => {
     const { release } = holdFetch()
     const onAnsweredLocally = vi.fn()
-    render(<ResolveProbe sessionId="01S" dialogId={7} onAnsweredLocally={onAnsweredLocally} />)
+    const onAnswerOutcome = vi.fn()
+    render(
+      <ResolveProbe
+        sessionId="01S"
+        dialogId={7}
+        onAnsweredLocally={onAnsweredLocally}
+        onAnswerOutcome={onAnswerOutcome}
+      />,
+    )
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'answer' }))
     // the settled frame can land while the post is still in flight, so the
     // ownership mark leads the response
     expect(onAnsweredLocally).toHaveBeenCalledWith(7)
+    // the outcome waits for the response, so attention never settles on a
+    // submit that may still be refused
+    expect(onAnswerOutcome).not.toHaveBeenCalled()
 
     await act(async () => release())
     expect(onAnsweredLocally).toHaveBeenCalledTimes(1)
+    expect(onAnswerOutcome).toHaveBeenCalledWith(7, true)
   })
 
   it('ignores a second answer while one is in flight', async () => {
     const { release, spy } = holdFetch()
     const onAnsweredLocally = vi.fn()
-    render(<ResolveProbe sessionId="01S" dialogId={7} onAnsweredLocally={onAnsweredLocally} />)
+    render(
+      <ResolveProbe
+        sessionId="01S"
+        dialogId={7}
+        onAnsweredLocally={onAnsweredLocally}
+        onAnswerOutcome={vi.fn()}
+      />,
+    )
 
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'answer' }))

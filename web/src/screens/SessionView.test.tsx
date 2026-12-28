@@ -565,6 +565,76 @@ describe('SessionView', () => {
     await waitFor(() => expect(screen.queryByText('Pick one')).not.toBeInTheDocument())
   })
 
+  it('leaves a refused dialog unclaimed so a later outcome still shows', async () => {
+    fetcher.on(`/api/sessions/${VIEW}/resolve`, () =>
+      Response.json({ error: 'busy', message: 'turn owns the loop' }, { status: 409 }),
+    )
+    renderView()
+    const ws = await openSocket()
+
+    frame(ws, {
+      type: 'init',
+      sessionId: VIEW,
+      state: snapshotFor(VIEW, {
+        interactions: [
+          { id: 42, kind: 'pick', prompt: 'Allow write access?', options: ['allow', 'deny'] },
+        ],
+      }),
+      entries: [],
+    })
+    expect(await screen.findByText('Allow write access?')).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'allow' }))
+
+    // the refusal renders on the card, having settled no attention row: the
+    // dialog is still open
+    expect(await screen.findByText('turn owns the loop')).toBeInTheDocument()
+    expect(fetcher.callsTo('/attention/ack')).toHaveLength(0)
+
+    // the optimistic claim released, so another surface's outcome paints
+    frame(
+      ws,
+      wireEvent('interaction.settled', 1, { id: 42, kind: 'pick', answered: true, index: 1 }),
+    )
+    expect(await screen.findByText('Dialog answered')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('Allow write access?')).not.toBeInTheDocument())
+  })
+
+  it('acks a dialog answer once the resolve lands', async () => {
+    fetcher.on(`/api/sessions/${VIEW}/resolve`, () => Response.json({ settled: false }))
+    renderView()
+    const ws = await openSocket()
+
+    frame(ws, {
+      type: 'init',
+      sessionId: VIEW,
+      pid: 4242,
+      state: snapshotFor(VIEW, {
+        interactions: [
+          { id: 42, kind: 'pick', prompt: 'Allow write access?', options: ['allow', 'deny'] },
+        ],
+      }),
+      entries: [],
+    })
+    expect(await screen.findByText('Allow write access?')).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'deny' }))
+
+    // the landed answer names the acting instance, so twins never settle
+    // each other's dialogs
+    await waitFor(() => {
+      const acks = fetcher.callsTo('/attention/ack')
+      expect(acks).toHaveLength(1)
+      expect(JSON.parse(String(acks[0]!.init?.body))).toEqual({
+        sessionId: VIEW,
+        pid: 4242,
+        dialogId: 42,
+      })
+    })
+  })
+
   it('renders dialogs left by an ended run as read-only context', async () => {
     renderView()
     const ws = await openSocket()

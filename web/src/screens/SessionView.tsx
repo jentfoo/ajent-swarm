@@ -14,6 +14,7 @@ import { Composer } from '../session/Composer'
 import { ChainStrip } from '../session/ChainStrip'
 import { endedBanner, PhaseBanner } from '../session/phases'
 import { DialogDock } from '../session/DialogDock'
+import { dialogAnswerProps } from '../session/dialogResolve'
 import { Notices } from '../session/Notices'
 import { QueuedPrompts } from '../session/QueuedPrompts'
 import { SeatBadge } from '../session/SeatBadge'
@@ -167,10 +168,7 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
         outcomes={state.resolvedElsewhere}
         ended={ended.show}
         autoFocusDialogs={focused}
-        onAnsweredLocally={(dialogId) => {
-          dispatch({ type: 'dialogAnswered', dialogId })
-          acknowledgeDialog(sessionId, dialogId, state.pid) // acting clears the queue row
-        }}
+        {...dialogAnswerProps(sessionId, state.pid, dispatch, acknowledgeDialog)}
         onOutcomeDismissed={(dialogId) => dispatch({ type: 'outcomeDismissed', dialogId })}
       />
       {/* the chain strip leads: its handoff lands before anything queued */}

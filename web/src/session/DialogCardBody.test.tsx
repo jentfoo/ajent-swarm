@@ -50,6 +50,7 @@ function renderBody(
   onNoteIntent = vi.fn(),
 ) {
   const onAnsweredLocally = vi.fn()
+  const onAnswerOutcome = vi.fn()
   render(
     <DialogCardBody
       dialog={dialog}
@@ -57,10 +58,11 @@ function renderBody(
       layout={layout}
       head={head}
       onAnsweredLocally={onAnsweredLocally}
+      onAnswerOutcome={onAnswerOutcome}
       onNoteIntent={onNoteIntent}
     />,
   )
-  return { onAnsweredLocally, onNoteIntent }
+  return { onAnsweredLocally, onAnswerOutcome, onNoteIntent }
 }
 
 const layouts = ['compact', 'touch'] as const
@@ -287,10 +289,12 @@ describe('DialogCardBody names and alerts', () => {
 
   it.each(layouts)('announces a %s resolve refusal as an alert', async (layout) => {
     stubErrorResponse()
-    renderBody(base({ options: ['allow', 'deny'] }), layout)
+    const { onAnswerOutcome } = renderBody(base({ options: ['allow', 'deny'] }), layout)
 
     await userEvent.click(screen.getByRole('button', { name: 'deny' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('mid-run fault')
+    // the refusal reports so the surface releases its optimistic claim
+    expect(onAnswerOutcome).toHaveBeenCalledWith(42, false)
   })
 
   it('announces a touch secret refusal as an alert', async () => {
@@ -315,6 +319,7 @@ describe('DialogCardBody read-only', () => {
         layout={layout}
         readOnly
         onAnsweredLocally={vi.fn()}
+        onAnswerOutcome={vi.fn()}
         onNoteIntent={vi.fn()}
       />,
     )

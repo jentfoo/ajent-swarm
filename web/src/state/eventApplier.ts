@@ -159,7 +159,7 @@ export interface AppliedSessionState {
   pendings: PendingSubmit[]
   droppedRows: DroppedQueueRow[] // recent queue.dropped rows, badged with their cause
   resolvedElsewhere: DialogOutcome[] // dialogs settled without this viewer's answer
-  ownDialogs: Set<number> // dialog ids this client answered; suppresses the outcome card
+  ownDialogs: Set<number> // dialog ids this client claimed, released on a refusal; suppresses the outcome card
 
   exitReason?: string // set once session.exit applies, run ended and turn state closed
 
@@ -184,6 +184,7 @@ export type ApplierAction =
   | { type: 'pendingRecalled'; pendingId: string }
   | { type: 'liveThinkingToggled'; open: boolean }
   | { type: 'dialogAnswered'; dialogId: number }
+  | { type: 'dialogAnswerRefused'; dialogId: number }
   | { type: 'outcomeDismissed'; dialogId: number }
   | { type: 'modeApplied'; mode: string }
 
@@ -349,6 +350,16 @@ export function applierReducer(
       const next = cloneShallow(state)
       const own = new Set(state.ownDialogs)
       own.add(action.dialogId)
+      next.ownDialogs = own
+      return next
+    }
+    case 'dialogAnswerRefused': {
+      // A refused resolve releases the optimistic claim: the dialog stays
+      // open, so a later settled frame still paints its elsewhere outcome.
+      if (!state.ownDialogs.has(action.dialogId)) return state
+      const next = cloneShallow(state)
+      const own = new Set(state.ownDialogs)
+      own.delete(action.dialogId)
       next.ownDialogs = own
       return next
     }

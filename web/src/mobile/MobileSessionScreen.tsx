@@ -38,6 +38,7 @@ import { RewindSheet } from './RewindSheet'
 import { SettingsScreen } from './SettingsScreen'
 import { ToolsScreen } from './ToolsScreen'
 import { DialogDock } from '../session/DialogDock'
+import { dialogAnswerProps } from '../session/dialogResolve'
 
 // MobileSessionScreen drives one session on a phone. The component tree stays
 // shared with desktop (TranscriptView, notices, dialogs, queue chips, Composer,
@@ -195,10 +196,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         dialogs={dialogs}
         outcomes={state.resolvedElsewhere}
         ended={ended.show}
-        onAnsweredLocally={(dialogId) => {
-          dispatch({ type: 'dialogAnswered', dialogId })
-          acknowledgeDialog(sessionId, dialogId, state.pid)
-        }}
+        {...dialogAnswerProps(sessionId, state.pid, dispatch, acknowledgeDialog)}
         onOutcomeDismissed={(dialogId) => dispatch({ type: 'outcomeDismissed', dialogId })}
       />
       {/* the chain strip leads: its handoff lands before anything queued */}

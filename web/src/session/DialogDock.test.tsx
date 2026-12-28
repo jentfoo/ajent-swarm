@@ -35,6 +35,7 @@ function renderDock(dialogs: InteractionPending[], autoFocusDialogs?: boolean) {
       outcomes={[]}
       autoFocusDialogs={autoFocusDialogs}
       onAnsweredLocally={noop}
+      onAnswerOutcome={noop}
       onOutcomeDismissed={noop}
     />,
   )
@@ -42,6 +43,7 @@ function renderDock(dialogs: InteractionPending[], autoFocusDialogs?: boolean) {
 
 function dock(dialogs: InteractionPending[], outcomes: DialogOutcome[] = []) {
   const onAnsweredLocally = vi.fn()
+  const onAnswerOutcome = vi.fn()
   const onOutcomeDismissed = vi.fn()
   render(
     <DialogDock
@@ -49,10 +51,11 @@ function dock(dialogs: InteractionPending[], outcomes: DialogOutcome[] = []) {
       dialogs={dialogs}
       outcomes={outcomes}
       onAnsweredLocally={onAnsweredLocally}
+      onAnswerOutcome={onAnswerOutcome}
       onOutcomeDismissed={onOutcomeDismissed}
     />,
   )
-  return { onAnsweredLocally, onOutcomeDismissed }
+  return { onAnsweredLocally, onAnswerOutcome, onOutcomeDismissed }
 }
 
 function stubFetch(reply: Record<string, unknown>) {
@@ -107,6 +110,7 @@ describe('DialogDock shape mapping', () => {
         dialogs={[base({ id: 43, options: ['a', 'b'], multi: true })]}
         outcomes={[]}
         onAnsweredLocally={() => {}}
+        onAnswerOutcome={() => {}}
         onOutcomeDismissed={() => {}}
       />,
     )
@@ -155,10 +159,28 @@ describe('DialogDock shape mapping', () => {
         Response.json({ error: 'settled', message: 'first answer won' }, { status: 409 }),
       ),
     )
-    dock([base({ options: ['a'] })])
+    const { onAnswerOutcome } = dock([base({ options: ['a'] })])
     await user.click(screen.getByRole('button', { name: 'a' }))
     // no error surfaced: the outcome is a resolved state, never an error
     expect(screen.queryByText(/settled|failed|Resolve failed/i)).not.toBeInTheDocument()
+    // the settled answer reports as landed, so attention may settle on it
+    await vi.waitFor(() => expect(onAnswerOutcome).toHaveBeenCalledWith(42, true))
+  })
+
+  it('reports a refused answer so the surface can release its claim', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({ error: 'busy', message: 'turn owns the loop' }, { status: 409 }),
+      ),
+    )
+    const { onAnsweredLocally, onAnswerOutcome } = dock([base({ options: ['a'] })])
+    await user.click(screen.getByRole('button', { name: 'a' }))
+
+    // ownership claimed at submit, released by the refused outcome
+    expect(onAnsweredLocally).toHaveBeenCalledWith(42)
+    await vi.waitFor(() => expect(onAnswerOutcome).toHaveBeenCalledWith(42, false))
   })
 
   it('shows outcomes answered elsewhere as resolved states', () => {
@@ -173,6 +195,7 @@ describe('DialogDock shape mapping', () => {
         dialogs={[]}
         outcomes={[{ id: 10, answered: false, cancelled: true }]}
         onAnsweredLocally={() => {}}
+        onAnswerOutcome={() => {}}
         onOutcomeDismissed={() => {}}
       />,
     )
@@ -231,12 +254,14 @@ describe('DialogDock permit note flow', () => {
 
   function permitDock(dialogs: InteractionPending[]) {
     const onAnsweredLocally = vi.fn()
+    const onAnswerOutcome = vi.fn()
     const view = render(
       <DialogDock
         sessionId="01S"
         dialogs={dialogs}
         outcomes={[]}
         onAnsweredLocally={onAnsweredLocally}
+        onAnswerOutcome={onAnswerOutcome}
         onOutcomeDismissed={vi.fn()}
       />,
     )
@@ -247,10 +272,11 @@ describe('DialogDock permit note flow', () => {
           dialogs={next}
           outcomes={[]}
           onAnsweredLocally={onAnsweredLocally}
+          onAnswerOutcome={onAnswerOutcome}
           onOutcomeDismissed={vi.fn()}
         />,
       )
-    return { onAnsweredLocally, rerenderWith }
+    return { onAnsweredLocally, onAnswerOutcome, rerenderWith }
   }
 
   const noteInput = () => screen.getByPlaceholderText('Note for the agent (optional)')
@@ -364,7 +390,7 @@ describe('DialogDock permit note flow', () => {
         return Response.json({ settled: false })
       }),
     )
-    const { onAnsweredLocally, rerenderWith } = permitDock([permitDialog(7)])
+    const { onAnsweredLocally, onAnswerOutcome, rerenderWith } = permitDock([permitDialog(7)])
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Deny' }))
     rerenderWith([followUpAsk(8, 'reason for denying')])
@@ -374,8 +400,11 @@ describe('DialogDock permit note flow', () => {
     await vi.waitFor(() => expect(bodies[1]).toEqual({ dialogId: 8, cancel: true }))
     expect(onAnsweredLocally).toHaveBeenCalledWith(8)
     expect(screen.queryByText('reason for denying')).not.toBeInTheDocument()
+    // the ask's outcome waits for its response, so attention never settles early
+    expect(onAnswerOutcome).not.toHaveBeenCalledWith(8, expect.anything())
 
     await act(async () => release())
+    expect(onAnswerOutcome).toHaveBeenCalledWith(8, true)
   })
 
   it('failed auto-answer falls back to hand answering', async () => {
@@ -389,12 +418,14 @@ describe('DialogDock permit note flow', () => {
         return Response.json({ error: 'unexpected', message: 'mid-run fault' }, { status: 500 })
       }),
     )
-    const { rerenderWith } = permitDock([permitDialog(7)])
+    const { onAnswerOutcome, rerenderWith } = permitDock([permitDialog(7)])
     await user.click(screen.getByRole('button', { name: 'Deny' }))
     expect(bodies[0]).toEqual({ dialogId: 7, index: 2 })
 
     rerenderWith([followUpAsk(8, 'reason for denying')])
     await vi.waitFor(() => expect(bodies).toHaveLength(2))
+    // the refused auto-answer reports so the ask's optimistic claim releases
+    await vi.waitFor(() => expect(onAnswerOutcome).toHaveBeenCalledWith(8, false))
     // the intent is spent, the ask renders for hand answering instead of vanishing
     expect(await screen.findByText('reason for denying')).toBeInTheDocument()
   })
@@ -410,7 +441,7 @@ describe('DialogDock permit note flow', () => {
         return Response.json({ error: 'settled', message: 'first answer won' }, { status: 409 })
       }),
     )
-    const { onAnsweredLocally, rerenderWith } = permitDock([permitDialog(7)])
+    const { onAnsweredLocally, onAnswerOutcome, rerenderWith } = permitDock([permitDialog(7)])
     await user.click(screen.getByRole('button', { name: 'Deny' }))
     rerenderWith([followUpAsk(8, 'reason for denying')])
     await vi.waitFor(() => expect(bodies).toHaveLength(2))
@@ -419,6 +450,8 @@ describe('DialogDock permit note flow', () => {
     expect(screen.queryByText(/settled|failed|Resolve failed/i)).not.toBeInTheDocument()
     expect(screen.queryByText('reason for denying')).not.toBeInTheDocument()
     expect(onAnsweredLocally).toHaveBeenCalledWith(8)
+    // the benign settle reports as landed, attention may settle on it
+    expect(onAnswerOutcome).toHaveBeenCalledWith(8, true)
   })
 
   it('stale intent leaves the ask to hand answering', async () => {
@@ -552,6 +585,7 @@ describe('DialogDock digit answers', () => {
         dialogs={[{ id: 8, kind: 'ask', prompt: 'reason for denying', text: true }]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -611,6 +645,7 @@ describe('DialogDock digit answers', () => {
         dialogs={[{ ...optionsDialog(8), prompt: 'second' }]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -689,6 +724,7 @@ describe('DialogDock focus policy', () => {
         dialogs={[textDialog(1), textDialog(2)]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -705,6 +741,7 @@ describe('DialogDock focus policy', () => {
         dialogs={[textDialog(2)]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -723,6 +760,7 @@ describe('DialogDock arrival announcements', () => {
         dialogs={dialogs}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -742,6 +780,7 @@ describe('DialogDock arrival announcements', () => {
         dialogs={[base({ prompt: 'Proceed?' })]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -761,6 +800,7 @@ describe('DialogDock arrival announcements', () => {
         ]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -780,6 +820,7 @@ describe('DialogDock arrival announcements', () => {
         dialogs={[base({ id: 8, prompt: 'second question' })]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -795,6 +836,7 @@ describe('DialogDock arrival announcements', () => {
         dialogs={[]}
         outcomes={[{ id: 9, answered: true, cancelled: false, index: 0 }]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -816,6 +858,7 @@ describe('DialogDock ended sessions', () => {
         outcomes={outcomes}
         ended
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -855,6 +898,7 @@ describe('DialogDock ended sessions', () => {
         dialogs={[base({ options: ['allow', 'deny'] })]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -867,6 +911,7 @@ describe('DialogDock ended sessions', () => {
         outcomes={[]}
         ended
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -900,6 +945,7 @@ describe('DialogDock secret press', () => {
         dialogs={[base({ text: true, secret: true })]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )
@@ -924,6 +970,7 @@ describe('DialogDock secret press', () => {
         dialogs={[base({ text: true, secret: true })]}
         outcomes={[]}
         onAnsweredLocally={noop}
+        onAnswerOutcome={noop}
         onOutcomeDismissed={noop}
       />,
     )

@@ -5,6 +5,7 @@ import type { DialogOutcome } from '../state/eventApplier'
 import { ResolvedChip } from './DialogBodies'
 import { DialogCardBody } from './DialogCardBody'
 import { usePermitNoteAutoAnswer } from './decisionNote'
+import type { DialogAnswerOutcome } from './dialogResolve'
 
 // DialogDock sits above the composer and lists open dialogs oldest first,
 // rendering through the shared DialogCardBody. This shell owns placement and
@@ -42,6 +43,7 @@ export function DialogDock({
   autoFocusDialogs = true,
   ended = false,
   onAnsweredLocally,
+  onAnswerOutcome,
   onOutcomeDismissed,
 }: {
   sessionId: string
@@ -51,12 +53,16 @@ export function DialogDock({
   autoFocusDialogs?: boolean
   ended?: boolean // the run has ended: dialogs render as read-only context
   onAnsweredLocally: (dialogId: number) => void
+  // onAnswerOutcome fires on each resolve's response: landed answers settle
+  // attention, refusals release the optimistic claim (dialogResolve.ts)
+  onAnswerOutcome: DialogAnswerOutcome
   onOutcomeDismissed: (dialogId: number) => void
 }): ReactElement {
   const { suppressed, recordIntent } = usePermitNoteAutoAnswer(
     sessionId,
     dialogs,
     onAnsweredLocally,
+    onAnswerOutcome,
   )
   // an ended run settles nothing, so no dialog stays suppressed either
   const visible = ended ? dialogs : dialogs.filter((dlg) => !suppressed.has(dlg.id))
@@ -78,6 +84,7 @@ export function DialogDock({
               head={autoFocusDialogs && i === 0}
               readOnly={ended}
               onAnsweredLocally={onAnsweredLocally}
+              onAnswerOutcome={onAnswerOutcome}
               onNoteIntent={recordIntent}
             />
           ))}

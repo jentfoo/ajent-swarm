@@ -34,6 +34,7 @@ describe('TouchDialogDock', () => {
         dialogs={[approve]}
         outcomes={[]}
         onAnsweredLocally={answered}
+        onAnswerOutcome={() => {}}
         onOutcomeDismissed={() => {}}
       />,
     )
@@ -64,6 +65,7 @@ describe('TouchDialogDock', () => {
         dialogs={[{ id: 7, kind: 'secret', prompt: 'API key?', text: true, secret: true }]}
         outcomes={[]}
         onAnsweredLocally={() => {}}
+        onAnswerOutcome={() => {}}
         onOutcomeDismissed={() => {}}
       />,
     )
@@ -95,6 +97,7 @@ describe('TouchDialogDock', () => {
           dialogs={[]}
           outcomes={[outcome]}
           onAnsweredLocally={() => {}}
+          onAnswerOutcome={() => {}}
           onOutcomeDismissed={onOutcomeDismissed}
         />,
       )
@@ -121,6 +124,7 @@ describe('TouchDialogDock', () => {
         dialogs={[]}
         outcomes={[{ id: 9, answered: false, cancelled: true }]}
         onAnsweredLocally={() => {}}
+        onAnswerOutcome={() => {}}
         onOutcomeDismissed={onOutcomeDismissed}
       />,
     )
@@ -152,6 +156,7 @@ describe('TouchDialogDock secret focus', () => {
         outcomes={[]}
         autoFocusDialogs={autoFocusDialogs}
         onAnsweredLocally={() => {}}
+        onAnswerOutcome={() => {}}
         onOutcomeDismissed={() => {}}
       />
     )
@@ -215,6 +220,7 @@ describe('TouchDialogDock secret press', () => {
         dialogs={[secretDialog]}
         outcomes={[]}
         onAnsweredLocally={() => {}}
+        onAnswerOutcome={() => {}}
         onOutcomeDismissed={() => {}}
       />,
     )
@@ -239,6 +245,7 @@ describe('TouchDialogDock secret press', () => {
         dialogs={[secretDialog]}
         outcomes={[]}
         onAnsweredLocally={() => {}}
+        onAnswerOutcome={() => {}}
         onOutcomeDismissed={() => {}}
       />,
     )
@@ -290,6 +297,7 @@ describe('TouchDialogDock permit note flow', () => {
         dialogs={dialogs}
         outcomes={[]}
         onAnsweredLocally={answered}
+        onAnswerOutcome={() => {}}
         onOutcomeDismissed={() => {}}
       />,
     )
@@ -301,6 +309,7 @@ describe('TouchDialogDock permit note flow', () => {
           dialogs={next}
           outcomes={[]}
           onAnsweredLocally={answered}
+          onAnswerOutcome={() => {}}
           onOutcomeDismissed={() => {}}
         />,
       )

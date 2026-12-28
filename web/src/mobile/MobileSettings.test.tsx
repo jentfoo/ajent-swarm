@@ -166,12 +166,21 @@ describe('MobileSettings', () => {
   })
 
   it('signs out from its account section', async () => {
+    let signedOut = false
     const fetchSpy = vi.fn(async (url: string | URL, init?: RequestInit) => {
       const path = String(url).split('?')[0]
-      if (path === '/api/me') return Response.json({ username: 'you', via: 'cookie' })
+      // the cleared cookie reads anon to the gate's later credential probes
+      if (path === '/api/me') {
+        return signedOut
+          ? Response.json({ error: 'unauthorized' }, { status: 401 })
+          : Response.json({ username: 'you', via: 'cookie' })
+      }
       if (path === '/api/settings') return Response.json({ titleModel: '' })
       if (path === '/api/models/options') return Response.json(REGISTRY)
-      if (path === '/api/auth/logout' && init?.method === 'POST') return Response.json({})
+      if (path === '/api/auth/logout' && init?.method === 'POST') {
+        signedOut = true
+        return Response.json({})
+      }
       return Response.json([])
     })
     vi.stubGlobal('fetch', fetchSpy)

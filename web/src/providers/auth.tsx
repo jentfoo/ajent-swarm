@@ -36,9 +36,15 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 // the only sign-out control
 export const signOutWait = 15_000
 
-// AuthProvider resolves the gate state from /api/me once per mount and keeps
-// watching for session expiry: a fresh 401 drops back to anon so expired
-// sessions land on the login screen with the current location kept.
+// anonReprobeMs paces the anonymous credential re-check, so a recovered
+// service or another tab's login restores the gate without a fresh sign-in
+export const anonReprobeMs = 5_000
+
+// AuthProvider resolves the gate state from /api/me and keeps watching for
+// session expiry: a fresh 401 drops back to anon so expired sessions land on
+// the login screen with the current location kept. While anon the credential
+// check keeps running, so a transient failure or another tab's login returns
+// the device to the authenticated UI on its own.
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading')
   const [principal, setPrincipal] = useState<{
@@ -51,34 +57,69 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // mirrors loggingOut synchronously, so an overlapping click cannot start a
   // second sign-out behind a button that has not re-rendered disabled yet
   const loggingOutRef = useRef(false)
-
+  // mirrors status for the unauthorized listener, which fires from network
+  // events outside the render flow
+  const statusRef = useRef(status)
   useEffect(() => {
-    let alive = true
-    auth
-      .me()
-      .then((me) => {
-        if (!alive) return
-        setStatus('authed')
-        setPrincipal({ username: me.username, home: me.home, recovery: me.recovery })
-      })
-      .catch((err: unknown) => {
-        if (!alive) return
-        setStatus(
-          err instanceof ApiError && err.code === 'bootstrap_required' ? 'bootstrap' : 'anon',
-        )
-      })
-    return () => {
-      alive = false
+    statusRef.current = status
+  }, [status])
+
+  // checkAuth resolves the gate from one credential probe: a valid cookie
+  // commits the principal and turns authed, the no-password answer moves to
+  // bootstrap, any other failure leaves the gate alone, except that a gate
+  // still loading falls to anon where the login screen is the safe default
+  const checkAuth = useCallback(async () => {
+    try {
+      const me = await auth.me()
+      // The bump retires 401 notices from requests dispatched before the
+      // cookie landed, and re-arms a stream parked by an expired one.
+      bumpAuthEpoch()
+      setPrincipal({ username: me.username, home: me.home, recovery: me.recovery })
+      setStatus('authed')
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'bootstrap_required') setStatus('bootstrap')
+      else setStatus((prev) => (prev === 'loading' ? 'anon' : prev))
     }
   }, [])
+
+  // Probes run while loading or anon: one right away, then while anon a slow
+  // cadence plus one on tab return. A recovered service or another tab's
+  // login turns the gate authed on its own, and the authed /login redirect
+  // takes over from there.
+  useEffect(() => {
+    if (status !== 'loading' && status !== 'anon') return
+    let busy = false
+    const reprobe = () => {
+      if (busy) return // one probe at a time, a hung request must not pile up
+      busy = true
+      void checkAuth().finally(() => {
+        busy = false
+      })
+    }
+    reprobe() // the first probe must not wait out the cadence
+    const timer =
+      status === 'anon'
+        ? setInterval(reprobe, anonReprobeMs) // the cadence keeps watching while anon
+        : null
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') reprobe()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      if (timer !== null) clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [status, checkAuth])
 
   useEffect(
     () =>
       onUnauthorized(() => {
         // An expired session surfaces anywhere, the login screen reads the
-        // current location from the router to restore it afterwards. The last
-        // refused sign-out belongs to the session that just ended.
-        setLogoutError('')
+        // current location from the router to restore it afterwards. A live
+        // session's end also retires the last refused sign-out, it belonged
+        // to the session that just ended. The anon re-probe's own 401s carry
+        // no news, so a refusal's message stays readable.
+        if (statusRef.current === 'authed') setLogoutError('')
         setStatus((prev) => (prev === 'authed' ? 'anon' : prev))
       }),
     [],

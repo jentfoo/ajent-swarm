@@ -67,7 +67,9 @@ describe('DraftSurfaces', () => {
           .replace(/^https?:\/\/[^/]+/, '')
           .split('?')[0]
         const method = init?.method ?? 'GET'
-        if (path === '/api/me') return meReplies[credential]()
+        // a refused roster means the session ended, later credential probes
+        // must see the dead cookie too
+        if (path === '/api/me') return meReplies[rosterUnauthorized ? 'anon' : credential]()
         if (path === '/api/auth/login' && method === 'POST') {
           credential = 'authed'
           rosterUnauthorized = false // the fresh cookie answers the roster again

@@ -106,9 +106,10 @@ export function SwarmProvider({ children }: { children: ReactNode }) {
   // Connect eagerly so the banner tracks the real socket even before a view
   // subscribes, runs after the listener above to catch its transitions.
   useEffect(() => stream.connect(), [stream])
-  // A fresh cookie re-arms a stream parked by an expired one; connect() is a
-  // no-op while a socket already lives. The epoch fires exactly when a login
-  // or bootstrap lands, keeping this independent of the auth React context.
+  // A fresh cookie re-arms a stream parked by an expired one, and connect()
+  // is a no-op while a socket already lives. The epoch fires on each
+  // confirmed credential: a login, or the anon re-probe restoring a session
+  // another tab landed, so this stays independent of the auth React context.
   useEffect(() => onAuthEpoch(() => stream.connect()), [stream])
 
   const onSessions = useCallback((rows: SessionStatus[]) => {

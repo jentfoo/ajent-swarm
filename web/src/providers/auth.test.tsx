@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { AuthProvider, useAuth, signOutWait } from './auth'
+import { AuthProvider, useAuth, signOutWait, anonReprobeMs } from './auth'
 import { request } from '../api/client'
 
 // Probe drives the gate machine directly: the span mirrors the status, the
@@ -29,17 +29,24 @@ describe('AuthProvider', () => {
     vi.unstubAllGlobals()
   })
 
+  // stubAuth answers the pre-password gate and one bootstrap attempt. A
+  // landed password, saved here or beaten by another tab's, ends the
+  // bootstrap-required state so later probes read it as plain unauthorized.
   function stubAuth(bootstrapReply: () => Response) {
+    let passwordSet = false
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string | URL | Request, init?: RequestInit) => {
         const path = String(url).replace(/^https?:\/\/[^/]+/, '')
         if (path === '/api/me') {
-          // the pending-service answer, mirroring the gate middleware envelope
-          return Promise.resolve(Response.json({ error: 'bootstrap_required' }, { status: 503 }))
+          return passwordSet
+            ? Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 }))
+            : Promise.resolve(Response.json({ error: 'bootstrap_required' }, { status: 503 }))
         }
         if (path === '/api/auth/bootstrap' && init?.method === 'POST') {
-          return Promise.resolve(bootstrapReply())
+          const res = bootstrapReply()
+          if (res.status !== 400) passwordSet = true
+          return Promise.resolve(res)
         }
         throw new Error(`unexpected fetch ${init?.method ?? 'GET'} ${path}`)
       }),
@@ -84,31 +91,41 @@ describe('AuthProvider', () => {
     await statusIs('anon')
   })
 
-  // stubLoginFlow covers the sign-in sequence: the mount me is anon, login
-  // sets the cookie, the next me is authed. sessionsReply feeds any /api/
-  // sessions poll dispatched alongside the flow, logoutReply answers the
-  // sign-out.
+  // stubLoginFlow covers the sign-in sequence: the cookie only lives between
+  // a login and a logout, and every authed route answers it, so the anon
+  // re-probe sees the same credential verdict the dropped request did.
+  // sessionsReply feeds any /api/sessions poll dispatched alongside the flow,
+  // logoutReply answers the sign-out.
   function stubLoginFlow(
     sessionsReply: () => Promise<Response>,
     logoutReply?: (init?: RequestInit) => Response | Promise<Response>,
   ) {
-    let meCalls = 0
+    let cookieLive = false
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string | URL | Request, init?: RequestInit) => {
         const path = String(url).replace(/^https?:\/\/[^/]+/, '')
-        if (path === '/api/sessions') return sessionsReply()
+        if (path === '/api/sessions') {
+          return sessionsReply().then((res) => {
+            if (res.status === 401) cookieLive = false // the session died server-side
+            return res
+          })
+        }
         if (path === '/api/me') {
-          meCalls++
-          return meCalls === 1
-            ? Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 }))
-            : Promise.resolve(Response.json({ username: 'you' }))
+          return cookieLive
+            ? Promise.resolve(Response.json({ username: 'you' }))
+            : Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 }))
         }
         if (path === '/api/auth/login' && init?.method === 'POST') {
+          cookieLive = true
           return Promise.resolve(new Response(null, { status: 204 }))
         }
         if (path === '/api/auth/logout' && init?.method === 'POST' && logoutReply) {
-          return Promise.resolve(logoutReply(init))
+          // a refused revocation keeps the cookie, anything else ends it
+          return Promise.resolve(logoutReply(init)).then((res) => {
+            if (res.status !== 500) cookieLive = false
+            return res
+          })
         }
         throw new Error(`unexpected fetch ${init?.method ?? 'GET'} ${path}`)
       }),
@@ -152,6 +169,202 @@ describe('AuthProvider', () => {
       await request('/api/sessions').catch(() => undefined)
     })
     await statusIs('anon')
+  })
+
+  it.each([
+    ['network failure', () => Promise.reject(new TypeError('load failed'))],
+    [
+      'server failure',
+      () => Promise.resolve(Response.json({ error: 'internal_error' }, { status: 500 })),
+    ],
+  ])('recovers after a transient probe failure (%s)', async (_name, fail) => {
+    let meCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request) => {
+        const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+        if (path === '/api/me') {
+          meCalls++
+          return meCalls === 1 ? fail() : Promise.resolve(Response.json({ username: 'you' }))
+        }
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    )
+
+    // the failed first probe lands on the login screen like any other anon
+    // answer, and the re-probe finds the service healthy again
+    await statusIs('authed')
+  })
+
+  it('moves to bootstrap after a transient failure', async () => {
+    let meCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request) => {
+        const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+        if (path === '/api/me') {
+          meCalls++
+          return meCalls === 1
+            ? Promise.resolve(Response.json({ error: 'internal_error' }, { status: 500 }))
+            : Promise.resolve(Response.json({ error: 'bootstrap_required' }, { status: 503 }))
+        }
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    )
+
+    // the re-probe re-reads the real gate state, a service reset while the
+    // probe was failing still reaches the bootstrap screen
+    await statusIs('bootstrap')
+  })
+
+  it('restores a parallel tab login on cadence', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let cookieLive = false
+    let meCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request) => {
+        const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+        if (path === '/api/me') {
+          meCalls++
+          return cookieLive
+            ? Promise.resolve(Response.json({ username: 'you' }))
+            : Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 }))
+        }
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    )
+    await statusIs('anon')
+
+    // the shared cookie lands and the next cadence probe takes the gate back
+    await act(async () => {
+      cookieLive = true
+      await vi.advanceTimersByTimeAsync(anonReprobeMs)
+    })
+    await statusIs('authed')
+
+    // the interval retires with the anon state, no probes keep running
+    const settled = meCalls
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(anonReprobeMs * 2)
+    })
+    expect(meCalls).toBe(settled)
+  })
+
+  it('reprobes when the tab returns', async () => {
+    let cookieLive = false
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request) => {
+        const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+        if (path === '/api/me') {
+          return cookieLive
+            ? Promise.resolve(Response.json({ username: 'you' }))
+            : Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 }))
+        }
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    )
+    await statusIs('anon')
+
+    // another tab signed in while this one was hidden, the visibility
+    // re-check picks the cookie up the moment the tab returns
+    await act(async () => {
+      cookieLive = true
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await statusIs('authed')
+  })
+
+  it('survives a stale 401 after restore', async () => {
+    let cookieLive = false
+    let settleStale!: (reply: Response) => void
+    const staleReply = new Promise<Response>((resolve) => {
+      settleStale = resolve
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request) => {
+        const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+        if (path === '/api/me') {
+          return cookieLive
+            ? Promise.resolve(Response.json({ username: 'you' }))
+            : Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 }))
+        }
+        if (path === '/api/sessions') return staleReply
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    )
+    await statusIs('anon')
+    // the poll leaves before the cookie exists, its 401 lands after restore
+    const stale = request('/api/sessions').catch(() => undefined)
+    await act(async () => {
+      cookieLive = true
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await statusIs('authed')
+    await act(async () => {
+      settleStale(Response.json({ error: 'unauthorized' }, { status: 401 }))
+      await stale
+    })
+    expect(screen.getByTestId('status').textContent).toBe('authed')
+  })
+
+  it('keeps one reprobe in flight', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let meCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string | URL | Request) => {
+        const path = String(url).replace(/^https?:\/\/[^/]+/, '')
+        if (path === '/api/me') {
+          meCalls++
+          // the first probe confirms anon, the next one hangs like a socket
+          // stuck against a paused service
+          return meCalls === 1
+            ? Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 }))
+            : new Promise<Response>(() => {})
+        }
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    )
+    await statusIs('anon')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(anonReprobeMs * 3)
+    })
+    // the hung probe holds the slot, the cadence does not pile up requests
+    expect(meCalls).toBe(2)
   })
 
   const sessionsEmpty = () => Promise.resolve(Response.json([]))

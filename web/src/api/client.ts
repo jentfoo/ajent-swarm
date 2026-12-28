@@ -35,9 +35,10 @@ function notifyUnauthorized(err: ApiError) {
   }
 }
 
-// Auth generation, bumped when a fresh session cookie lands. A poll dispatched
-// while anon can resolve 401 after the cookie exists, and that late notice
-// must not bounce the new session back to the login screen.
+// Auth generation, bumped whenever a credential check confirms a session or
+// a login lands one. A poll dispatched while anon can resolve 401 after the
+// cookie exists, and that late notice must not bounce the new session back
+// to the login screen.
 let authEpoch = 0
 
 type EpochListener = () => void

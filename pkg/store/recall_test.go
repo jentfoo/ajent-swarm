@@ -116,6 +116,8 @@ func TestRecordRecallLine(t *testing.T) {
 func TestScrubRecallLine(t *testing.T) {
 	t.Parallel()
 
+	at := time.UnixMilli(1730000000000)
+
 	t.Run("withholds_text_keeps_row", func(t *testing.T) {
 		st := newTestStore(t)
 		ctx := t.Context()
@@ -127,8 +129,60 @@ func TestScrubRecallLine(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, rows) // withheld rows never surface
 
-		// the id still resolves: a second scrub answers not found, not a miss
+		// the withheld id keeps resolving, an unknown one answers not found
+		require.NoError(t, st.ScrubRecallLine(ctx, id))
 		require.ErrorIs(t, st.ScrubRecallLine(ctx, id+1), ErrNotFound)
+	})
+
+	t.Run("older_duplicates_stay_hidden", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+		var newest int64
+		for i, text := range []string{"fix bug", "ship it", "fix bug", "hold the fold", "fix bug"} {
+			id, err := st.RecordRecallLine(ctx, "/repo", text, at.Add(time.Duration(i)*time.Minute))
+			require.NoError(t, err)
+			newest = id
+		}
+		require.NoError(t, st.ScrubRecallLine(ctx, newest))
+
+		rows, err := st.RecallLines(ctx, "/repo", "", 10)
+		require.NoError(t, err)
+		// the withheld text never comes back through an older duplicate
+		assert.Equal(t, []string{"hold the fold", "ship it"}, recallTexts(rows))
+	})
+
+	t.Run("scrub_stays_within_workspace", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+		id, err := st.RecordRecallLine(ctx, "/repo", "shared prompt", at)
+		require.NoError(t, err)
+		_, err = st.RecordRecallLine(ctx, "/other", "shared prompt", at.Add(time.Second))
+		require.NoError(t, err)
+		require.NoError(t, st.ScrubRecallLine(ctx, id))
+
+		rows, err := st.RecallLines(ctx, "/other", "", 10)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"shared prompt"}, recallTexts(rows)) // the other workspace keeps its copy
+		rows, err = st.RecallLines(ctx, "/repo", "", 10)
+		require.NoError(t, err)
+		assert.Empty(t, rows)
+	})
+
+	t.Run("resubmit_after_scrub_surfaces", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+		id, err := st.RecordRecallLine(ctx, "/repo", "fix bug", at)
+		require.NoError(t, err)
+		require.NoError(t, st.ScrubRecallLine(ctx, id))
+		retried, err := st.RecordRecallLine(ctx, "/repo", "fix bug", at.Add(time.Minute))
+		require.NoError(t, err)
+
+		rows, err := st.RecallLines(ctx, "/repo", "", 10)
+		require.NoError(t, err)
+		// a fresh submit is a new occurrence, not an older duplicate
+		require.Len(t, rows, 1)
+		assert.Equal(t, retried, rows[0].ID)
+		assert.Equal(t, "fix bug", rows[0].Text)
 	})
 }
 
@@ -146,9 +200,7 @@ func TestRecallLinesQuery(t *testing.T) {
 	t.Run("narrows_case_insensitive", func(t *testing.T) {
 		rows, err := st.RecallLines(ctx, "/repo", "FIX THE", 10)
 		require.NoError(t, err)
-		require.Len(t, rows, 2)
-		assert.Equal(t, "fix the flake", rows[0].Text)
-		assert.Equal(t, "Fix the retry loop", rows[1].Text)
+		assert.Equal(t, []string{"fix the flake", "Fix the retry loop"}, recallTexts(rows))
 	})
 
 	t.Run("limit_caps_matches", func(t *testing.T) {
@@ -163,4 +215,13 @@ func TestRecallLinesQuery(t *testing.T) {
 		assert.NotNil(t, rows)
 		assert.Empty(t, rows)
 	})
+}
+
+// recallTexts extracts one listing's texts in order.
+func recallTexts(rows []RecallLine) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.Text
+	}
+	return out
 }

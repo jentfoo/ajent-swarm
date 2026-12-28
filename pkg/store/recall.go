@@ -93,16 +93,38 @@ func insertRecallLineTx(ctx context.Context, tx *sql.Tx,
 	return id, nil
 }
 
-// ScrubRecallLine withholds one row's text, keeping its id resolvable: the
-// committed facts refused the content, so recall never offers it again. An
-// unknown id reports ErrNotFound.
+// ScrubRecallLine withholds one submitted prompt's text across its workspace's
+// recall rows, ids staying resolvable: an older duplicate must not resurface
+// withheld content. An unknown id reports ErrNotFound.
 func (s *Store) ScrubRecallLine(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE recall_lines SET text = '' WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("scrub recall line %d: %w", id, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		workspace string
+		text      string
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT workspace, text FROM recall_lines WHERE id = ?`, id,
+	).Scan(&workspace, &text)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("scrub recall line %d: %w", id, err)
+	}
+	if text != "" { // a withheld row has nothing left to clear
+		if _, err = tx.ExecContext(ctx,
+			`UPDATE recall_lines SET text = '' WHERE workspace = ? AND text = ?`,
+			workspace, text); err != nil {
+			return fmt.Errorf("scrub recall line %d: %w", id, err)
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("scrub recall line %d: %w", id, err)
 	}
 	return nil
 }

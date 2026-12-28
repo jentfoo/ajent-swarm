@@ -39,8 +39,9 @@ type RecallLine struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// RecallStore persists the workspace recall mirror of typed submits. A nil
-// store disables recording, and listings then serve ajent's own sources alone.
+// RecallStore persists the workspace recall mirror of typed submits. Scrubbing
+// withholds a row's text across its workspace's mirror rows. A nil store
+// disables recording, and listings then serve ajent's own sources alone.
 type RecallStore interface {
 	RecordRecallLine(ctx context.Context, workspace, text string, at time.Time) (int64, error)
 	ScrubRecallLine(ctx context.Context, id int64) error
@@ -292,9 +293,9 @@ func (a *sessionActor) recallDropWait(pendingID string) {
 	a.recallWithhold(row)
 }
 
-// recallWithhold scrubs one recorded row's text, best effort: the row keeps
-// its id so references resolve, recall just never offers the content. A row
-// the cap already pruned scrubs as nothing.
+// recallWithhold scrubs one recorded row's text, best effort: the store clears
+// every mirror row carrying it, so an older duplicate cannot resurface the
+// content. A row the cap already pruned scrubs as nothing.
 func (a *sessionActor) recallWithhold(row int64) {
 	wctx, cancel := context.WithTimeout(a.mgr.storeCtx, storeWriteWait)
 	defer cancel()

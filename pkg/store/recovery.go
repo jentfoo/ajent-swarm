@@ -77,6 +77,9 @@ func (s *Store) RebindSession(ctx context.Context, oldID, newID string) error {
 	}{
 		{what: "chains parent", q: `UPDATE chains SET parent_id = ? WHERE parent_id = ?`},
 		{what: "chains child", q: `UPDATE chains SET child_id = ? WHERE child_id = ?`},
+		// a membership on the new id gives way even when the old id carried none
+		{what: "group member giving way", q: `DELETE FROM session_group_members
+            WHERE session_id = ?`, args: []any{newID}},
 		{what: "group members", q: `UPDATE OR REPLACE session_group_members SET session_id = ?
             WHERE session_id = ?`},
 		{what: "parks", q: `UPDATE parked SET session_id = ? WHERE session_id = ?`},

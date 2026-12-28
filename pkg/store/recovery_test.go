@@ -240,6 +240,60 @@ func TestRebindSession(t *testing.T) {
 		assert.Equal(t, int64(50), turns["01NEW"])
 	})
 
+	t.Run("ungrouped_old_drops_new_group", func(t *testing.T) {
+		t.Parallel()
+		st := newTestStore(t)
+		ctx := t.Context()
+		require.NoError(t, st.SaveGroup(ctx, Group{ID: "grp_1", Color: 2, CreatedAt: 1, UpdatedAt: 1}))
+		require.NoError(t, st.AssignSessions(ctx, "grp_1", []string{"01NEW", "01P"}))
+
+		// the old session carried no group, so the recreated one must leave the
+		// membership it already held, the way the registry drops it
+		require.NoError(t, st.RebindSession(ctx, "01OLD", "01NEW"))
+
+		groups, err := st.LoadGroups(ctx)
+		require.NoError(t, err)
+		require.Len(t, groups, 1)
+		assert.Equal(t, []string{"01P"}, groups[0].Members)
+	})
+
+	t.Run("old_group_replaces_new_group", func(t *testing.T) {
+		t.Parallel()
+		st := newTestStore(t)
+		ctx := t.Context()
+		require.NoError(t, st.SaveGroup(ctx, Group{ID: "grp_1", Color: 2, CreatedAt: 1, UpdatedAt: 1}))
+		require.NoError(t, st.SaveGroup(ctx, Group{ID: "grp_2", Color: 3, CreatedAt: 2, UpdatedAt: 2}))
+		require.NoError(t, st.AssignSessions(ctx, "grp_1", []string{"01OLD", "01P"}))
+		require.NoError(t, st.AssignSessions(ctx, "grp_2", []string{"01NEW"}))
+
+		require.NoError(t, st.RebindSession(ctx, "01OLD", "01NEW"))
+
+		groups, err := st.LoadGroups(ctx)
+		require.NoError(t, err)
+		require.Len(t, groups, 2)
+		byID := make(map[string]Group, len(groups))
+		for _, g := range groups {
+			byID[g.ID] = g
+		}
+		assert.ElementsMatch(t, []string{"01NEW", "01P"}, byID["grp_1"].Members)
+		assert.Empty(t, byID["grp_2"].Members) // the emptied group keeps only its row
+	})
+
+	t.Run("same_group_moves_once", func(t *testing.T) {
+		t.Parallel()
+		st := newTestStore(t)
+		ctx := t.Context()
+		require.NoError(t, st.SaveGroup(ctx, Group{ID: "grp_1", Color: 2, CreatedAt: 1, UpdatedAt: 1}))
+		require.NoError(t, st.AssignSessions(ctx, "grp_1", []string{"01OLD", "01NEW", "01P"}))
+
+		require.NoError(t, st.RebindSession(ctx, "01OLD", "01NEW"))
+
+		groups, err := st.LoadGroups(ctx)
+		require.NoError(t, err)
+		require.Len(t, groups, 1)
+		assert.ElementsMatch(t, []string{"01NEW", "01P"}, groups[0].Members)
+	})
+
 	t.Run("untitled_old_keeps_new_title", func(t *testing.T) {
 		t.Parallel()
 		st := newTestStore(t)

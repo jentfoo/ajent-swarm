@@ -1203,18 +1203,21 @@ func TestRecoveryNamedRecreate(t *testing.T) {
 	assert.Len(t, env.rs.rebinds, 1)
 }
 
+// newRebindManager builds a manager with only the recovery store wired, for
+// tests driving rebindSession directly.
+func newRebindManager() *Manager {
+	return New(Options{
+		Log:           testLogger(),
+		Discover:      func() ([]ctl.Instance, error) { return nil, nil },
+		RecoveryStore: newMemRecoveryStore(),
+	})
+}
+
 func TestRebindSessionAcks(t *testing.T) {
 	t.Parallel()
-	newManager := func() *Manager {
-		return New(Options{
-			Log:           testLogger(),
-			Discover:      func() ([]ctl.Instance, error) { return nil, nil },
-			RecoveryStore: newMemRecoveryStore(),
-		})
-	}
 
 	t.Run("merged_ledger_prunes_to_bound", func(t *testing.T) {
-		m := newManager()
+		m := newRebindManager()
 		m.mu.Lock()
 		for i := range maxDialogAcksPerSession + 10 {
 			m.dialogAcks[dialogAckKey{"01OLD", 7, uint64(i + 1)}] = int64(1_000 + i)
@@ -1247,7 +1250,7 @@ func TestRebindSessionAcks(t *testing.T) {
 	})
 
 	t.Run("repeated_rebinds_stay_bounded", func(t *testing.T) {
-		m := newManager()
+		m := newRebindManager()
 		for step, pair := range [][2]string{{"01A", "01B"}, {"01B", "01C"}, {"01C", "01D"}} {
 			m.mu.Lock()
 			for i := range maxDialogAcksPerSession {
@@ -1266,6 +1269,59 @@ func TestRebindSessionAcks(t *testing.T) {
 			}
 			m.mu.Unlock()
 		}
+	})
+}
+
+func TestRebindSessionGroups(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ungrouped_old_drops_new_group", func(t *testing.T) {
+		m := newRebindManager()
+		m.mu.Lock()
+		m.addGroupLocked(Group{ID: "grp_1", Color: 2, Members: []string{"01NEW", "01P"}})
+		m.mu.Unlock()
+
+		require.NoError(t, m.rebindSession(t.Context(), "01OLD", "01NEW"))
+
+		m.mu.Lock()
+		assert.Empty(t, m.groupOf["01NEW"])
+		m.mu.Unlock()
+		g, ok := m.Group("grp_1")
+		require.True(t, ok)
+		assert.Equal(t, []string{"01P"}, g.Members)
+	})
+
+	t.Run("old_group_moves_onto_new", func(t *testing.T) {
+		m := newRebindManager()
+		m.mu.Lock()
+		m.addGroupLocked(Group{ID: "grp_1", Color: 2, Members: []string{"01OLD", "01P"}})
+		m.mu.Unlock()
+
+		require.NoError(t, m.rebindSession(t.Context(), "01OLD", "01NEW"))
+
+		m.mu.Lock()
+		assert.Equal(t, "grp_1", m.groupOf["01NEW"])
+		assert.Empty(t, m.groupOf["01OLD"])
+		m.mu.Unlock()
+		g, ok := m.Group("grp_1")
+		require.True(t, ok)
+		assert.ElementsMatch(t, []string{"01NEW", "01P"}, g.Members)
+	})
+
+	t.Run("same_group_moves_once", func(t *testing.T) {
+		m := newRebindManager()
+		m.mu.Lock()
+		m.addGroupLocked(Group{ID: "grp_1", Color: 2, Members: []string{"01OLD", "01NEW", "01P"}})
+		m.mu.Unlock()
+
+		require.NoError(t, m.rebindSession(t.Context(), "01OLD", "01NEW"))
+
+		m.mu.Lock()
+		assert.Equal(t, "grp_1", m.groupOf["01NEW"])
+		m.mu.Unlock()
+		g, ok := m.Group("grp_1")
+		require.True(t, ok)
+		assert.ElementsMatch(t, []string{"01NEW", "01P"}, g.Members)
 	})
 }
 

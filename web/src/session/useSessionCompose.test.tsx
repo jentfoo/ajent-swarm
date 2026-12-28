@@ -215,6 +215,30 @@ describe('useSessionCompose', () => {
     expect(result.current.disabledReason).toBe('Session ended.')
   })
 
+  it('names a recorded exit on a deep link without a stream', async () => {
+    fetcher.on('/api/sessions', () =>
+      Response.json([
+        {
+          sessionId: VIEW,
+          state: 'exited',
+          detail: 'exit status 1',
+          seatHeld: false,
+          seatOurs: false,
+          running: false,
+          idle: true,
+          openInteractions: 0,
+          spawnedBy: 'swarm',
+        },
+      ]),
+    )
+    const { result } = renderCompose(VIEW)
+    await openSocket() // opened but silent: an ended session serves no stream
+
+    // the roster row carries the ended story the connecting stream never will
+    await waitFor(() => expect(result.current.disabledReason).toBe('Session ended: exit status 1.'))
+    expect(result.current.composerDisabled).toBe(true)
+  })
+
   it('recalls a queued prompt above an existing draft with a notice', async () => {
     fetcher.on(`/api/sessions/${VIEW}/recall`, () =>
       Response.json({ id: 'q1', text: 'recalled prompt' }),

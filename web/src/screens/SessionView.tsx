@@ -63,8 +63,9 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
   const { acknowledgeDialog, acknowledgeTurn, itemFor } = useWorkspace()
   const { sessions } = useSwarm()
   const snap = state.snapshot
-  // the roster row keeps the launch facts an ended snapshot never carried
-  const launchOptions = sessions.find((s) => s.sessionId === sessionId)
+  // the roster row keeps the facts an ended snapshot never carried: the launch
+  // options a resume needs, and the recorded exit that banners a deep link
+  const row = sessions.find((s) => s.sessionId === sessionId)
 
   const {
     draft,
@@ -87,7 +88,12 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
   const working = sessionBusy(snap)
   // a one-shot steers and exits: no interrupt, rewind or queue verb
   const oneshot = snap.oneshot === true
-  const ended = endedBanner(phase, state.exitReason)
+  // an ended session serves no actor, so a deep link's stream never settles
+  // the phase nor applies an exit: the roster's recorded facts carry it
+  const ended = endedBanner(phase, state.exitReason, row)
+  // the recorded launch facts resume the session the way it was launched
+  const resumeWorkspace = snap.workspace || row?.workspace || ''
+  const resumeModel = snap.model.key || row?.model
   // the wire's queuedRows is optional, chips and the recall gate share one read
   const queuedRows = snap.queuedRows ?? []
   // sub-agent job records are pull-only: re-listed while any job is live, so
@@ -138,18 +144,21 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
         )}
       </StatusHeader>
 
-      <PhaseBanner phase={phase} />
-      {ended.show && (
+      {ended.show ? (
         <div className="banner warn" role="status">
           {ended.text}{' '}
           <EndedResume
             sessionId={sessionId}
-            workspace={snap.workspace}
-            model={snap.model.key}
-            commandPrefix={launchOptions?.commandPrefix}
+            workspace={resumeWorkspace}
+            model={resumeModel}
+            commandPrefix={row?.commandPrefix}
             onToast={pushToast}
           />
         </div>
+      ) : (
+        // the ended story outranks a transient phase: a recorded exit never
+        // reconnects, so the connecting banner stands down behind it
+        <PhaseBanner phase={phase} />
       )}
 
       <TranscriptView

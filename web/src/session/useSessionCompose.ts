@@ -6,6 +6,7 @@ import type { InteractionPending } from '../api/types'
 import { useToasts } from '../hooks/useToasts'
 import type { ToastView } from '../hooks/useToasts'
 import { useSessionChannel } from '../hooks/useSessionChannel'
+import { useSwarm } from '../providers/swarm'
 import { mergeRecallSources, maxRecallPrompts, recallPrompts } from '../state/derive'
 import type { RecallPrompt } from '../state/derive'
 import type { ComposerRecall } from './Composer'
@@ -50,6 +51,7 @@ interface SessionCompose {
 // state a holding dialog or unreachable session forces onto the composer.
 export function useSessionCompose(sessionId: string): SessionCompose {
   const { state, phase, dispatch } = useSessionChannel(sessionId)
+  const { sessions } = useSwarm()
   const { draft, setDraft, prefill } = useComposerDraft(sessionId)
   const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToasts()
 
@@ -157,10 +159,14 @@ export function useSessionCompose(sessionId: string): SessionCompose {
   // An ended run outranks it: nothing can answer anymore, so the placeholder
   // names how the run stopped (the same sentence the ended banner renders)
   // instead of claiming a dialog needs an answer. Connecting and resyncing
-  // borrow the shared banner copy (phases.tsx) so the placeholder matches it,
-  // a lost session keeps today's short line.
+  // borrow the shared banner copy (phases.tsx), a lost session keeps today's
+  // short line, and a deep link's ended roster row names its recorded exit.
   const dialogs = state.snapshot.interactions ?? []
-  const ended = endedBanner(phase, state.exitReason)
+  const ended = endedBanner(
+    phase,
+    state.exitReason,
+    sessions.find((s) => s.sessionId === sessionId),
+  )
   const composerDisabled = ended.show || phase !== 'live' || dialogs.length > 0
   const disabledReason = ended.show
     ? ended.text

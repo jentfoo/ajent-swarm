@@ -30,6 +30,7 @@ import { Toasts } from '../hooks/Toasts'
 import { useCanGoBack } from '../hooks/useCanGoBack'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useSessionChannel } from '../hooks/useSessionChannel'
+import { useSwarm } from '../providers/swarm'
 import { ModelMenu } from '../ui/ModelMenu'
 import { ChevronLeftIcon, MoreHorizontalIcon } from '../ui/icons'
 import { OverlayMenu } from '../ui/OverlayMenu'
@@ -65,7 +66,10 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
   const navigate = useNavigate()
   const { state, phase, loadOlder, dispatch } = useSessionChannel(sessionId)
   const { acknowledgeDialog, acknowledgeTurn, itemFor, needs, needsInputCount } = useWorkspace()
+  const { sessions } = useSwarm()
   const snap = state.snapshot
+  // the roster row keeps the exit facts an ended deep link's stream never will
+  const row = sessions.find((s) => s.sessionId === sessionId)
 
   const {
     draft,
@@ -90,7 +94,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
   const working = sessionBusy(snap)
   // a one-shot steers and exits: no interrupt, rewind, tools or settings controls
   const oneshot = snap.oneshot === true
-  const ended = endedBanner(phase, state.exitReason)
+  const ended = endedBanner(phase, state.exitReason, row)
   // A live dialog holding the turn takes the composer's and the status bar's
   // room below. An ended run owes no answer, so it keeps both and its composer
   // names how the run stopped.
@@ -146,7 +150,8 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
             />
           </>
         )}
-        {isTransientPhase(phase) && (
+        {/* the ended story outranks a transient phase, like the banner below */}
+        {!ended.show && isTransientPhase(phase) && (
           <span className={`badge ${phase === 'resyncing' ? 'warn' : ''}`}>{phase}</span>
         )}
         <SeatBadge sessionId={sessionId} seat={snap.seat} compact onToast={pushToast} />
@@ -170,14 +175,16 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         />
       </header>
 
-      {ended.show && (
+      {ended.show ? (
         <div className="banner warn" role="status">
           {ended.text}{' '}
           <Link to={`/m/read/${encodeURIComponent(sessionId)}`}>Read the transcript</Link> or resume
           from the launcher.
         </div>
+      ) : (
+        // the ended banner outranks a transient phase, like desktop
+        <PhaseBanner phase={phase} />
       )}
-      <PhaseBanner phase={phase} />
 
       <TranscriptView
         sessionId={sessionId}

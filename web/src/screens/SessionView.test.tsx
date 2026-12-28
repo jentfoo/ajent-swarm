@@ -1270,6 +1270,96 @@ describe('SessionView', () => {
     expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
   })
 
+  it('resumes a deep-linked ended session from the roster facts alone', async () => {
+    const RESUMED = '01RESUMEDDEEP0001'
+    fetcher.on('/api/sessions', (init) =>
+      init?.method === 'POST'
+        ? Response.json({ sessionId: RESUMED, pid: 9 })
+        : Response.json([
+            {
+              sessionId: VIEW,
+              state: 'exited',
+              detail: 'exit status 1',
+              workspace: '/home/you/project',
+              model: 'anthropic/claude-sonnet',
+              commandPrefix: 'env -i',
+              seatHeld: false,
+              seatOurs: false,
+              running: false,
+              idle: true,
+              openInteractions: 0,
+              spawnedBy: 'swarm',
+            },
+          ]),
+    )
+    fetcher.on('/api/saved-sessions', () => Response.json([]))
+    renderView()
+    await openSocket() // opened but silent: an ended session serves no stream
+
+    // the roster's recorded exit carries the banner the stream never settles,
+    // and the transient connecting banner stands down behind it
+    expect(await screen.findByText('Session ended: exit status 1.')).toBeInTheDocument()
+    expect(screen.queryByText(/Connecting to the session stream/)).not.toBeInTheDocument()
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Resume' }))
+
+    // the launch rides the shared resume path under the recorded launch facts
+    await waitFor(() => {
+      const launches = fetcher.callsTo('/api/sessions').filter((c) => c.init?.method === 'POST')
+      expect(launches).toHaveLength(1)
+      expect(JSON.parse(String(launches[0]!.init?.body))).toEqual({
+        workspace: '/home/you/project',
+        mode: 'resume',
+        target: VIEW,
+        model: 'anthropic/claude-sonnet',
+        commandPrefix: 'env -i',
+      })
+    })
+  })
+
+  it('keeps the stream snapshot launch facts over the roster row', async () => {
+    const RESUMED = '01RESUMEDSNAP0001'
+    fetcher.on('/api/sessions', (init) =>
+      init?.method === 'POST'
+        ? Response.json({ sessionId: RESUMED, pid: 9 })
+        : Response.json([
+            {
+              sessionId: VIEW,
+              state: 'exited',
+              detail: 'exit status 1',
+              workspace: '/home/you/roster',
+              model: 'anthropic/claude-haiku',
+              seatHeld: false,
+              seatOurs: false,
+              running: false,
+              idle: true,
+              openInteractions: 0,
+              spawnedBy: 'swarm',
+            },
+          ]),
+    )
+    fetcher.on('/api/saved-sessions', () => Response.json([]))
+    renderView()
+    const ws = await openSocket()
+
+    frame(ws, { type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+    frame(ws, { type: 'child', sessionId: VIEW, state: 'exited' })
+
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Resume' }))
+
+    // the stream served the facts itself, the roster row only fills a gap
+    await waitFor(() => {
+      const launches = fetcher.callsTo('/api/sessions').filter((c) => c.init?.method === 'POST')
+      expect(launches).toHaveLength(1)
+      expect(JSON.parse(String(launches[0]!.init?.body))).toEqual({
+        workspace: '/home/you/project',
+        mode: 'resume',
+        target: VIEW,
+        model: 'anthropic/claude-sonnet',
+      })
+    })
+  })
+
   it('hides the seat takeover when the seat is free or already ours', async () => {
     renderView()
     const ws = await openSocket()

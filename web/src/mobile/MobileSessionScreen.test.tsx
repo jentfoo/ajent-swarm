@@ -873,6 +873,30 @@ describe('MobileSessionScreen', () => {
     expect(await screen.findByText('Connecting to the session stream…')).toBeInTheDocument()
   })
 
+  it('banners a deep-linked ended session from the roster facts', async () => {
+    fetcher.on('/api/sessions', () =>
+      Response.json([
+        {
+          sessionId: VIEW,
+          state: 'exited',
+          detail: 'exit status 1',
+          seatHeld: false,
+          seatOurs: false,
+          running: false,
+          idle: true,
+          openInteractions: 0,
+          spawnedBy: 'swarm',
+        },
+      ]),
+    )
+    renderScreen()
+    await openSocket() // opened but silent: an ended session serves no stream
+
+    // the recorded exit carries the banner, the connecting story stands down
+    expect(await screen.findByText(/Session ended: exit status 1\./)).toBeInTheDocument()
+    expect(screen.queryByText('Connecting to the session stream…')).not.toBeInTheDocument()
+  })
+
   it('banners a replayed exit without the phase settling', async () => {
     renderScreen()
     const ws = await openSocket()

@@ -1,3 +1,5 @@
+import { childEnded } from '../api/types'
+import type { SessionStatus } from '../api/types'
 import type { SessionPhase } from '../stream/swarmStream'
 
 // phaseText is the one sentence per transient session phase, every banner that
@@ -32,11 +34,20 @@ interface EndedBanner {
 
 // endedBanner is the one derivation both session surfaces consume for the
 // ended banner, so trigger condition and copy cannot drift apart. A session
-// that exited shows it even while the phase has not settled on 'ended'.
-export function endedBanner(phase: SessionPhase, exitReason?: string): EndedBanner {
+// that exited shows it even while the phase has not settled on 'ended'. The
+// roster row carries it for a deep link to a session no actor serves anymore:
+// its stream never settles a phase nor applies an exit event, so the recorded
+// state and exit note stand in, a live stream outranking a stale row.
+export function endedBanner(
+  phase: SessionPhase,
+  exitReason?: string,
+  row?: Pick<SessionStatus, 'state' | 'detail'>,
+): EndedBanner {
+  const recorded = row !== undefined && phase !== 'live' && childEnded(row.state)
+  const reason = exitReason ?? (recorded ? row?.detail : undefined)
   return {
-    show: phase === 'ended' || exitReason !== undefined,
-    text: `Session ended${exitReason ? `: ${exitReason}` : ''}.`,
+    show: phase === 'ended' || exitReason !== undefined || recorded,
+    text: `Session ended${reason ? `: ${reason}` : ''}.`,
   }
 }
 

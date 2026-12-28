@@ -15,7 +15,8 @@
 //     unsettled exit, and ended sessions never resnapshot
 //   - queue rows resolve by id, secret redaction respected
 //   - a user-shell card (a `!`/`!!` label) outlives its turn: snapshots keep
-//     it, the injected "User Ran:" flush retires it, a count cap bounds it
+//     it, a new turn carries it, the injected "User Ran:" flush retires it,
+//     a count cap bounds it
 //
 // The reducer returns new top-level state objects per action, while the entry
 // map and child index mutate in place. Every mutating operation is idempotent
@@ -517,7 +518,16 @@ function applyEvent(state: AppliedSessionState, ev: WireEvent): AppliedSessionSt
 
     case 'turn.start': {
       const model = decode<{ model?: string }>(ev.data)?.model ?? ''
-      next.live = { model, thinking: '', thinkingOpen: true, text: '', textOpen: true, tools: [] }
+      // A fresh buffer keeps the staged user-shell cards: they execute outside
+      // any turn and retire only on their flush, carrier or the count cap.
+      next.live = {
+        model,
+        thinking: '',
+        thinkingOpen: true,
+        text: '',
+        textOpen: true,
+        tools: stagedShellTools(state.live),
+      }
       next.snapshot = { ...next.snapshot, running: true }
       return next
     }
@@ -954,10 +964,16 @@ function applyResnapshot(state: AppliedSessionState, snap: CtlState): AppliedSes
   return next
 }
 
+// stagedShellTools picks a buffer's user-shell cards, the one family that
+// outlives a turn: retirement stays with the flush, carrier and count cap.
+function stagedShellTools(live: LiveTurn | null): ToolCallView[] {
+  return live?.tools.filter((t) => t.shell) ?? []
+}
+
 // shellOnlyLive strips one not-running buffer down to its user-shell cards,
 // dropping the sealed stream residue. Returns null when no shell card stays.
 function shellOnlyLive(live: LiveTurn): LiveTurn | null {
-  const tools = live.tools.filter((t) => t.shell)
+  const tools = stagedShellTools(live)
   if (tools.length === 0) return null
   return {
     ...live,

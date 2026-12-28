@@ -1362,6 +1362,66 @@ describe('applierReducer user shell cards', () => {
     expect(s.live).toBeNull()
   })
 
+  it('carries staged cards across turns', () => {
+    let s = apply(
+      initialSessionState(),
+      shellStart(1, 'shell-1', '! make test'),
+      ev('tool.result', 2, { id: 'shell-1', name: 'bash', output: 'built' }),
+      shellStart(3, 'shell-2', '!! git status'),
+      ev('turn.end', 4, { stop: 'end_turn' }),
+    )
+    // the next turn's fresh buffer keeps every staged card, finished or not
+    s = apply(s, ev('turn.start', 5, { model: 'next' }), ev('text.delta', 6, { delta: 'working' }))
+    expect(s.live?.tools.map((t) => t.id)).toEqual(['shell-1', 'shell-2'])
+    expect(s.live?.text).toBe('working')
+  })
+
+  it('carries only shell cards', () => {
+    let s = apply(
+      initialSessionState(),
+      ev('turn.start', 1, { model: 'm' }),
+      ev('tool.start', 2, { id: 'c1', name: 'bash', input: '{}' }),
+      shellStart(3, 'shell-1', '! make test'),
+      ev('turn.end', 4, { stop: 'end_turn' }),
+    )
+    s = apply(s, ev('turn.start', 5, { model: 'next' }))
+    // the sealed agent call drops, the staged run rides into the new turn
+    expect(s.live?.tools.map((t) => t.id)).toEqual(['shell-1'])
+    expect(s.live?.model).toBe('next')
+  })
+
+  it('carried card retires on flush', () => {
+    let s = apply(
+      initialSessionState(),
+      shellStart(1, 'shell-1', '! make test'),
+      ev('tool.result', 2, { id: 'shell-1', name: 'bash', output: 'built' }),
+      ev('turn.end', 3, { stop: 'end_turn' }),
+      ev('turn.start', 4, { model: 'm' }),
+    )
+    // the flush lands after the boundary and still retires the carried card
+    s = apply(s, ev('entry.append', 5, { entry: flushEntry('01FLUSH00000000000', 'make test') }))
+    expect(s.live).toBeNull()
+  })
+
+  it('carried card keeps streaming', () => {
+    const s = apply(
+      initialSessionState(),
+      shellStart(1, 'shell-1', '!! git status'),
+      ev('tool.output', 2, { id: 'shell-1', delta: 'on main' }),
+      ev('turn.end', 3, { stop: 'end_turn' }),
+      ev('turn.start', 4, { model: 'm' }),
+      ev('tool.result', 5, { id: 'shell-1', name: 'bash', output: 'on main' }),
+    )
+    // the result lands on the carried card, not a recreated card that lost
+    // the deltas painted before the boundary
+    expect(s.live?.tools).toHaveLength(1)
+    expect(s.live?.tools[0]).toMatchObject({
+      id: 'shell-1',
+      outputs: ['on main'],
+      result: { output: 'on main' },
+    })
+  })
+
   it('drops the oldest `!!` cards past the count cap', () => {
     let s = initialSessionState()
     for (let i = 1; i <= 7; i++) {
@@ -1374,6 +1434,23 @@ describe('applierReducer user shell cards', () => {
       'shell-5',
       'shell-6',
       'shell-7',
+    ])
+  })
+
+  it('caps across the turn boundary', () => {
+    let s = initialSessionState()
+    for (let i = 1; i <= 5; i++) {
+      s = apply(s, shellStart(i, `shell-${i}`, `!! cmd ${i}`))
+    }
+    s = apply(s, ev('turn.start', 6, { model: 'm' }))
+    s = apply(s, shellStart(7, 'shell-6', '!! cmd 6'))
+    // the count cap spans turns: the oldest card drops, five stay
+    expect(s.live?.tools.map((t) => t.id)).toEqual([
+      'shell-2',
+      'shell-3',
+      'shell-4',
+      'shell-5',
+      'shell-6',
     ])
   })
 })

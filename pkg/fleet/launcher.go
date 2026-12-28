@@ -29,6 +29,7 @@ const (
 	exitGraceDefault  = 10 * time.Second // /exit settles before SIGTERM
 	termGraceDefault  = 5 * time.Second  // SIGTERM before SIGKILL
 	killGrace         = 3 * time.Second
+	reapWait          = time.Second // shutdown bound for a killed child's reaper to land its record
 
 	stopPollEvery = 25 * time.Millisecond
 
@@ -695,7 +696,8 @@ func (m *Manager) persistLostChildren(lost []ChildRecord) {
 // reconcileAdopted marks re-adopted children exited once their pid provably
 // died: no waitable handle exists, so only the watch notices. A run its actor
 // proves empty drops its row instead. Called from the registry watch, whose
-// cadence keeps this cheap.
+// cadence keeps this cheap, and once from killChildren after the watch
+// stopped for shutdown.
 func (m *Manager) reconcileAdopted() {
 	m.mu.Lock()
 	candidates := bulk.SliceFilter(func(cp *childProc) bool {
@@ -733,7 +735,10 @@ func (m *Manager) reconcileAdopted() {
 }
 
 // killChildren terminates every running child, used only when the operator
-// asked the service to take its children down on exit.
+// asked the service to take its children down on exit. The watch has stopped
+// by then, so adopted rows the signals ended are settled here and the spawned
+// children's reapers are waited out. Stop returns with every terminated child
+// recorded as exited, so a restart never reads the shutdown as a fresh loss.
 func (m *Manager) killChildren() {
 	m.mu.Lock()
 	running := bulk.SliceFilter(func(cp *childProc) bool { return cp.rec.ExitedAt.IsZero() },
@@ -741,19 +746,39 @@ func (m *Manager) killChildren() {
 	m.mu.Unlock()
 	// the start-time probe can block, so it stays outside the lock
 	pids := m.signalLive(running, syscall.SIGTERM)
-	if len(pids) == 0 {
-		return
+	if len(pids) > 0 {
+		m.log.Info("terminating children on shutdown", "count", len(pids))
+		if !pidsGone(pids, m.termGrace) {
+			m.signalLive(running, syscall.SIGKILL) // a pid may have been reused meanwhile
+			pidsGone(pids, killGrace)
+		}
 	}
-	m.log.Info("terminating children on shutdown", "count", len(pids))
-	if !pidsGone(pids, m.termGrace) {
-		m.signalLive(running, syscall.SIGKILL) // a pid may have been reused meanwhile
-		pidsGone(pids, killGrace)
+	m.awaitReapers(running)
+	m.reconcileAdopted()
+}
+
+// awaitReapers waits, bounded, for the reapers of spawned children the
+// shutdown killed, so their exits are recorded before Stop returns and the
+// store closes. A child that outlived the signals has no reap coming, so the
+// bound caps the wait and the next startup re-adopts the running row.
+func (m *Manager) awaitReapers(cps []*childProc) {
+	for _, cp := range cps {
+		if cp.adopted || reaped(cp) {
+			continue
+		}
+		select {
+		case <-cp.exit:
+		case <-time.After(reapWait):
+			m.log.Warn("child exit not recorded before shutdown", "pid", cp.rec.PID)
+		}
 	}
 }
 
 // signalLive sends sig to every child's process group whose record still
 // names a process swarm spawned, and returns the pids it signaled. A recorded
 // exit or a reused pid skips the child, so no signal reaches a stranger.
+// Every child it signals is marked stopping, so the settle that notices its
+// death attributes it to swarm.
 func (m *Manager) signalLive(cps []*childProc, sig syscall.Signal) []int {
 	var pids []int
 	for _, cp := range cps {
@@ -762,6 +787,9 @@ func (m *Manager) signalLive(cps []*childProc, sig syscall.Signal) []int {
 			continue
 		}
 		if signalGroup(rec.PID, sig) == nil {
+			m.mu.Lock()
+			cp.stopping = true // the death is swarm's doing, however it lands
+			m.mu.Unlock()
 			pids = append(pids, rec.PID)
 		}
 	}

@@ -1412,26 +1412,153 @@ func TestSignalChild(t *testing.T) {
 }
 
 func TestKillChildren(t *testing.T) {
-	t.Parallel()
 	skipWithoutProcStart(t)
-	env := newLaunchEnv(t, true) // the shutdown flag takes children down
+	t.Parallel()
 
-	// a real termproof child beside a stale row whose pid a stranger inherited:
-	// the KILL escalation must re-check identities too
-	const sid = "01KILLCHILD0000001"
-	stubChildEnv(t, env.home, "termproof", sid, "")
-	res, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: launchWorkspace(t, env.home)})
-	require.NoError(t, err)
+	t.Run("terminates_running_children", func(t *testing.T) {
+		t.Parallel()
+		env := newLaunchEnv(t, true) // the shutdown flag takes children down
 
-	stranger := strangerProcess(t)
-	seedChild(env.m, ChildRecord{
-		PID: stranger, SessionID: "01KILLREUSE0000001", StartedAt: time.Now().Add(-time.Hour),
+		// a real termproof child beside a stale row whose pid a stranger inherited:
+		// the KILL escalation must re-check identities too
+		const sid = "01KILLCHILD0000001"
+		stubChildEnv(t, env.home, "termproof", sid, "")
+		res, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: launchWorkspace(t, env.home)})
+		require.NoError(t, err)
+
+		stranger := strangerProcess(t)
+		seedChild(env.m, ChildRecord{
+			PID: stranger, SessionID: "01KILLREUSE0000001", StartedAt: time.Now().Add(-time.Hour),
+		})
+
+		env.m.killChildren()
+
+		require.Eventually(t, func() bool { return pidGone(res.PID) }, 3*time.Second, testPoll)
+		assert.False(t, pidGone(stranger))
 	})
 
-	env.m.killChildren()
+	// an adopted child has no reaper and the watch stopped before the kill, so
+	// the settle can only happen inside the shutdown itself: a row left running
+	// reads as a fresh loss on the next startup
+	t.Run("settles_adopted_terminated", func(t *testing.T) {
+		t.Parallel()
+		home := testutil.IsolateDir(t)
+		bin := writeStubBin(t, home)
+		cs := newFakeChildStore()
+		const sid = "01KILLADOPT0000001"
+		cmd := spawnOrphanRow(t, home, bin, cs, sid, launchWorkspace(t, home))
 
-	require.Eventually(t, func() bool { return pidGone(res.PID) }, 3*time.Second, testPoll)
-	assert.False(t, pidGone(stranger))
+		m := New(Options{
+			Log:          testLogger(),
+			Discover:     func() ([]ctl.Instance, error) { return nil, nil },
+			PollInterval: time.Hour,
+			ChildrenDir:  filepath.Join(home, "children"),
+			ChildStore:   cs,
+			TermGrace:    40 * time.Millisecond,
+		})
+		m.Start(t.Context()) // adopt re-owns the orphan before the kill
+		t.Cleanup(m.Stop)
+
+		m.killChildren()
+
+		require.True(t, pidGone(cmd.Process.Pid))
+		rec, ok := cs.byPID(cmd.Process.Pid)
+		require.True(t, ok)
+		assert.False(t, rec.ExitedAt.IsZero())
+		assert.Equal(t, "stopped by swarm", rec.ExitNote)
+	})
+
+	// a child that ends on its own inside the shutdown window was never
+	// signaled, so it settles as gone rather than swarm's stop
+	t.Run("settles_adopted_natural_end", func(t *testing.T) {
+		t.Parallel()
+		home := testutil.IsolateDir(t)
+		bin := writeStubBin(t, home)
+		cs := newFakeChildStore()
+		const sid = "01KILLGONE00000001"
+		cmd := spawnOrphanRow(t, home, bin, cs, sid, launchWorkspace(t, home))
+
+		m := New(Options{
+			Log:          testLogger(),
+			Discover:     func() ([]ctl.Instance, error) { return nil, nil },
+			PollInterval: time.Hour,
+			ChildrenDir:  filepath.Join(home, "children"),
+			ChildStore:   cs,
+		})
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+
+		_ = signalGroup(cmd.Process.Pid, syscall.SIGKILL)
+		require.Eventually(t, func() bool { return pidGone(cmd.Process.Pid) }, 3*time.Second, testPoll)
+
+		m.killChildren()
+
+		rec, ok := cs.byPID(cmd.Process.Pid)
+		require.True(t, ok)
+		assert.False(t, rec.ExitedAt.IsZero())
+		assert.Equal(t, "gone", rec.ExitNote)
+	})
+
+	// the spawned child's reaper lands its record inside the shutdown, so the
+	// store closes on an ended row instead of a restart reading a fresh loss
+	t.Run("records_spawned_exit_before_return", func(t *testing.T) {
+		t.Parallel()
+		env := newLaunchEnv(t, true)
+		const sid = "01KILLREAP00000001"
+		stubChildEnv(t, env.home, "serve", sid, "")
+		res, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: launchWorkspace(t, env.home)})
+		require.NoError(t, err)
+		cp := childFor(env, res.PID)
+		require.NotNil(t, cp)
+
+		env.m.killChildren()
+
+		require.True(t, reaped(cp))
+		rec, ok := env.cs.byPID(res.PID)
+		require.True(t, ok)
+		assert.False(t, rec.ExitedAt.IsZero())
+	})
+}
+
+func TestAwaitReapers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("waits_for_landed_reaper", func(t *testing.T) {
+		t.Parallel()
+		m := New(Options{Log: testLogger()})
+		cp := &childProc{exit: make(chan struct{})}
+		release := make(chan struct{})
+		go func() {
+			<-release
+			close(cp.exit)
+		}()
+		done := make(chan struct{})
+		go func() {
+			m.awaitReapers([]*childProc{cp})
+			close(done)
+		}()
+
+		// the reaper holds the wait open until its record has landed
+		select {
+		case <-done:
+			require.Fail(t, "awaitReapers returned before the reaper landed")
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(release)
+		<-done
+		assert.True(t, reaped(cp))
+	})
+
+	t.Run("bounds_stuck_reaper", func(t *testing.T) {
+		t.Parallel()
+		m := New(Options{Log: testLogger()})
+		// no reaper will ever close this channel, the wait must stay bounded
+		cp := &childProc{exit: make(chan struct{})}
+
+		m.awaitReapers([]*childProc{cp})
+
+		assert.False(t, reaped(cp))
+	})
 }
 
 func TestAdopt(t *testing.T) {

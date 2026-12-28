@@ -13,9 +13,9 @@ const OriginSwarm = "swarm"
 
 // Child is one row of the children table: a tracked ajent process, either
 // swarm-spawned or external by Origin. ExitCode is nil while the process
-// runs, negative when a signal ended it, and stays nil for externals, which
-// swarm never reaps. Oneshot marks a cli prompted (-p, piped) run, external
-// rows only.
+// runs, negative when a signal ended it, and stays nil for the rows swarm
+// never reaps: externals and re-adopted children. Oneshot marks a cli
+// prompted (-p, piped) run, external rows only.
 type Child struct {
 	ID          int64
 	PID         int

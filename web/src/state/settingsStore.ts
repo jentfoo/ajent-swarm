@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 
 import { describeError } from '../api/errors'
 import { settings } from '../api/endpoints'
+import type { GlobalSettings } from '../api/types'
 
 // The one swarm-level settings cache every surface reads. A module store
 // rather than a provider keeps the rail footer, the desktop settings dialog
@@ -11,7 +12,7 @@ import { settings } from '../api/endpoints'
 export interface SettingsState {
   autoGroup: boolean // the server default when the row is absent
   titleModel: string
-  loaded: boolean // the first read landed, so the defaults are not a guess
+  loaded: boolean // a reply landed, so the controls unlocked
   loadError: string
   savingAutoGroup: boolean
   savingTitleModel: boolean
@@ -19,9 +20,18 @@ export interface SettingsState {
   titleModelError: string
 }
 
-const initialState: SettingsState = {
+// The cache plus whether each value is server-sourced. A failed read leaves
+// the defaults guesses, and a guess must never pass for a stored value.
+interface CacheState extends SettingsState {
+  autoGroupKnown: boolean
+  titleModelKnown: boolean
+}
+
+const initialState: CacheState = {
   autoGroup: true,
   titleModel: '',
+  autoGroupKnown: false,
+  titleModelKnown: false,
   loaded: false,
   loadError: '',
   savingAutoGroup: false,
@@ -30,8 +40,9 @@ const initialState: SettingsState = {
   titleModelError: '',
 }
 
-let state = initialState
-let version = 0 // bumped by every write start, drops in-flight reads that would clobber it
+let state: CacheState = initialState
+// bumped by every write start and settle, drops reads that raced a write
+let version = 0
 let refresh: Promise<void> | null = null
 // newest request per field wins, so one setting's save never blocks or
 // settles another's
@@ -40,7 +51,7 @@ let titleModelToken = 0
 
 const listeners = new Set<() => void>()
 
-function emit(next: SettingsState) {
+function emit(next: CacheState) {
   state = next
   for (const listener of listeners) listener()
 }
@@ -56,6 +67,32 @@ function snapshot() {
   return state
 }
 
+// The field a write reply settles.
+type WrittenField = 'autoGroup' | 'titleModel'
+
+// foldReply merges one full settings document into the cache. A field with a
+// write in flight keeps its optimistic value, that write's own reply settles
+// it. A read refreshes every free field. A write reply lands its own field
+// plus any value still unknown, one already answered keeps its value rather
+// than rolling back to the older snapshot the write raced. The load error
+// stands until every value is server-sourced, so a write after a failed read
+// cannot hide a value it never loaded.
+function foldReply(s: CacheState, res: GlobalSettings, written?: WrittenField): CacheState {
+  const next: CacheState = { ...s, loaded: true }
+  const read = written === undefined
+  if (!s.savingAutoGroup && (read || written === 'autoGroup' || !s.autoGroupKnown)) {
+    next.autoGroup = res.autoGroup !== false
+    next.autoGroupKnown = true
+  }
+  if (!s.savingTitleModel && (read || written === 'titleModel' || !s.titleModelKnown)) {
+    next.titleModel = res.titleModel ?? ''
+    next.titleModelKnown = true
+  }
+  // every value answered, an earlier read failure no longer hides anything
+  if (next.autoGroupKnown && next.titleModelKnown) next.loadError = ''
+  return next
+}
+
 // refreshSettings re-reads the settings, dropping a reply that raced a write.
 function refreshSettings(): Promise<void> {
   if (refresh !== null) return refresh
@@ -64,14 +101,7 @@ function refreshSettings(): Promise<void> {
     .get()
     .then((res) => {
       if (seen !== version) return
-      emit({
-        ...state,
-        // an in-flight write owns its field: the read started before it
-        autoGroup: state.savingAutoGroup ? state.autoGroup : res.autoGroup !== false,
-        titleModel: state.savingTitleModel ? state.titleModel : (res.titleModel ?? ''),
-        loaded: true,
-        loadError: '',
-      })
+      emit(foldReply(state, res))
     })
     .catch((err: unknown) => {
       if (seen !== version) return
@@ -94,19 +124,14 @@ export async function setAutoGroup(on: boolean): Promise<void> {
   const previous = state.autoGroup
   const mine = ++autoGroupToken
   version++
-  emit({ ...state, autoGroup: on, savingAutoGroup: true, autoGroupError: '', loadError: '' })
+  emit({ ...state, autoGroup: on, savingAutoGroup: true, autoGroupError: '' })
   try {
     const res = await settings.set({ autoGroup: on })
     if (mine !== autoGroupToken) return
-    // the reply echoes both settings; applying only our own keeps a
-    // concurrent write of the other from being clobbered by an older read
-    emit({
-      ...state,
-      autoGroup: res.autoGroup !== false,
-      loaded: true,
-      loadError: '',
-      savingAutoGroup: false,
-    })
+    // the reply carries the whole document: our saving flag drops first so
+    // our own field adopts it
+    version++
+    emit(foldReply({ ...state, savingAutoGroup: false }, res, 'autoGroup'))
   } catch (err) {
     if (mine !== autoGroupToken) return
     emit({
@@ -125,17 +150,12 @@ export async function setTitleModel(model: string): Promise<void> {
   const previous = state.titleModel
   const mine = ++titleModelToken
   version++
-  emit({ ...state, titleModel: model, savingTitleModel: true, titleModelError: '', loadError: '' })
+  emit({ ...state, titleModel: model, savingTitleModel: true, titleModelError: '' })
   try {
     const res = await settings.set({ titleModel: model })
     if (mine !== titleModelToken) return
-    emit({
-      ...state,
-      titleModel: res.titleModel ?? '',
-      loaded: true,
-      loadError: '',
-      savingTitleModel: false,
-    })
+    version++
+    emit(foldReply({ ...state, savingTitleModel: false }, res, 'titleModel'))
   } catch (err) {
     if (mine !== titleModelToken) return
     emit({

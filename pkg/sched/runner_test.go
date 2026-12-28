@@ -925,6 +925,9 @@ func TestPump(t *testing.T) {
 	// sink and resync line.
 	startPump := func(t *testing.T) (*testHarness, chan []byte, chan struct{}) {
 		t.Helper()
+		prevGap := resubscribeGap
+		resubscribeGap = 10 * time.Millisecond // rebuild pacing stays out of the timings
+		t.Cleanup(func() { resubscribeGap = prevGap })
 		h := newHarness(t, nil)
 		out := make(chan []byte, 8)
 		resync := make(chan struct{}, 1)
@@ -964,6 +967,60 @@ func TestPump(t *testing.T) {
 		first.deliver(idleFrame())
 		second.deliver(initFrame())
 		assert.Equal(t, initFrame(), nextFrame(t, out))
+	})
+
+	t.Run("full_watcher_channel_rebuilds", func(t *testing.T) {
+		h, out, _ := startPump(t)
+		first := h.subscription(1)
+		for i := 0; i < cap(out); i++ { // the watcher's channel sits full
+			first.deliver(idleFrame())
+		}
+
+		// a frame past capacity may not vanish silently: the loss must reach the
+		// pump, which rebuilds on a fresh subscription
+		first.deliver(idleFrame())
+		second := h.subscription(2)
+
+		// the watcher catches up: the retired subscription stays silent while
+		// its replacement's frame lands
+		for len(out) > 0 {
+			<-out
+		}
+		first.deliver(idleFrame())
+		second.deliver(initFrame())
+		assert.Equal(t, initFrame(), nextFrame(t, out))
+	})
+
+	t.Run("rebuild_recovers_lost_landing", func(t *testing.T) {
+		h, frames, resync := startPump(t)
+		j := sampleJob(store.ScheduleOnce)
+		run := h.seedRun(h.addJob("watch", nil))
+		t.Cleanup(h.sched.Stop) // unblocks the watcher should the test fail
+
+		first := h.subscription(1)
+		for i := 0; i < cap(frames); i++ { // the watcher's channel sits full
+			first.deliver(idleFrame())
+		}
+
+		// the prompt's landing fires into the full channel and is lost: only the
+		// rebuild's reconciling greeting can still land the run
+		require.NoError(t, h.runner.Submit(t.Context(), "01RUNFAKESESSION00",
+			ctl.SubmitParams{Line: "go", PendingID: pendingID(run)}))
+		h.subscription(2)
+
+		done := make(chan outcome, 1)
+		go func() { done <- h.sched.awaitSettled(run, j, frames, resync, "") }()
+		var o outcome
+		require.Eventually(t, func() bool {
+			select {
+			case o = <-done:
+				return true
+			default:
+				return false
+			}
+		}, settleWindow, 10*time.Millisecond)
+		assert.Equal(t, store.RunOK, o.status)
+		assert.Empty(t, o.err)
 	})
 }
 

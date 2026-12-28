@@ -188,15 +188,17 @@ func (s *Scheduler) execute(run store.Run, j store.Job) {
 
 // frameSink is one subscription's handoff into the watcher's frame channel.
 // Once retired it refuses every frame, so nothing from a replaced subscription
-// lands behind its replacement's greeting.
+// lands behind its replacement's greeting. A full channel drops the frame and
+// reports the loss, so the pump rebuilds for a reconciling init.
 type frameSink struct {
 	mu   sync.Mutex
 	out  chan<- []byte
 	live bool
+	lost chan<- struct{} // the pump's loss signal, fleet overflow drops fire it too
 }
 
-// deliver offers one frame to the watcher: a retired sink or a full channel
-// drops it, the sender never blocks.
+// deliver offers one frame to the watcher: a retired sink drops it, a full
+// channel drops it and reports the loss, the sender never blocks.
 func (f *frameSink) deliver(b []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -205,6 +207,17 @@ func (f *frameSink) deliver(b []byte) {
 	}
 	select {
 	case f.out <- b:
+	default:
+		f.overflow()
+	}
+}
+
+// overflow reports lost frames to the pump, coalescing to one pending signal.
+// Never blocks and reads no mutable state, so any goroutine may call it,
+// including from under deliver's lock.
+func (f *frameSink) overflow() {
+	select {
+	case f.lost <- struct{}{}:
 	default:
 	}
 }
@@ -217,10 +230,11 @@ func (f *frameSink) retire() {
 }
 
 // pump keeps one live subscription on the session's stream for as long as
-// watching lasts: it re-subscribes after an overflow drop, retries while no
-// actor tracks the session yet, and answers each resync request by re-pulling
-// the subscription's init. Drops need no signal, because every fresh
-// subscription greets with a reconciling init.
+// watching lasts: it re-subscribes whenever frames are lost, whether the
+// subscription's queue overflowed or the watcher's own channel filled up,
+// retries while no actor tracks the session yet, and answers each resync
+// request by re-pulling the subscription's init. Lost frames need no replay,
+// because every fresh subscription greets with a reconciling init.
 func (s *Scheduler) pump(sessionID string, out chan<- []byte,
 	resync <-chan struct{}, done <-chan struct{}) {
 	for {
@@ -230,15 +244,10 @@ func (s *Scheduler) pump(sessionID string, out chan<- []byte,
 		default:
 		}
 
-		sink := &frameSink{out: out, live: true}
 		dropped := make(chan struct{}, 1)
-		sub, err := s.runner.Subscribe(sessionID, sink.deliver, func() {
-			select {
-			case dropped <- struct{}{}:
-			default:
-			}
-		})
-		if err != nil {
+		sink := &frameSink{out: out, live: true, lost: dropped}
+		sub, err := s.runner.Subscribe(sessionID, sink.deliver, sink.overflow)
+		if err != nil { // no actor tracks the session yet, retry on the cadence
 			select {
 			case <-done:
 				return
@@ -254,13 +263,21 @@ func (s *Scheduler) pump(sessionID string, out chan<- []byte,
 				sink.retire()
 				s.runner.Unsubscribe(sub)
 				return
-			case <-dropped: // the queue overflowed, rebuild on a fresh subscription
+			case <-dropped: // frames were lost, rebuild on a fresh subscription
 				sink.retire()
 				s.runner.Unsubscribe(sub)
 				replaced = true
 			case <-resync: // held state may have missed events, pull a fresh init
 				s.runner.Resync(sub)
 			}
+		}
+
+		// a rebuild paces itself: a watcher stalled behind a full channel would
+		// otherwise greet-and-drop in a tight loop
+		select {
+		case <-done:
+			return
+		case <-time.After(resubscribeGap):
 		}
 	}
 }

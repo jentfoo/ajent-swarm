@@ -170,6 +170,79 @@ describe('attention ranking', () => {
     expect(third.waiting.map((i) => i.sessionId)).toEqual(['zzz-mover', 'aaa-settled'])
   })
 
+  it('restamps a chained queue move', () => {
+    vi.useFakeTimers()
+    const idle = (sessionId: string) => deriveItem(row({ sessionId }))
+    const busy = (sessionId: string) =>
+      deriveItem(row({ sessionId, running: true, idle: false, kind: 'working', reason: 'busy' }))
+    const chained = (sessionId: string, parent: string) =>
+      deriveItem(row({ sessionId, chainedOn: parent, chainedOnId: 'chn_1' }))
+
+    vi.setSystemTime(1000)
+    const first = rankAttention([idle('zz-mover')])
+    expect(first.waiting.map((i) => i.sessionId)).toEqual(['zz-mover'])
+    expect(first.waiting[0].queuedAt).toBe(1000)
+
+    // adding the chain link moves the awaiting row into Working with its kind
+    // unchanged: the move must re-stamp, landing behind the earlier worker
+    vi.setSystemTime(2000)
+    const second = rankAttention([busy('a-worker'), chained('zz-mover', 'gone-parent')])
+    expect(second.working.map((i) => i.sessionId)).toEqual(['a-worker', 'zz-mover'])
+    expect(second.working[1].queuedAt).toBe(2000)
+
+    // a kind change inside one queue keeps the stamp, the row never left
+    vi.setSystemTime(3000)
+    const third = rankAttention([
+      busy('a-worker'),
+      deriveItem(
+        row({
+          sessionId: 'zz-mover',
+          running: true,
+          idle: false,
+          kind: 'working',
+          chainedOn: 'gone-parent',
+          chainedOnId: 'chn_1',
+        }),
+      ),
+    ])
+    expect(third.working.map((i) => i.sessionId)).toEqual(['a-worker', 'zz-mover'])
+    expect(third.working[1].queuedAt).toBe(2000)
+  })
+
+  it('restamps a row leaving working', () => {
+    vi.useFakeTimers()
+    const idle = (sessionId: string) => deriveItem(row({ sessionId }))
+    const chained = (sessionId: string, parent: string) =>
+      deriveItem(row({ sessionId, chainedOn: parent, chainedOnId: 'chn_1' }))
+
+    vi.setSystemTime(1000)
+    rankAttention([chained('zz-mover', 'gone-parent')])
+    vi.setSystemTime(2000)
+    rankAttention([idle('a-late'), chained('zz-mover', 'gone-parent')])
+
+    // dropping the link sends the row back to Waiting: it must append behind
+    // the earlier arrival, not carry its Working entry stamp over
+    vi.setSystemTime(3000)
+    const last = rankAttention([idle('a-late'), idle('zz-mover')])
+    expect(last.waiting.map((i) => i.sessionId)).toEqual(['a-late', 'zz-mover'])
+    expect(last.waiting[1].queuedAt).toBe(3000)
+  })
+
+  it('prunes stamps for departed rows', () => {
+    vi.useFakeTimers()
+    const idle = (sessionId: string) => deriveItem(row({ sessionId }))
+
+    vi.setSystemTime(1000)
+    rankAttention([idle('zz-gone')])
+    rankAttention([]) // the digest drops the row
+
+    // a row the digest dropped and later re-lists enters fresh: the stale
+    // stamp must be gone, the map never grows back
+    vi.setSystemTime(2000)
+    const returned = rankAttention([idle('zz-gone')])
+    expect(returned.waiting[0].queuedAt).toBe(2000)
+  })
+
   it('ranks chained sessions into working below the session they wait behind', () => {
     vi.useFakeTimers()
     const chained = (sessionId: string, parent: string) =>

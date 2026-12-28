@@ -343,9 +343,10 @@ export function urgencyRank(ended: boolean, item?: Pick<AttentionItem, 'kind'>):
 
 // The digest carries no timestamp for idle or busy transitions, so each
 // session's arrival in its current queue is stamped client-side: one map,
-// re-stamped only when the kind changes, pruned when the session leaves.
-// Reloads re-stamp, settled order is cosmetic and never persisted.
-const queueEntries = new Map<string, { kind: AttentionKind; at: number }>()
+// re-stamped when the queue changes even if the kind does not (a chain link
+// moves an awaiting row from Waiting to Working), pruned when the session
+// leaves. Reloads re-stamp, settled order is cosmetic and never persisted.
+const queueEntries = new Map<string, { queue: AttentionQueue; at: number }>()
 
 // queueKey pairs queue entries by instance.
 function queueKey(item: Pick<AttentionItem, 'sessionId' | 'pid'>): string {
@@ -353,15 +354,18 @@ function queueKey(item: Pick<AttentionItem, 'sessionId' | 'pid'>): string {
 }
 
 // stampQueueEntries pairs every item with its queue entry time, stamping
-// arrivals and kind changes at one shared clock read so a fresh batch stays
-// name-stable, and drops entries for sessions no longer present.
+// arrivals and queue moves at one shared clock read so a fresh batch stays
+// name-stable, and drops entries for sessions no longer present. The queue
+// reads through the same attentionRank the buckets use, so a stamp can never
+// disagree with where the row actually lands.
 function stampQueueEntries(items: readonly AttentionItem[]): AttentionItem[] {
   const now = Date.now()
   const stamped = items.map((item) => {
     const key = queueKey(item)
+    const queue = attentionQueue(item)
     const entry = queueEntries.get(key)
-    if (entry === undefined || entry.kind !== item.kind) {
-      queueEntries.set(key, { kind: item.kind, at: now })
+    if (entry === undefined || entry.queue !== queue) {
+      queueEntries.set(key, { queue, at: now })
       return { ...item, queuedAt: now }
     }
     return { ...item, queuedAt: entry.at }

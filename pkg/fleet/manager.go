@@ -481,15 +481,22 @@ func (m *Manager) diff() error {
 			a.run() //nolint:contextcheck // the actor binds ctx at spawn, not per call
 		}()
 		for _, sub := range adopt {
-			select { // a fresh actor drains its mailbox promptly
-			case a.mailbox <- msgAttach{sub: sub}:
-			default:
-				m.forget(sub)
-				sub.close()
-			}
+			m.attachAdopted(a, sub)
 		}
 	}
 	return nil
+}
+
+// attachAdopted hands one adopted subscription to its replacement actor. The
+// send refuses rather than block the watch loop, and the refusal abandons the
+// subscription fail-open: the viewer reconnects into a fresh init.
+func (m *Manager) attachAdopted(a *sessionActor, sub *subscription) {
+	select {
+	case a.mailbox <- msgAttach{sub: sub}:
+	default:
+		m.forget(sub)
+		sub.abandon()
+	}
 }
 
 // recordedLocked reports whether a child record already covers the pid, so

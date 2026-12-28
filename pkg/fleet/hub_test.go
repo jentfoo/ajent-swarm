@@ -310,6 +310,27 @@ func TestHub(t *testing.T) {
 			2*coalesceWindow, time.Millisecond)
 	})
 
+	t.Run("abandon_drops_after_close", func(t *testing.T) {
+		g := newGatedSub(t)
+
+		inFlight := []byte(`{"frame":"in flight"}`)
+		g.sub.publishFrame(inFlight)
+		<-g.pinned // parked inside deliver, already past its closure check
+
+		g.sub.abandon()
+		assert.True(t, *g.dropped) // the viewer's connection takes the drop
+		select {
+		case <-g.sub.closed:
+		default:
+			t.Fatal("abandon left the subscription open")
+		}
+
+		close(g.gate)
+		require.Equal(t, inFlight, <-g.out) // the frame already handed off completes
+		require.Never(t, func() bool { return pollFrame(g.out) != nil },
+			2*coalesceWindow, time.Millisecond)
+	})
+
 	t.Run("forward_honors_closure_over_queue", func(t *testing.T) {
 		g := newGatedSub(t)
 

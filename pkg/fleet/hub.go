@@ -269,6 +269,13 @@ drain:
 	s.closeOnce.Do(func() { close(s.closed) })
 }
 
+// abandon ends a subscription that never attached: the connection takes the
+// drop, so the viewer reconnects into a fresh init instead of a silent seat.
+func (s *subscription) abandon() {
+	s.close()
+	s.fireDrop()
+}
+
 // forward drains the queue into the connection until it closes or drops.
 func (s *subscription) forward() {
 	for {

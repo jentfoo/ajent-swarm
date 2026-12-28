@@ -1068,6 +1068,73 @@ func TestManager(t *testing.T) {
 	})
 }
 
+func TestAttachAdopted(t *testing.T) {
+	t.Parallel()
+
+	// adoptedSub indexes one raw subscription on the manager, the shape the
+	// adoption handoff moves between actors.
+	adoptedSub := func(t *testing.T, m *Manager, onDrop func()) *subscription {
+		t.Helper()
+		sub := &subscription{
+			sessionID: "01ADOPTDROP00000000",
+			q:         make(chan []byte, subQueue),
+			closed:    make(chan struct{}),
+			deliver:   func([]byte) {},
+			onDrop:    onDrop,
+		}
+		m.mu.Lock()
+		m.nextSubID++
+		sub.id = m.nextSubID
+		m.registerLocked(sub)
+		m.mu.Unlock()
+		return sub
+	}
+
+	t.Run("queues_the_mailbox_send", func(t *testing.T) {
+		t.Parallel()
+		m := New(Options{Log: testLogger()})
+		sub := adoptedSub(t, m, func() {})
+
+		a := &sessionActor{mailbox: make(chan actorMsg, 1)}
+		m.attachAdopted(a, sub)
+
+		select {
+		case msg := <-a.mailbox:
+			attach, ok := msg.(msgAttach)
+			require.True(t, ok)
+			assert.Same(t, sub, attach.sub)
+		default:
+			t.Fatal("the attach never reached the actor mailbox")
+		}
+	})
+
+	t.Run("refused_send_drops_fail_open", func(t *testing.T) {
+		t.Parallel()
+		m := New(Options{Log: testLogger()})
+		dropped := new(bool)
+		sub := adoptedSub(t, m, func() { *dropped = true })
+
+		// a full mailbox stands in for a wedged actor: the send refuses rather
+		// than block the watch loop
+		a := &sessionActor{mailbox: make(chan actorMsg, 1)}
+		a.mailbox <- msgAttach{}
+		m.attachAdopted(a, sub)
+
+		assert.True(t, *dropped) // the connection takes the drop, no silent seat
+		select {
+		case <-sub.closed:
+		default:
+			t.Fatal("the refused subscription was not closed")
+		}
+		m.mu.Lock()
+		_, tracked := m.subs[sub.id]
+		_, bySession := m.bySession[sub.sessionID]
+		m.mu.Unlock()
+		assert.False(t, tracked)
+		assert.False(t, bySession)
+	})
+}
+
 // A first-sighted external session groups with the live sessions of its
 // workspace, the same way a launch would, so an adopted run joins the
 // directory it was started in.

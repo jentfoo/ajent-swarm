@@ -625,6 +625,40 @@ func TestJobs(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("manual_run_deleted_job", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		id, err := st.CreateJob(ctx, sampleJob("raced"))
+		require.NoError(t, err)
+		require.NoError(t, st.DeleteJob(ctx, id))
+
+		// the fire's read landed before the delete won the race: refuse rather
+		// than record history pointing at a gone job
+		jobID := id
+		_, err = st.BeginManualRun(ctx, jobID, false, 4, Run{JobID: &jobID,
+			Trigger: TriggerManual, Status: RunRunning, StartedAt: time.Unix(2000, 0)})
+		require.ErrorIs(t, err, ErrNotFound)
+
+		runs, err := st.Runs(ctx, 0, 10)
+		require.NoError(t, err)
+		assert.Empty(t, runs)
+	})
+
+	t.Run("manual_run_jobless", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		// an ad-hoc run stands alone, no job row needed
+		runID, err := st.BeginManualRun(ctx, 0, false, 4, Run{
+			Trigger: TriggerManual, Status: RunOK, StartedAt: time.Unix(2000, 0)})
+		require.NoError(t, err)
+
+		run, err := st.RunByID(ctx, runID)
+		require.NoError(t, err)
+		assert.Nil(t, run.JobID)
+	})
+
 	t.Run("fail_interrupted_runs", func(t *testing.T) {
 		st := newTestStore(t)
 		ctx := t.Context()

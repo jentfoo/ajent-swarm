@@ -366,8 +366,10 @@ func (s *Store) StartScheduledFire(ctx context.Context, jobID int64,
 }
 
 // BeginManualRun records a manual fire of one job without touching its
-// schedule. The job's skip-if-running policy and the global run limit refuse
-// with ErrLiveRun or ErrCapacity instead of creating a row.
+// schedule. A job deleted before the fire commits reports ErrNotFound, so run
+// history never references a gone row. The job's skip-if-running policy and
+// the global run limit refuse with ErrLiveRun or ErrCapacity instead of
+// creating a row.
 func (s *Store) BeginManualRun(ctx context.Context, jobID int64,
 	enforceOverlap bool, maxConcurrent int, run Run,
 ) (int64, error) {
@@ -376,6 +378,18 @@ func (s *Store) BeginManualRun(ctx context.Context, jobID int64,
 		return 0, fmt.Errorf("manual fire job %d: %w", jobID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// a named job must survive until the run commits: whichever of this fire
+	// or a delete commits first wins, so no row dangles off a gone job
+	if run.JobID != nil {
+		var one int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id = ?`, *run.JobID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, fmt.Errorf("manual fire job %d: %w", jobID, ErrNotFound)
+		} else if err != nil {
+			return 0, fmt.Errorf("manual fire job %d: %w", jobID, err)
+		}
+	}
 
 	liveJob, err := countLiveRunsTx(ctx, tx, jobID)
 	if err != nil {
@@ -416,6 +430,7 @@ func countLiveRunsTx(ctx context.Context, tx *sql.Tx, jobID int64) (int64, error
 }
 
 // insertRunTx inserts one run row inside a transaction and returns its id.
+// A caller naming a job must verify it exists in the same transaction.
 func insertRunTx(ctx context.Context, tx *sql.Tx, r Run) (int64, error) {
 	r = withTerminalFinish(r)
 	const q = `INSERT INTO runs (job_id, session_id, prompt, trigger, status,

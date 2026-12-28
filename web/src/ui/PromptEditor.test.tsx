@@ -178,6 +178,84 @@ describe('PromptEditor', () => {
     expect(area).toHaveValue('hello world')
   })
 
+  it('search_ctrl_j_draft_caret', async () => {
+    const user = userEvent.setup()
+    render(<Harness recall={recallOf(['older prompt'])} />)
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    await user.type(area, 'hello world')
+    area.setSelectionRange(5, 5)
+
+    await user.keyboard('{Control>}r{/Control}')
+    await screen.findByLabelText('Prompt history search')
+    await user.type(area, 'wor') // the query owns the field and its caret
+    await user.keyboard('{Control>}j{/Control}')
+
+    // the newline splits the draft at the caret the search took over, not at
+    // the query's offset
+    expect(area).toHaveValue('hello\n world')
+    expect(area.selectionStart).toBe(6)
+  })
+
+  it('search_ctrl_k_kill_yank', async () => {
+    const user = userEvent.setup()
+    render(<Harness recall={recallOf(['older prompt'])} />)
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    await user.type(area, 'hello world')
+    area.setSelectionRange(5, 5)
+
+    await user.keyboard('{Control>}r{/Control}')
+    await screen.findByLabelText('Prompt history search')
+    await user.type(area, 'wor')
+    await user.keyboard('{Control>}k{/Control}')
+    expect(screen.queryByLabelText('Prompt history search')).toBeNull()
+    expect(area).toHaveValue('hello')
+
+    // the kill's snapshot survives the search, the yank lands the draft back
+    await user.keyboard('{Control>}y{/Control}')
+    expect(area).toHaveValue('hello world')
+    expect(area.selectionStart).toBe(5)
+  })
+
+  it('search_close_restores_caret', async () => {
+    const user = userEvent.setup()
+    render(<Harness recall={recallOf(['older prompt'])} />)
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    await user.type(area, 'hello world')
+    area.setSelectionRange(5, 5)
+
+    await user.keyboard('{Control>}r{/Control}')
+    await screen.findByLabelText('Prompt history search')
+    await user.type(area, 'zzz') // matches nothing, Esc closes only
+    await user.keyboard('{Escape}')
+
+    expect(area).toHaveValue('hello world')
+    expect(area.selectionStart).toBe(5)
+
+    // the next chord edits at the caret the draft held, not the query's
+    await user.keyboard('{Control>}k{/Control}')
+    expect(area).toHaveValue('hello')
+  })
+
+  it('search_close_restores_range', async () => {
+    const user = userEvent.setup()
+    render(<Harness recall={recallOf(['older prompt'])} />)
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    await user.type(area, 'hello world')
+    area.setSelectionRange(2, 7)
+
+    await user.keyboard('{Control>}r{/Control}')
+    await screen.findByLabelText('Prompt history search')
+    await user.keyboard('{Escape}')
+
+    expect(area.selectionStart).toBe(2)
+    expect(area.selectionEnd).toBe(7)
+
+    // the restored range still drives the chord: a selection splits like typing
+    await user.keyboard('{Control>}j{/Control}')
+    expect(area).toHaveValue('he\norld')
+    expect(area.selectionStart).toBe(3)
+  })
+
   it('ctrl_r_workspace_recall', async () => {
     const user = userEvent.setup()
     const fetchSpy = fetchFor({}, ['older prompt', 'unrelated line'])

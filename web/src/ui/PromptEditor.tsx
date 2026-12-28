@@ -231,6 +231,13 @@ export function PromptEditor({
   // and everything a keyboard can deliver without a usable keydown (virtual
   // keys, IME composition, autocorrect) lands here as one value change.
   const shown = search !== null ? search.query : value
+  // searchOpen names the swap for the caret rules below and the host
+  // affordances that stand down while the search holds the field.
+  const searchOpen = search !== null
+  // searchReturn holds the draft selection the search borrows the field from:
+  // stashed at open, it answers the editing chords inside the closing press
+  // and re-lands the caret once the draft is back. Dormant while closed.
+  const searchReturn = useRef<{ start: number; end: number } | null>(null)
 
   // @-path completion: the caret's token drives a debounced files lookup.
   // Tab or an arrow-moved Enter accepts and drops the caret after the token,
@@ -278,8 +285,9 @@ export function PromptEditor({
     search === null && slash !== null && commands.length > 0 && slashKey !== dismissed
 
   // pendingSelection carries an accepted completion's caret across the
-  // controlled value commit, which drops the DOM selection to end of text.
-  const pendingSelectionRef = useRef<{ text: string; caret: number } | null>(null)
+  // controlled value commit, which drops the DOM selection to end of text; a
+  // search close returning the draft rides it too, with end restoring a range.
+  const pendingSelectionRef = useRef<{ text: string; caret: number; end?: number } | null>(null)
   useLayoutEffect(() => {
     const pending = pendingSelectionRef.current
     if (!pending) return
@@ -289,8 +297,9 @@ export function PromptEditor({
     // no longer owns the caret.
     if (!el || el.value !== pending.text) return
     const pos = Math.min(pending.caret, el.value.length)
-    el.setSelectionRange(pos, pos)
-  }, [value, areaRef])
+    const stop = Math.min(Math.max(pending.end ?? pos, pos), el.value.length)
+    el.setSelectionRange(pos, stop)
+  }, [value, searchOpen, areaRef])
 
   // One lookup per token query, debounced while typing. Tab forces its token's
   // lookup through with no delay; later queries debounce again.
@@ -357,7 +366,6 @@ export function PromptEditor({
 
   // The host reads the open state for affordances that must stand down while
   // the search holds the field, like the composer's file drop target.
-  const searchOpen = search !== null
   const onSearchOpenChangeRef = useRef(onSearchOpenChange)
   useEffect(() => {
     onSearchOpenChangeRef.current = onSearchOpenChange
@@ -413,8 +421,17 @@ export function PromptEditor({
   // openSearchOverlay arms the blank Ctrl+R surface and dismisses every menu a
   // pending completion could resurrect when the search closes without an
   // accept: the @ lookup's key covers a reply still in flight even with no
-  // menu rendered yet, menuKey keeps an open slash menu hidden.
+  // menu rendered yet, menuKey keeps an open slash menu hidden. The draft's
+  // selection is stashed first: the field becomes the query line until the
+  // search closes, and the editing chords must find the draft's own caret.
   const openSearchOverlay = () => {
+    const el = areaRef.current
+    if (search === null) {
+      searchReturn.current = {
+        start: el?.selectionStart ?? valueRef.current.length,
+        end: el?.selectionEnd ?? valueRef.current.length,
+      }
+    }
     setSuggestions(null)
     setPick({ key: '', index: 0, moved: false })
     setDismissed(itemKey || menuKey)
@@ -424,9 +441,20 @@ export function PromptEditor({
     areaRef.current?.focus({ preventScroll: true }) // touch opens from a button; typing starts now
   }
 
-  // closeSearch drops the search without an accept, like Esc with no match:
-  // blur and outside presses both land here, the held draft stays untouched.
-  const closeSearch = () => setRawSearch(null)
+  // closeSearch drops the search without an accept: Esc with no match, an
+  // unclaimed key falling through, blur and an outside press all land here.
+  // The held draft stays untouched and its own selection comes back, the
+  // pending commit re-landing it once the draft is back in the field.
+  const closeSearch = () => {
+    const held = search !== null ? searchReturn.current : null
+    if (held !== null) {
+      const value = valueRef.current
+      const { start, end } = clampedSelection(held, value.length)
+      pendingSelectionRef.current = { text: value, caret: start, end }
+      setCaret(start)
+    }
+    setRawSearch(null)
+  }
 
   // applySearchKey feeds one machine key and resolves its outcome: accept
   // places the highlighted match, anything else updates the overlay state or
@@ -435,7 +463,7 @@ export function PromptEditor({
     if (search === null) return
     const { search: next, outcome } = searchKey(search, key)
     if (outcome === 'close') {
-      setRawSearch(null)
+      closeSearch()
       return
     }
     setRawSearch(next)
@@ -482,7 +510,8 @@ export function PromptEditor({
       }
     }
     if (key === undefined) {
-      setRawSearch(null) // unclaimed: close and let the press proceed
+      // unclaimed: close and let the press proceed
+      closeSearch()
       return false
     }
     ev.preventDefault()
@@ -532,10 +561,10 @@ export function PromptEditor({
     return true
   }
 
-  // replaceDraftAt lands one deliberate edit (recall fill, kill, yank)
-  // through the draft path: the tracked caret and DOM selection park where
-  // the edit leaves them once the controlled commit reaches the textarea.
-  const replaceDraftAt = (next: EditState): void => {
+  // replaceDraftAt lands one deliberate edit through the draft path: the
+  // tracked caret and DOM selection park where the edit leaves them once the
+  // controlled commit reaches the textarea.
+  const replaceDraftAt = (next: { value: string; selectionStart: number }): void => {
     pendingSelectionRef.current = { text: next.value, caret: next.selectionStart }
     setCaret(next.selectionStart)
     onChange(next.value)
@@ -544,20 +573,32 @@ export function PromptEditor({
   // replaceDraft applies one recall fill: the caret parks at the end like
   // every programmatic fill.
   const replaceDraft = (text: string) => {
-    replaceDraftAt({ value: text, selectionStart: text.length, selectionEnd: text.length })
+    replaceDraftAt({ value: text, selectionStart: text.length })
   }
 
-  // applyKillKey runs one TUI kill/yank chord over the live textarea, the
-  // math stays pure (editKeys.ts). An empty kill touches nothing so an older
-  // snapshot stays held, a restore consumes its snapshot, and the layout
-  // effect above drops it on any other edit.
-  const applyKillKey = (key: 'k' | 'u' | 'y', el: HTMLTextAreaElement): void => {
-    const current = valueRef.current
-    const state: EditState = {
-      value: current,
-      selectionStart: el.selectionStart ?? current.length,
-      selectionEnd: el.selectionEnd ?? current.length,
+  // draftState resolves the draft one editing chord acts on: the current value
+  // with the selection the field holds. While the search borrows the field the
+  // DOM selection belongs to the query, so the selection stashed at open time
+  // stands in, folded onto whatever draft the host holds now.
+  const draftState = (el: HTMLTextAreaElement): EditState => {
+    const value = valueRef.current
+    const held = search !== null ? searchReturn.current : null
+    if (held === null) {
+      return {
+        value,
+        selectionStart: el.selectionStart ?? value.length,
+        selectionEnd: el.selectionEnd ?? value.length,
+      }
     }
+    const { start, end } = clampedSelection(held, value.length)
+    return { value, selectionStart: start, selectionEnd: end }
+  }
+
+  // applyKillKey runs one TUI kill/yank chord over the resolved draft state,
+  // the math stays pure (editKeys.ts). An empty kill touches nothing so an
+  // older snapshot stays held, a restore consumes its snapshot, and the
+  // layout effect above drops it on any other edit.
+  const applyKillKey = (key: 'k' | 'u' | 'y', state: EditState): void => {
     if (key !== 'y') {
       const killed = key === 'k' ? killLineEnd(state) : killLineStart(state)
       if (killed === undefined) return
@@ -674,7 +715,9 @@ export function PromptEditor({
     // Ctrl/Cmd+J mirrors Shift+Enter's newline because Chrome, Firefox and
     // Safari deliver the press to the page. Ctrl+Shift+J (DevTools) and AltGr
     // stay with the browser, a completion menu and an IME mid-composition keep
-    // their keys. The caret lands through pendingSelectionRef like accept()'s.
+    // their keys, and an open search falls through like any unclaimed chord:
+    // the press closes it and splits the draft at the selection the search
+    // took over, never at the query's caret.
     if (
       menuKey === '' &&
       (ev.ctrlKey || ev.metaKey) &&
@@ -684,23 +727,21 @@ export function PromptEditor({
     ) {
       if (ev.nativeEvent.isComposing) return
       ev.preventDefault()
-      const el = ev.currentTarget
-      const start = el.selectionStart ?? value.length
-      const end = el.selectionEnd ?? value.length
-      const next = `${value.slice(0, start)}\n${value.slice(end)}`
-      pendingSelectionRef.current = { text: next, caret: start + 1 }
-      setCaret(start + 1)
-      onChange(next)
+      const state = draftState(ev.currentTarget)
+      const at = state.selectionStart
+      const next = `${state.value.slice(0, at)}\n${state.value.slice(state.selectionEnd)}`
+      replaceDraftAt({ value: next, selectionStart: at + 1 })
       return
     }
     // Ctrl+K / Ctrl+U / Ctrl+Y carry the TUI's kill/yank into the prompt
     // (literal Ctrl only, so Meta stays with the browser and AltGr passes
-    // through). The completion menus and the history search keep their keys,
-    // and an IME mid-composition is left alone. The chord is claimed even
-    // when a kill removes nothing: Ctrl+K and Ctrl+U are browser chords
-    // (address bar search, view source) that must not fire from the prompt.
+    // through). The completion menus and an IME mid-composition keep their
+    // keys, and an open search falls through like any unclaimed chord: the
+    // press closes it and the chord edits the draft at the selection the
+    // search took over. The chord is claimed even when a kill removes
+    // nothing: Ctrl+K and Ctrl+U are browser chords (address bar search, view
+    // source) that must not fire from the prompt.
     if (
-      search === null &&
       menuKey === '' &&
       ev.ctrlKey &&
       !ev.metaKey &&
@@ -711,7 +752,7 @@ export function PromptEditor({
       const killKey = ev.key.toLowerCase()
       if (killKey === 'k' || killKey === 'u' || killKey === 'y') {
         ev.preventDefault()
-        applyKillKey(killKey, ev.currentTarget)
+        applyKillKey(killKey, draftState(ev.currentTarget))
         return
       }
     }
@@ -878,7 +919,11 @@ export function PromptEditor({
         onKeyDown={onKeyDown}
         onBlur={closeSearch} // focus out without an accept tears the search down
         onPointerDown={focusFreshTap}
-        onSelect={(ev) => setCaret(ev.currentTarget.selectionStart ?? 0)}
+        onSelect={(ev) => {
+          // the query owns the field's selection while the search holds it;
+          // the draft's caret tracking stands still until it comes back
+          if (search === null) setCaret(ev.currentTarget.selectionStart ?? 0)
+        }}
       />
     </>
   )
@@ -888,6 +933,13 @@ export function PromptEditor({
 // field, the way a shell reverse search lands its match on the line.
 function replaceAccept(text: string): string {
   return text
+}
+
+// clampedSelection folds a stashed selection onto the draft it applies to: an
+// edit under an open search can shrink the text the selection names.
+function clampedSelection(held: { start: number; end: number }, length: number) {
+  const start = Math.min(held.start, length)
+  return { start, end: Math.min(Math.max(held.end, start), length) }
 }
 
 // atMenuKey names one @ completion menu identity: the source plus token text.

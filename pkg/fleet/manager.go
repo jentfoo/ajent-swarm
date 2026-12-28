@@ -178,7 +178,7 @@ type Manager struct {
 	groups          map[string]*groupRun      // by group id
 	groupOf         map[string]string         // session id -> group id
 	groupsAdopted   atomic.Bool               // set after the adoption grace
-	externals       map[int]ChildRecord       // retained external session rows, by pid
+	externals       map[int]ChildRecord       // retained external rows, newest generation per pid
 	named           map[string]struct{}       // sessions whose auto-name already ran
 	titles          map[string]string         // cached display titles, mirrored from TitleStore
 	titleModel      string                    // cached titling model, mirrored from SettingStore
@@ -419,7 +419,7 @@ func (m *Manager) diff() error {
 		a := newSessionActor(m, inst)
 		m.actors[key] = a
 		starting = append(starting, inst)
-		if inst.PID > 0 && inst.SessionID != "" && !m.recordedLocked(inst.PID) {
+		if inst.PID > 0 && inst.SessionID != "" && !m.recordedLocked(inst.PID, inst.SessionID) {
 			unrecorded = append(unrecorded, inst)
 		}
 	}
@@ -503,20 +503,23 @@ func (m *Manager) attachAdopted(a *sessionActor, sub *subscription) {
 	}
 }
 
-// recordedLocked reports whether a child record already covers the pid, so
-// first-sighting retention can skip it. A command prefix's serving process
-// resolves to its spawn's row. mu must be held.
-func (m *Manager) recordedLocked(pid int) bool {
-	if m.spawnedChildLocked(pid) != nil {
-		return true
+// recordedLocked reports whether a recorded row already covers the instance,
+// so first-sighting retention can skip it: a live spawn owns its pid, and an
+// external row covers only the session it retained. A command prefix's
+// serving process resolves to its spawn's row. mu must be held.
+func (m *Manager) recordedLocked(pid int, sessionID string) bool {
+	if cp := m.spawnedChildLocked(pid); cp != nil {
+		return cp.rec.ExitedAt.IsZero()
 	}
-	_, ok := m.externals[pid]
-	return ok
+	rec, ok := m.externals[pid]
+	return ok && rec.SessionID == sessionID
 }
 
 // retainExternal persists one external instance's row at its first sighting,
 // so the listing keeps it once tracking ends or the service restarts. The
-// store dedupes by pid, so repeated discovery passes never duplicate it.
+// store dedupes per pid and session, so repeated discovery passes over the
+// same process never duplicate a row, and a reused pid records the new
+// session beside the old run's history.
 func (m *Manager) retainExternal(inst ctl.Instance) {
 	rec := ChildRecord{
 		PID:         inst.PID,
@@ -539,14 +542,17 @@ func (m *Manager) retainExternal(inst ctl.Instance) {
 	}
 
 	m.mu.Lock()
-	if m.recordedLocked(rec.PID) { // a pass before us, or a spawn, covered the pid
+	if m.recordedLocked(rec.PID, rec.SessionID) { // a pass before us, or a spawn, covered the pid
 		m.mu.Unlock()
 		return
 	}
+	stale := m.externals[rec.PID] // the previous generation's row, zero when the pid was free
 	m.externals[rec.PID] = rec
 	// unlocked before grouping: inheritWorkspaceGroup takes mu itself, so the
 	// call below must not run under this lock
 	m.mu.Unlock()
+
+	m.endDisplacedExternal(stale)
 
 	// a first-sighted external is the directory's newest session: group it
 	// the same way a launch would, so adopted runs join their workspace. No
@@ -557,11 +563,35 @@ func (m *Manager) retainExternal(inst ctl.Instance) {
 	}
 }
 
+// endExternal stamps the end facts an external row keeps: swarm never reaps
+// these processes, so the exit code stays unset.
+func endExternal(rec ChildRecord) ChildRecord {
+	rec.ExitedAt = time.Now()
+	rec.ExitNote = "ended on its own"
+	if rec.Oneshot {
+		rec.ExitNote = "one-shot run ended"
+	}
+	return rec
+}
+
+// endDisplacedExternal marks a displaced external row ended: a newer
+// sighting took its pid, so the previous holder is provably gone even though
+// its exit was never observed. An unpersisted or ended row has nothing to
+// update.
+func (m *Manager) endDisplacedExternal(rec ChildRecord) {
+	if rec.ID == 0 || !rec.ExitedAt.IsZero() {
+		return
+	}
+	m.persistChild(endExternal(rec))
+}
+
 // markExternalGone ends an external session's retained row once its record
 // left discovery: swarm never reaped that process, so the exit code stays
 // unset. A run the retiring actor proves empty drops instead, mirroring the
-// transcript ajent deleted at exit. A pass racing shutdown skips the marking,
-// so a restart never lists still-running externals as ended.
+// transcript ajent deleted at exit. Only the actor's own session marks: a
+// reused pid's slot may already name a newer sighting. A pass racing
+// shutdown skips the marking, so a restart never lists still-running
+// externals as ended.
 func (m *Manager) markExternalGone(a *sessionActor) {
 	if m.ctx.Err() != nil {
 		return
@@ -569,7 +599,7 @@ func (m *Manager) markExternalGone(a *sessionActor) {
 	st := a.status.Load()
 	m.mu.Lock()
 	rec, ok := m.externals[st.PID]
-	if !ok || !rec.ExitedAt.IsZero() {
+	if !ok || !rec.ExitedAt.IsZero() || rec.SessionID != st.SessionID {
 		m.mu.Unlock()
 		return
 	}
@@ -578,11 +608,7 @@ func (m *Manager) markExternalGone(a *sessionActor) {
 	if st.emptyRun() && m.dropChild(rec) {
 		return
 	}
-	rec.ExitedAt = time.Now()
-	rec.ExitNote = "ended on its own"
-	if rec.Oneshot {
-		rec.ExitNote = "one-shot run ended"
-	}
+	rec = endExternal(rec)
 	m.mu.Lock()
 	m.externals[rec.PID] = rec
 	m.mu.Unlock()
@@ -802,18 +828,17 @@ func (m *Manager) route(sessionID string) *sessionActor {
 func (m *Manager) Sessions() []Status {
 	m.mu.Lock()
 	actors := bulk.MapValuesSlice(m.actors)
-	byPID := make(map[int]ChildRecord, len(m.children)+len(m.externals))
+	// every generation of a recycled pid keeps its row: one process each, so
+	// the same pid may legitimately name two sessions
+	recs := make([]ChildRecord, 0, len(m.children)+len(m.externals))
 	for _, cp := range m.children {
-		byPID[cp.rec.PID] = cp.rec
+		recs = append(recs, cp.rec)
 	}
-	for pid, rec := range m.externals { // a pid is never recorded twice
-		if _, ok := byPID[pid]; !ok {
-			byPID[pid] = rec
-		}
+	for _, rec := range m.externals {
+		recs = append(recs, rec)
 	}
 	m.mu.Unlock()
 
-	recs := bulk.MapValuesSlice(byPID)
 	slices.SortFunc(recs, func(a, b ChildRecord) int { return b.StartedAt.Compare(a.StartedAt) })
 
 	rows := make([]*Status, 0, len(actors)+len(recs))

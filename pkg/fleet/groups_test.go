@@ -1516,7 +1516,9 @@ func TestGroupPersistence(t *testing.T) {
 }
 
 // oneshotStubWorkspace stubs a transient cli-prompted run in one workspace:
-// the registry record and hello both mark it one-shot.
+// the registry record and hello both mark it one-shot. The record names no
+// workspace, so the sighting's own workspace grouping stays silent: the group
+// tests drive inheritWorkspaceGroup by hand.
 func oneshotStubWorkspace(t *testing.T, m *Manager, home, sessionID, workspace string) *fleettest.Stub {
 	t.Helper()
 	f := fleettest.New(t, home, fleettest.Options{
@@ -1526,14 +1528,16 @@ func oneshotStubWorkspace(t *testing.T, m *Manager, home, sessionID, workspace s
 	f.SetSnapshot(ctl.State{
 		Session: ctl.Session{ID: sessionID}, Workspace: workspace, Cwd: workspace,
 	})
-	f.WriteRegistry(t, os.Getpid(), time.Now())
+	f.WriteRegistryWithoutWorkspace(t, os.Getpid(), time.Now())
 	waitForState(t, m, f.SessionID(), ChildOnline)
 	return f
 }
 
 // activeStubWorkspace stubs a workspace session that did something: the
 // transcript keeps its ended row listed in that workspace instead of dropping
-// as an empty run.
+// as an empty run. The registry record names no workspace, so the sighting's
+// own workspace grouping stays silent: the group tests drive
+// inheritWorkspaceGroup by hand.
 func activeStubWorkspace(t *testing.T, m *Manager, home, sessionID, workspace string) *fleettest.Stub {
 	t.Helper()
 	f := fleettest.New(t, home, fleettest.Options{SessionID: sessionID})
@@ -1541,7 +1545,7 @@ func activeStubWorkspace(t *testing.T, m *Manager, home, sessionID, workspace st
 		Session: ctl.Session{ID: sessionID}, Workspace: workspace, Cwd: workspace,
 	})
 	f.WriteTranscript(t, assistantEntry(t, sessionID+"A", "", "earlier work"))
-	f.WriteRegistry(t, os.Getpid(), time.Now())
+	f.WriteRegistryWithoutWorkspace(t, os.Getpid(), time.Now())
 	waitForState(t, m, f.SessionID(), ChildOnline)
 	return f
 }

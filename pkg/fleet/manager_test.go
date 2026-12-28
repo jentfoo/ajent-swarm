@@ -967,6 +967,111 @@ func TestManager(t *testing.T) {
 			require.Len(t, rows, 1)
 		})
 
+		t.Run("reused_pid_retains_new_session", func(t *testing.T) {
+			t.Parallel()
+			cs := newFakeChildStore()
+			former := ctl.Instance{
+				SessionID:   "01PIDREUSEOLD000001",
+				SessionName: "daily-driver",
+				Workspace:   "/repo",
+				StartedAt:   time.Now().Add(-time.Hour).UnixMilli(),
+				PID:         4711,
+				Token:       "oldtok",
+				Socket:      "/nonexistent/old.sock",
+			}
+			replacement := ctl.Instance{
+				SessionID:   "01PIDREUSENEW000001",
+				SessionName: "daily-driver",
+				Workspace:   "/repo",
+				StartedAt:   time.Now().UnixMilli(),
+				PID:         former.PID, // the kernel reused the pid
+				Token:       "newtok",
+				Socket:      "/nonexistent/new.sock",
+			}
+			current := former
+			m := externalFleet(t, cs, func() ([]ctl.Instance, error) {
+				return []ctl.Instance{current}, nil
+			})
+
+			require.NoError(t, m.diff()) // the first session is retained and tracked
+			current = replacement        // one pass: the old record left, the new one holds the pid
+			require.NoError(t, m.diff())
+
+			// the new session's row keeps its own identity and start facts
+			rows, err := cs.Children(t.Context())
+			require.NoError(t, err)
+			require.Len(t, rows, 2)
+			assert.Equal(t, replacement.SessionID, rows[0].SessionID)
+			assert.Equal(t, replacement.Started(), rows[0].StartedAt)
+			assert.True(t, rows[0].ExitedAt.IsZero())
+			assert.Equal(t, SpawnedByExternal, rows[0].Origin)
+			// the old run's history stays, marked ended
+			assert.Equal(t, former.SessionID, rows[1].SessionID)
+			assert.Equal(t, former.Started(), rows[1].StartedAt)
+			assert.False(t, rows[1].ExitedAt.IsZero())
+			assert.Equal(t, "ended on its own", rows[1].ExitNote)
+
+			st, ok := rowFor(m.Sessions(), replacement.SessionID)
+			require.True(t, ok)
+			assert.Equal(t, ChildReconnecting, st.State) // live, not the old row's exit
+			assert.Zero(t, st.ExitedAt)
+		})
+
+		t.Run("exited_spawn_pid_still_retains", func(t *testing.T) {
+			t.Parallel()
+			cs := newFakeChildStore()
+			live := true
+			ext := ctl.Instance{
+				SessionID:   "01EXTAFTERSPAWN0001",
+				SessionName: "daily-driver",
+				Workspace:   "/repo",
+				StartedAt:   time.Now().UnixMilli(),
+				PID:         4712,
+				Token:       "exttok",
+				Socket:      "/nonexistent/external.sock",
+			}
+			m := externalFleet(t, cs, func() ([]ctl.Instance, error) {
+				if !live {
+					return nil, nil
+				}
+				return []ctl.Instance{ext}, nil
+			})
+			old := ChildRecord{ // a spawn's row outlives its process
+				PID: ext.PID, SessionID: "01OLDSPAWN000000001", Workspace: "/w",
+				StartedAt: time.Now().Add(-2 * time.Hour), ExitedAt: time.Now().Add(-time.Hour),
+				ExitNote: "exited",
+			}
+			_, err := cs.CreateChild(t.Context(), old)
+			require.NoError(t, err)
+			seedChild(m, old)
+
+			require.NoError(t, m.diff()) // the recycled pid is retained as a new external row
+
+			rec, ok := cs.byPID(ext.PID)
+			require.True(t, ok) // the newest row is the external one
+			assert.Equal(t, SpawnedByExternal, rec.Origin)
+			assert.Equal(t, ext.SessionID, rec.SessionID)
+			rows, err := cs.Children(t.Context())
+			require.NoError(t, err)
+			require.Len(t, rows, 2)
+
+			st, ok := rowFor(m.Sessions(), ext.SessionID)
+			require.True(t, ok)
+			assert.Equal(t, ChildReconnecting, st.State)
+
+			live = false
+			require.NoError(t, m.diff())
+			// both generations list: the recycled pid named two sessions
+			listed := m.Sessions()
+			require.Len(t, listed, 2)
+			st, ok = rowFor(listed, ext.SessionID)
+			require.True(t, ok)
+			assert.Equal(t, ChildExited, st.State)
+			st, ok = rowFor(listed, old.SessionID)
+			require.True(t, ok)
+			assert.Equal(t, ChildExited, st.State)
+		})
+
 		t.Run("drop_marks_the_row_exited", func(t *testing.T) {
 			t.Parallel()
 			cs := newFakeChildStore()

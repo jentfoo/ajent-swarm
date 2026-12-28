@@ -356,9 +356,11 @@ func (h *sessionHarness) newStub(id string, opts fleettest.Options) *fleettest.S
 }
 
 // serve publishes a stub's registry record and waits for the fleet to attach.
+// The record names no workspace, so a first sighting's own workspace grouping
+// stays silent: these tests drive the group endpoints by hand.
 func (h *sessionHarness) serve(f *fleettest.Stub) {
 	h.t.Helper()
-	f.WriteRegistry(h.t, os.Getpid(), time.Now())
+	f.WriteRegistryWithoutWorkspace(h.t, os.Getpid(), time.Now())
 	h.awaitOnline(f)
 }
 

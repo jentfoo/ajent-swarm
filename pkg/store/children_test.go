@@ -89,7 +89,7 @@ func TestChildren(t *testing.T) {
 
 		// a repeated discovery pass over the same process keeps the first row
 		again, inserted, err := st.CreateChildIfAbsent(ctx, Child{
-			PID: 55, SessionID: "01LATERPASS000001", Origin: "external",
+			PID: 55, SessionID: "01FIRSTSEEN000001", Origin: "external",
 		})
 		require.NoError(t, err)
 		assert.False(t, inserted)
@@ -105,6 +105,59 @@ func TestChildren(t *testing.T) {
 		assert.Equal(t, "01FIRSTSEEN000001", rows[1].SessionID)
 		assert.Equal(t, "external", rows[1].Origin)
 		assert.Equal(t, OriginSwarm, rows[0].Origin) // empty origin defaults to swarm
+	})
+
+	t.Run("reused_pid_keeps_history", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		oldID, err := st.CreateChild(ctx, Child{
+			PID:       58,
+			SessionID: "01OLDGENERATION01",
+			Workspace: "/repo",
+			StartedAt: time.Unix(1000, 0),
+			Origin:    "external",
+		})
+		require.NoError(t, err)
+		exited := time.Unix(2000, 0)
+		require.NoError(t, st.UpdateChild(ctx, Child{
+			ID: oldID, SessionID: "01OLDGENERATION01",
+			ExitedAt: exited, ExitNote: "ended on its own",
+		}))
+
+		// a new process reusing the pid is a different row: its identity and
+		// start facts land beside the old run's history
+		newID, inserted, err := st.CreateChildIfAbsent(ctx, Child{
+			PID:         58,
+			SessionID:   "01NEWGENERATION01",
+			SessionName: "daily",
+			Workspace:   "/repo",
+			StartedAt:   time.Unix(3000, 0),
+			Origin:      "external",
+		})
+		require.NoError(t, err)
+		assert.True(t, inserted)
+		assert.NotEqual(t, oldID, newID)
+
+		// a repeat pass over the new process still dedupes to its own row
+		again, inserted, err := st.CreateChildIfAbsent(ctx, Child{
+			PID: 58, SessionID: "01NEWGENERATION01", Origin: "external",
+		})
+		require.NoError(t, err)
+		assert.False(t, inserted)
+		assert.Equal(t, newID, again)
+
+		rows, err := st.Children(ctx)
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+		assert.Equal(t, newID, rows[0].ID) // newest first: the reused pid's new row
+		assert.Equal(t, "01NEWGENERATION01", rows[0].SessionID)
+		assert.Equal(t, "daily", rows[0].SessionName)
+		assert.Equal(t, time.Unix(3000, 0), rows[0].StartedAt)
+		assert.Equal(t, oldID, rows[1].ID) // the old run's history stays
+		assert.Equal(t, "01OLDGENERATION01", rows[1].SessionID)
+		assert.Equal(t, exited, rows[1].ExitedAt)
+		assert.Equal(t, "ended on its own", rows[1].ExitNote)
 	})
 
 	t.Run("newest_first", func(t *testing.T) {

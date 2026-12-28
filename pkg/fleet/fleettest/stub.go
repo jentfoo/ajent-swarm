@@ -150,10 +150,23 @@ func New(t *testing.T, home string, opts Options) *Stub {
 // WriteRegistry publishes the discovery record, pid must answer signal zero.
 func (f *Stub) WriteRegistry(t *testing.T, pid int, startedAt time.Time) {
 	t.Helper()
+	f.writeRegistry(t, pid, startedAt, f.snap.Workspace)
+}
+
+// WriteRegistryWithoutWorkspace publishes the discovery record with no
+// workspace, so the sighting's own workspace grouping stays silent. pid must
+// answer signal zero.
+func (f *Stub) WriteRegistryWithoutWorkspace(t *testing.T, pid int, startedAt time.Time) {
+	t.Helper()
+	f.writeRegistry(t, pid, startedAt, "")
+}
+
+func (f *Stub) writeRegistry(t *testing.T, pid int, startedAt time.Time, workspace string) {
+	t.Helper()
 	b, err := json.Marshal(ctl.Instance{
 		SessionID:   f.sessionID,
 		SessionName: f.name,
-		Workspace:   f.snap.Workspace,
+		Workspace:   workspace,
 		StartedAt:   startedAt.UnixMilli(),
 		PID:         pid,
 		Token:       f.token,

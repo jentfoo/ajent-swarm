@@ -63,9 +63,11 @@ func (s *Store) CreateChild(ctx context.Context, ch Child) (int64, error) {
 	return id, nil
 }
 
-// CreateChildIfAbsent inserts one child row unless its pid is already
-// recorded, returning the row id and whether it inserted. Repeated discovery
-// passes over the same process never duplicate a row.
+// CreateChildIfAbsent inserts one child row unless its pid and session are
+// already recorded together, returning the row id and whether it inserted.
+// Repeated discovery passes over the same process never duplicate a row, and
+// a new process reusing a recorded pid inserts its own row beside the old
+// run's history.
 func (s *Store) CreateChildIfAbsent(ctx context.Context, ch Child) (int64, bool, error) {
 	if ch.Origin == "" {
 		ch.Origin = OriginSwarm
@@ -74,11 +76,13 @@ func (s *Store) CreateChildIfAbsent(ctx context.Context, ch Child) (int64, bool,
         (pid, session_id, session_name, workspace, argv, log_path, started_at, origin, oneshot,
          launch_mode, launch_target, model, command_prefix)
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE NOT EXISTS (SELECT 1 FROM children WHERE pid = ?)`
+        WHERE NOT EXISTS (SELECT 1 FROM children WHERE pid = ? AND session_id = ?)`
+	const byProcess = `SELECT id FROM children WHERE pid = ? AND session_id = ?
+        ORDER BY id DESC LIMIT 1`
 	res, err := s.db.ExecContext(ctx, q,
 		ch.PID, ch.SessionID, ch.SessionName, ch.Workspace, nullable(ch.Argv),
 		nullable(ch.LogPath), unixSec(ch.StartedAt), ch.Origin, boolInt(ch.Oneshot),
-		ch.LaunchMode, ch.LaunchTarget, ch.Model, ch.CommandPrefix, ch.PID)
+		ch.LaunchMode, ch.LaunchTarget, ch.Model, ch.CommandPrefix, ch.PID, ch.SessionID)
 	if err != nil {
 		return 0, false, fmt.Errorf("insert child: %w", err)
 	}
@@ -88,8 +92,7 @@ func (s *Store) CreateChildIfAbsent(ctx context.Context, ch Child) (int64, bool,
 	}
 	if inserted == 0 {
 		var id int64
-		if err = s.db.QueryRowContext(ctx,
-			`SELECT id FROM children WHERE pid = ?`, ch.PID).Scan(&id); err != nil {
+		if err = s.db.QueryRowContext(ctx, byProcess, ch.PID, ch.SessionID).Scan(&id); err != nil {
 			return 0, false, fmt.Errorf("read child: %w", err)
 		}
 		return id, false, nil

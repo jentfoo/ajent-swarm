@@ -274,8 +274,9 @@ func (rec ChildRecord) spawned(pid int) bool {
 // ChildStore persists children across service restarts, so a restart can
 // re-adopt running ones and exited ones keep their exit facts. External
 // sessions persist the same rows with an external origin, so the listing
-// retains them too. DeleteChild removes one row by id, an unknown id is
-// already gone.
+// retains them too. CreateChildIfAbsent dedupes per pid and session, so a
+// reused pid records the new process beside the old run's history.
+// DeleteChild removes one row by id, an unknown id is already gone.
 type ChildStore interface {
 	CreateChild(ctx context.Context, rec ChildRecord) (int64, error)
 	CreateChildIfAbsent(ctx context.Context, rec ChildRecord) (int64, bool, error)

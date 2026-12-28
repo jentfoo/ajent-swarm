@@ -58,13 +58,15 @@ func (f *fakeChildStore) CreateChild(_ context.Context, rec ChildRecord) (int64,
 	return f.next, nil
 }
 
-// CreateChildIfAbsent inserts unless the pid is already recorded, mirroring
-// the SQLite store's dedupe for repeated discovery passes.
+// CreateChildIfAbsent inserts unless the pid already names the same session,
+// mirroring the SQLite store's dedupe: repeated discovery passes over the
+// same process never duplicate a row, a reused pid records beside the old
+// row's history.
 func (f *fakeChildStore) CreateChildIfAbsent(_ context.Context, rec ChildRecord) (int64, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, row := range f.rows {
-		if row.PID == rec.PID {
+		if row.PID == rec.PID && row.SessionID == rec.SessionID {
 			return row.ID, false, nil
 		}
 	}
@@ -108,15 +110,17 @@ func (f *fakeChildStore) Children(_ context.Context) ([]ChildRecord, error) {
 	return out, nil
 }
 
+// byPID returns the newest row recorded for the pid: a reused pid keeps one
+// row per process generation, and the newest is the one the manager retains.
 func (f *fakeChildStore) byPID(pid int) (ChildRecord, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, rec := range f.rows {
-		if rec.PID == pid {
-			return rec, true
-		}
+	matches := bulk.SliceFilter(func(rec ChildRecord) bool { return rec.PID == pid },
+		bulk.MapValuesSlice(f.rows))
+	if len(matches) == 0 {
+		return ChildRecord{}, false
 	}
-	return ChildRecord{}, false
+	return slices.MaxFunc(matches, func(a, b ChildRecord) int { return cmp.Compare(a.ID, b.ID) }), true
 }
 
 // launchEnv bundles what launcher tests need: an isolated ajent home, a stub

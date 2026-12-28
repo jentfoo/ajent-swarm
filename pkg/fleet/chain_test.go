@@ -241,13 +241,15 @@ func TestChainDeliveryHeld(t *testing.T) {
 
 // chainStubWorkspace binds a serving stub whose live row carries a real
 // workspace, so chain command tests can run against a directory that exists.
+// The registry record names no workspace, so the sighting's own workspace
+// grouping stays silent: the group tests drive inheritWorkspaceGroup by hand.
 func chainStubWorkspace(t *testing.T, m *Manager, home, sessionID, workspace string) *fleettest.Stub {
 	t.Helper()
 	f := fleettest.New(t, home, fleettest.Options{SessionID: sessionID})
 	f.SetSnapshot(ctl.State{
 		Session: ctl.Session{ID: sessionID}, Workspace: workspace, Cwd: workspace,
 	})
-	f.WriteRegistry(t, os.Getpid(), time.Now())
+	f.WriteRegistryWithoutWorkspace(t, os.Getpid(), time.Now())
 	waitForState(t, m, f.SessionID(), ChildOnline)
 	return f
 }

@@ -223,7 +223,7 @@ func (s *Store) Jobs(ctx context.Context) ([]Job, error) {
 }
 
 // DueJobs returns every enabled job whose next run is at or before now,
-// oldest due slot first.
+// oldest due slot first. Every returned job carries its NextRunAt.
 func (s *Store) DueJobs(ctx context.Context, now time.Time) ([]Job, error) {
 	const q = `SELECT ` + jobColumns + ` FROM jobs
         WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
@@ -242,7 +242,7 @@ func (s *Store) EarliestNextRun(ctx context.Context) (*time.Time, error) {
 	if !sec.Valid {
 		return nil, nil
 	}
-	t := fromUnixSec(sec.Int64)
+	t := time.Unix(sec.Int64, 0) // a stored 0 is a slot at the epoch, not absence
 	return &t, nil
 }
 
@@ -303,8 +303,9 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	j.RunWhenIdle = runWhenIdle != 0
 	j.IdleMaxDelaySeconds = int(idleMaxDelay)
 	j.CreatedAt = fromUnixSec(createdAt)
-	if nextRun.Valid && nextRun.Int64 != 0 {
-		t := fromUnixSec(nextRun.Int64)
+	if nextRun.Valid {
+		// a stored 0 is a slot at the epoch, only NULL means absence
+		t := time.Unix(nextRun.Int64, 0)
 		j.NextRunAt = &t
 	}
 	return j, nil
@@ -745,7 +746,8 @@ func boolInt(b bool) int64 {
 }
 
 // unixSecPtr converts an optional time to stored unix seconds, nil and the
-// zero time both store NULL.
+// zero time both store NULL. The Unix epoch stores 0 and reads back as a
+// slot, never as absence.
 func unixSecPtr(t *time.Time) any {
 	if t == nil || t.IsZero() {
 		return nil

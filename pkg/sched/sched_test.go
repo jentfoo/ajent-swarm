@@ -531,6 +531,24 @@ func TestScheduler(t *testing.T) {
 		require.NotNil(t, skipped.FinishedAt)
 	})
 
+	t.Run("once_epoch_slot_skipped", func(t *testing.T) {
+		// a slot at the Unix epoch stores as 0: it must reach the loop as a
+		// usable slot, never as the nil the dereference would panic on
+		h := newHarness(t, nil)
+		h.start(t.Context())
+
+		epoch := time.Unix(0, 0)
+		id := h.addJob("epoch", func(j *store.Job) {
+			j.ScheduleKind = store.ScheduleOnce
+			j.IntervalSeconds = 0
+			j.NextRunAt = &epoch
+		})
+
+		skipped := h.waitForRun(id, store.RunSkipped) // far past any grace
+		assert.Contains(t, skipped.Error, "one-shot missed")
+		assert.Nil(h.t, h.jobByID(id).NextRunAt) // the stored zero cleared like a slot
+	})
+
 	t.Run("global_run_limit", func(t *testing.T) {
 		gate := make(chan struct{})
 		h := newHarness(t, func(o *Options) { o.MaxConcurrent = 1 })

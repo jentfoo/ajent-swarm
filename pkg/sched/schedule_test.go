@@ -186,6 +186,18 @@ func TestSchedule(t *testing.T) {
 				j.ScheduleKind = store.ScheduleOnce
 				j.Enabled = true // the slot matters only while armed
 			}, "requires next_run_at"},
+			{"once_epoch_slot_ok", func(j *store.Job) {
+				j.ScheduleKind = store.ScheduleOnce
+				j.Enabled = true
+				slot := time.Unix(0, 0) // the epoch is a real slot, not absence
+				j.NextRunAt = &slot
+			}, ""},
+			{"once_zero_slot_requires", func(j *store.Job) {
+				j.ScheduleKind = store.ScheduleOnce
+				j.Enabled = true
+				slot := time.Time{} // the zero time reads as no slot at all
+				j.NextRunAt = &slot
+			}, "requires next_run_at"},
 			{"once_disabled_needs_no_slot", func(j *store.Job) {
 				j.ScheduleKind = store.ScheduleOnce // the shape a fire or disable leaves
 			}, ""},
@@ -358,6 +370,16 @@ func TestSchedule(t *testing.T) {
 			_, err := PreviewTimes(j, now, 3)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "next_run_at")
+		})
+
+		t.Run("once_epoch_slot_answers", func(t *testing.T) {
+			j := sampleJob(store.ScheduleOnce)
+			slot := time.Unix(0, 0)
+			j.NextRunAt = &slot
+			times, err := PreviewTimes(j, now, 3)
+			require.NoError(t, err)
+			require.Len(t, times, 1)
+			assert.True(t, times[0].Equal(slot))
 		})
 
 		t.Run("unknown_kind_errors", func(t *testing.T) {

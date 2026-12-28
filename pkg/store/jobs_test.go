@@ -349,6 +349,75 @@ func TestJobs(t *testing.T) {
 		assert.True(t, early.Equal(older))
 	})
 
+	t.Run("epoch_slot_roundtrips", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		// the epoch stores as 0, which must read back as a slot, never as no slot
+		epoch := time.Unix(0, 0)
+		j := sampleJob("epoch")
+		j.ScheduleKind = ScheduleOnce
+		j.IntervalSeconds = 0
+		j.NextRunAt = &epoch
+		id, err := st.CreateJob(ctx, j)
+		require.NoError(t, err)
+
+		got, err := st.JobByID(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, got.NextRunAt)
+		assert.True(t, got.NextRunAt.Equal(epoch))
+
+		due, err := st.DueJobs(ctx, time.Unix(2000, 0))
+		require.NoError(t, err)
+		require.Len(t, due, 1) // the stored zero is due like any slot
+		require.NotNil(t, due[0].NextRunAt)
+		assert.True(t, due[0].NextRunAt.Equal(epoch))
+
+		earliest, err := st.EarliestNextRun(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, earliest)
+		assert.True(t, earliest.Equal(epoch))
+
+		// the stored zero claims like any slot and clears on a fired one-shot
+		jobID := id
+		runID, status, claimed, err := st.StartScheduledFire(ctx, jobID, epoch, nil,
+			false, 4, Run{JobID: &jobID, Trigger: TriggerSchedule, Status: RunRunning,
+				StartedAt: time.Unix(2000, 0)})
+		require.NoError(t, err)
+		require.True(t, claimed)
+		assert.Equal(t, RunRunning, status)
+		assert.Positive(t, runID)
+
+		cleared, err := st.JobByID(ctx, id)
+		require.NoError(t, err)
+		assert.Nil(t, cleared.NextRunAt)
+	})
+
+	t.Run("zero_time_means_no_slot", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		// a pointer to the zero time encodes like nil: absent, never due
+		j := sampleJob("zero")
+		j.ScheduleKind = ScheduleOnce
+		j.IntervalSeconds = 0
+		j.NextRunAt = &time.Time{}
+		id, err := st.CreateJob(ctx, j)
+		require.NoError(t, err)
+
+		got, err := st.JobByID(ctx, id)
+		require.NoError(t, err)
+		assert.Nil(t, got.NextRunAt)
+
+		due, err := st.DueJobs(ctx, time.Unix(2000, 0))
+		require.NoError(t, err)
+		assert.Empty(t, due)
+
+		earliest, err := st.EarliestNextRun(ctx)
+		require.NoError(t, err)
+		assert.Nil(t, earliest)
+	})
+
 	t.Run("scheduled_fire_claims_slot", func(t *testing.T) {
 		st := newTestStore(t)
 		ctx := t.Context()

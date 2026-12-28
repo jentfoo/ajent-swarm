@@ -224,6 +224,11 @@ func jobProvider(j store.Job) string { return fleet.ProviderOf(j.Model) }
 // then executes asynchronously, a skipped or refused slot only records its
 // row. It reports whether the job stayed due waiting for an idle fleet.
 func (s *Scheduler) fireDue(j store.Job, now time.Time) bool {
+	// a due row always carries its slot, a broken one must not panic the loop
+	if j.NextRunAt == nil {
+		s.log.Error("due job has no slot", "job", j.Name)
+		return false
+	}
 	slot := *j.NextRunAt
 	provider := jobProvider(j)
 

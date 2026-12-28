@@ -58,9 +58,10 @@ export function RewindList({
   // the session stands now
   const rows = candidates ?? []
   const pickable = rows.filter((c) => !c.isHead)
-  // the cursor opens beside the head, ajent's picker spot
   const at = pickable.findIndex((c) => c.id === cursorId)
-  const cursorIndex = at >= 0 ? at : pickable.length - 1
+  // the cursor opens beside the head: the nearest active point on its branch,
+  // never an inactive fork that merely lists last
+  const cursorIndex = at >= 0 ? at : pickable.findLastIndex((c) => c.active)
   const cursor = pickable[cursorIndex]?.id ?? ''
 
   const pick = async (c: RewindCandidate) => {

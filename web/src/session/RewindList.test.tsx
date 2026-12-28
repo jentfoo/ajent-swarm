@@ -127,19 +127,93 @@ describe('RewindList', () => {
     expect(onPrefill).not.toHaveBeenCalled()
   })
 
+  it('opens the cursor beside the head', async () => {
+    stubAPI(() => Response.json(forks))
+    renderList(true)
+    await screen.findByTestId('rewind-01U')
+
+    // the nearest active point on the head's branch, never the inactive fork
+    // the order happens to list last
+    expect(screen.getByTestId('rewind-02A')).toHaveAttribute('data-cursor', 'true')
+    expect(screen.getByTestId('rewind-03C')).not.toHaveAttribute('data-cursor')
+  })
+
+  it('opens beside the head when a fork lists after it', async () => {
+    stubAPI(() =>
+      Response.json({
+        head: '04U',
+        candidates: [
+          { id: '01U', kind: 'user', ts: ago(120), isHead: false, active: true, label: 'trunk' },
+          {
+            id: '02A',
+            kind: 'assistant',
+            ts: ago(96),
+            isHead: false,
+            active: true,
+            label: 'a reply',
+          },
+          {
+            id: '04U',
+            kind: 'user',
+            ts: ago(5),
+            isHead: true,
+            active: true,
+            parentId: '02A',
+            label: 'current prompt',
+          },
+          {
+            id: '05U',
+            kind: 'user',
+            ts: ago(1),
+            isHead: false,
+            parentId: '04U',
+            label: 'newer abandoned fork',
+          },
+        ],
+      }),
+    )
+    renderList(true)
+    await screen.findByTestId('rewind-05U')
+
+    expect(screen.getByTestId('rewind-02A')).toHaveAttribute('data-cursor', 'true')
+    expect(screen.getByTestId('rewind-05U')).not.toHaveAttribute('data-cursor')
+  })
+
+  it('rests the cursor nowhere without an active row', async () => {
+    const user = userEvent.setup()
+    stubAPI(() =>
+      Response.json({
+        head: '02U',
+        candidates: [
+          { id: '01U', kind: 'user', ts: ago(3), isHead: false, label: 'stale fork' },
+          { id: '02U', kind: 'user', ts: ago(1), isHead: true, label: 'head prompt' },
+        ],
+      }),
+    )
+    renderList(true)
+    await screen.findByTestId('rewind-01U')
+
+    // no active point to anchor beside the head: the cursor waits for a key
+    expect(document.querySelector('[data-cursor="true"]')).not.toBeInTheDocument()
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByTestId('rewind-01U')).toHaveAttribute('data-cursor', 'true')
+  })
+
   it('moves the cursor and picks on keys', async () => {
     const user = userEvent.setup()
     const { bodies } = stubAPI(() => Response.json(forks))
     const { onPrefill } = renderList(true)
     await screen.findByTestId('rewind-01U')
 
-    // the cursor opens beside the head, arrows climb, Enter picks beneath it
-    expect(screen.getByTestId('rewind-03C')).toHaveAttribute('data-cursor', 'true')
+    // arrows climb from the opening spot beside the head, Enter picks the row
+    // the cursor shows
     await user.keyboard('{ArrowUp}')
-    expect(screen.getByTestId('rewind-02A')).toHaveAttribute('data-cursor', 'true')
+    expect(screen.getByTestId('rewind-01U')).toHaveAttribute('data-cursor', 'true')
+    await user.keyboard('{ArrowDown}{ArrowDown}')
+    expect(screen.getByTestId('rewind-03C')).toHaveAttribute('data-cursor', 'true')
     await user.keyboard('{Enter}')
-    await vi.waitFor(() => expect(bodies.at(-1)).toEqual({ head: '02A' }))
-    expect(onPrefill).not.toHaveBeenCalled() // replies carry no prompt text
+    await vi.waitFor(() => expect(bodies.at(-1)).toEqual({ head: '03C' }))
+    expect(onPrefill).not.toHaveBeenCalled() // compactions carry no prompt text
   })
 
   it('leaves keys unclaimed without the cursor', async () => {
@@ -181,14 +255,14 @@ describe('RewindList', () => {
     await act(async () => {})
 
     // held Enter repeats before the busy state commits: only the first lands,
-    // and it picks beneath the cursor that opens beside the head
+    // and it picks the row the cursor opened on, beside the head
     await act(async () => {
       for (let i = 0; i < 3; i++) {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
       }
     })
 
-    expect(bodies).toEqual([{ head: '03C' }])
+    expect(bodies).toEqual([{ head: '02A' }])
     expect(onToast).toHaveBeenCalledTimes(1)
     expect(onPrefill).not.toHaveBeenCalled() // replies carry no prompt text
     expect(onClose).toHaveBeenCalledTimes(1)

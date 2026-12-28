@@ -129,17 +129,18 @@ describe('RewindDialog', () => {
     const { onPrefill } = renderDialog()
     await screen.findByText('create system monitor')
 
-    // the cursor opens on the newest pickable row, next to the head
-    expect(rowFor('auto-compacted · 14 msgs')).toHaveAttribute('data-cursor', 'true')
-
-    await user.keyboard('k')
+    // the cursor opens on the nearest active row beside the head, not the
+    // inactive fork the order happens to list last
     expect(rowFor("It's not done, but updated")).toHaveAttribute('data-cursor', 'true')
+
+    await user.keyboard('j')
+    expect(rowFor('auto-compacted · 14 msgs')).toHaveAttribute('data-cursor', 'true')
     // arrows move DOM focus with the cursor, so activation stays native
-    expect(rowFor("It's not done, but updated")).toHaveFocus()
+    expect(rowFor('auto-compacted · 14 msgs')).toHaveFocus()
 
     await user.keyboard('{Enter}')
-    await vi.waitFor(() => expect(bodies.at(-1)).toEqual({ head: '01C2' }))
-    expect(onPrefill).not.toHaveBeenCalled() // replies carry no prompt text
+    await vi.waitFor(() => expect(bodies.at(-1)).toEqual({ head: '01C3' }))
+    expect(onPrefill).not.toHaveBeenCalled() // compactions carry no prompt text
   })
 
   it('rewinds a clicked prompt and prefills its text', async () => {

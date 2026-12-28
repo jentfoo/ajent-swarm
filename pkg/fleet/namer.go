@@ -96,7 +96,9 @@ func (m *Manager) autoName(sessionID, startPrompt string) error {
 // sessionTitleFor asks a one-shot ajent run for the label. A configured
 // titling model rides along, when the run fails with it, the setting drops
 // back to the default (each session's own model) for this naming and beyond.
-// The scratch run never touches ajent's own sessions or workspace.
+// A run the caller's own cancellation ended is not a model verdict: the
+// configured setting survives it. The scratch run never touches ajent's own
+// sessions or workspace.
 func (m *Manager) sessionTitleFor(ctx context.Context, startPrompt string) (string, error) {
 	dir, err := os.MkdirTemp("", "swarm-name-")
 	if err != nil {
@@ -115,6 +117,11 @@ func (m *Manager) sessionTitleFor(ctx context.Context, startPrompt string) (stri
 		title, err := runNamer(ctx, m.bin, dir, prompt, model)
 		if err == nil {
 			return title, nil
+		}
+		if ctx.Err() != nil {
+			// the caller went away, not the model: a stopping manager must not
+			// erase the setting, and no fallback can run against a dead context
+			return "", fmt.Errorf("titling canceled: %w", err)
 		}
 		// the model is gone or unusable: switch to the default, then name with
 		// it right away so this session still gets a label

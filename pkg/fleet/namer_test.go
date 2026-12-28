@@ -438,6 +438,41 @@ func TestNamer(t *testing.T) {
 		assert.Equal(t, 1, fast())
 		assert.Empty(t, settings.snapshot()[SettingKeyTitleModel]) // unusable model dropped
 	})
+
+	t.Run("shutdown_keeps_title_model", func(t *testing.T) {
+		store := newSettingsMemStore()
+		require.NoError(t, store.SetSetting(t.Context(), SettingKeyTitleModel, "slow-model"))
+		bin, slow, _ := slowModelNamerBin(t)
+		home := testutil.IsolateHome(t)
+
+		m := New(Options{
+			Discover:       discoverAt(home),
+			SavedSessions:  savedAt(home),
+			Log:            testLogger(),
+			PollInterval:   testPoll,
+			BackoffBase:    testBackoff,
+			BackoffMax:     testBackoffHi,
+			AjentBin:       bin,
+			TitleStore:     newTitleMemStore(),
+			SettingStore:   store,
+			ParkIdleWindow: time.Hour,
+		})
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+
+		f := fleettest.New(t, home, fleettest.Options{SessionID: "01SHUTDOWNKEEP000001"})
+		f.WriteTranscript(t, adoptedTranscript(true)...)
+		f.WriteRegistry(t, os.Getpid(), time.Now())
+		waitForState(t, m, f.SessionID(), ChildOnline)
+
+		// the labeler sits mid-run when the manager stops: cancellation is not a
+		// model verdict, so the operator's configured model must survive it
+		require.Eventually(t, func() bool { return slow() == 1 }, 2*time.Second, testPoll)
+		m.Stop()
+
+		assert.Equal(t, "slow-model", store.snapshot()[SettingKeyTitleModel])
+		assert.Equal(t, "slow-model", m.TitleModel())
+	})
 }
 
 func fakeNamerBin(t *testing.T) (string, func() int) {
@@ -507,8 +542,8 @@ func envRecordingNamerBin(t *testing.T) (string, func() map[string]string) {
 	}
 }
 
-// slowModelNamerBin times out past any shrunk budget when the args name
-// slow-model (exec keeps the killed attempt from leaving pipe holders
+// slowModelNamerBin stalls on slow-model until killed, by a shrunk budget or a
+// stopping manager (exec keeps the killed attempt from leaving pipe holders
 // behind), answers at once otherwise. Each path counts its own runs.
 func slowModelNamerBin(t *testing.T) (string, func() int, func() int) {
 	t.Helper()
@@ -519,7 +554,7 @@ func slowModelNamerBin(t *testing.T) (string, func() int, func() int) {
 	script := "#!/bin/sh\n" +
 		"for a in \"$@\"; do\n" +
 		"  if [ \"$a\" = \"slow-model\" ]; then\n" +
-		"    echo run >> " + slowMarker + "\n    exec sleep 5\n  fi\n" +
+		"    echo run >> " + slowMarker + "\n    exec sleep 30\n  fi\n" +
 		"done\n" +
 		"echo 'Fix login flow'\n" +
 		"echo run >> " + fastMarker + "\n"

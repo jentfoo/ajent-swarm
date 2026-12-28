@@ -91,7 +91,9 @@ func (m *Manager) TitleModel() string {
 }
 
 // SetTitleModel writes through the titling model to the store and cache. An
-// empty model clears the setting, so sessions name with their own model.
+// empty model clears the setting, so sessions name with their own model. The
+// write outlives a canceled ctx, so a caller must only reach it for a change
+// meant to stand, never on a failure the cancellation itself caused.
 func (m *Manager) SetTitleModel(ctx context.Context, model string) error {
 	if m.settingStore == nil {
 		return ErrNoSettingStore

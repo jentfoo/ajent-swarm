@@ -42,8 +42,9 @@ interface Placement {
   // the layer's own width basis: matchWidth pins it to the trigger, otherwise
   // content-sized
   width?: number
-  // the usable viewport width, so content sizing never spills past an edge
-  maxWidth?: number
+  // the usable viewport width placement sized against, so the rendered layer
+  // caps to the same box
+  maxWidth: number
   // present only when the menu is taller than the usable viewport, so the
   // layer can scroll inside the space placement left it
   maxHeight?: number
@@ -76,10 +77,12 @@ function visibleViewport(): Box {
 
 // placeMenu computes fixed coordinates for one popover against a trigger box:
 // below when the space there fits, flipped above when only that side does,
-// then clamped into the usable viewport box. A menu fitting neither side pins
-// to whichever edge leaves more room, and one taller than the usable viewport
-// also comes back capped so it scrolls inside the space instead of spilling
-// under a keyboard.
+// then clamped into the usable viewport box, so an anchor scrolled out of
+// view still leaves the menu on screen. Both dimensions cap to that viewport
+// first, so placement always sizes the box that renders. A menu fitting
+// neither side pins to whichever edge leaves more room, and one taller than
+// the usable viewport also comes back capped so it scrolls inside the space
+// instead of spilling under a keyboard.
 export function placeMenu(
   anchor: Box,
   size: { width: number; height: number },
@@ -88,30 +91,30 @@ export function placeMenu(
 ): Placement {
   const cap = Math.max(0, viewport.bottom - viewport.top - 2 * edgeMargin)
   const height = Math.min(size.height, cap)
+  // capping width before placing breaks the cycle where a row wider than the
+  // viewport grows the shrink-to-fit space its own left placement grants it
+  const widthCap = Math.max(0, viewport.right - viewport.left - 2 * edgeMargin)
+  const width = Math.min(size.width, widthCap)
 
-  const preferred = align === 'right' ? anchor.right - size.width : anchor.left
-  let left = Math.max(preferred, viewport.left + edgeMargin)
-  const maxLeft = viewport.right - edgeMargin - size.width
-  if (maxLeft > viewport.left + edgeMargin) left = Math.min(left, maxLeft)
+  // the capped width keeps the clamp bounds ordered, so one expression covers
+  // the preferred spot, edge overflow and an anchor offscreen entirely
+  const preferred = align === 'right' ? anchor.right - width : anchor.left
+  const left = Math.max(
+    viewport.left + edgeMargin,
+    Math.min(preferred, viewport.right - edgeMargin - width),
+  )
 
   const belowSpace = viewport.bottom - anchor.bottom - anchorGap
   const aboveSpace = anchor.top - viewport.top - anchorGap
-  let top: number
-  if (height <= belowSpace) {
-    top = anchor.bottom + anchorGap
-  } else if (height <= aboveSpace) {
-    top = anchor.top - anchorGap - height
-  } else if (belowSpace >= aboveSpace) {
-    // neither side fits: pin against the roomier edge, inside the viewport
-    top = Math.max(
-      viewport.top + edgeMargin,
-      Math.min(anchor.bottom + anchorGap, viewport.bottom - edgeMargin - height),
-    )
-  } else {
-    top = Math.max(viewport.top + edgeMargin, anchor.top - anchorGap - height)
-  }
+  // hang below when the space fits, flip above when only that side does,
+  // otherwise pin against the roomier edge
+  const below = height <= belowSpace || (height > aboveSpace && belowSpace >= aboveSpace)
+  let top = below ? anchor.bottom + anchorGap : anchor.top - anchorGap - height
+  // the flip picks a side, the clamp keeps the choice on screen when the
+  // anchor itself is not
+  top = Math.max(viewport.top + edgeMargin, Math.min(top, viewport.bottom - edgeMargin - height))
   // <= keeps a just-capped remeasure stable instead of oscillating
-  return { left, top, maxHeight: cap <= size.height ? cap : undefined }
+  return { left, top, maxWidth: widthCap, maxHeight: cap <= size.height ? cap : undefined }
 }
 
 type MenuPopoverProps = {
@@ -144,9 +147,11 @@ function enabledItems(menu: HTMLElement): HTMLElement[] {
 // the trigger in `anchorRef`, so no ancestor's overflow clipping can cut it
 // off. Placement flips above or clamps into the usable visual viewport, so an
 // open keyboard cannot hide the layer, and a menu taller than the space comes
-// back height-capped with a scroll. It follows the trigger on scroll, resize
-// and any layout shift while open, registers with ui/overlayStack for its
-// lifetime, and closes on a plain Escape or an outside pointerdown: only the
+// back height-capped with a scroll. Sizing caps width and height to the same
+// viewport placement measures, so an oversized menu positions by the box that
+// paints. It follows the trigger on scroll, resize and any layout shift while
+// open, registers with ui/overlayStack for its lifetime, and closes on a plain
+// Escape or an outside pointerdown: only the
 // topmost of stacked popovers answers Escape, and a press another listener
 // already claimed is left alone on either path. Closing returns focus to
 // the element focused at open.
@@ -195,23 +200,25 @@ export function MenuPopover({
     const box = menu.getBoundingClientRect()
     const viewport = visibleViewport()
     setPlacement((prev) => {
-      const next = placeMenu(trigger, { width: box.width, height: box.height }, viewport, align)
+      // a matchWidth layer renders at the trigger's width whatever its content
+      // measured, so that is the width placement must assume
+      const next = placeMenu(
+        trigger,
+        { width: matchWidth ? trigger.width : box.width, height: box.height },
+        viewport,
+        align,
+      )
       const minWidth = matchWidth ? trigger.width : undefined
       const width = matchWidth ? trigger.width : undefined
-      // A content-sized layer must never derive its width from its own left:
-      // placeMenu clamps left by the measured width, so a row wider than the
-      // viewport would grow the space it is given by the edge margin every
-      // frame. Capping the width at the usable box breaks that cycle.
-      const maxWidth = Math.max(0, viewport.right - viewport.left - 2 * edgeMargin)
       // identical coordinates skip the render a scroll tick would cause
       return prev?.left === next.left &&
         prev?.top === next.top &&
         prev?.maxHeight === next.maxHeight &&
-        prev?.maxWidth === maxWidth &&
+        prev?.maxWidth === next.maxWidth &&
         prev.minWidth === minWidth &&
         prev.width === width
         ? prev
-        : { ...next, minWidth, width, maxWidth }
+        : { ...next, minWidth, width }
     })
   }, [anchorRef, align, matchWidth])
 

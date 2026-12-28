@@ -201,6 +201,27 @@ describe('MenuPopover', () => {
     expect(layer.style.maxWidth).toBe(`${window.innerWidth - 16}px`)
   })
 
+  it('caps a menu wider than the viewport into view', () => {
+    // placement sizes the 2000px menu at the 1008px the render caps it to,
+    // so the painted box stays inside the viewport placement measured
+    menuSize = { width: 2000, height: 64 }
+    render(<Harness />)
+    const layer = layerOf(screen.getByRole('menu'))
+    expect(layer.style.left).toBe('8px')
+    expect(layer.style.maxWidth).toBe(`${window.innerWidth - 16}px`)
+  })
+
+  it('stays visible for an anchor scrolled out of view', () => {
+    render(<Harness />)
+    anchorBox = { ...baseAnchor, top: -300, bottom: -276 }
+    act(() => {
+      window.dispatchEvent(new Event('scroll'))
+    })
+    // the trigger sits above the fold: the menu clamps to the top margin
+    // instead of following it offscreen
+    expect(layerOf(screen.getByRole('menu')).style.top).toBe('8px')
+  })
+
   // placement math lives in placeMenu's own describe below, the component
   // cases here cover wiring only
 
@@ -441,6 +462,14 @@ describe('MenuPopover', () => {
     expect(layerOf(screen.getByRole('menu')).style.minWidth).toBe(
       `${anchorBox.right - anchorBox.left}px`,
     )
+  })
+
+  it('matchWidth places by the trigger width, not the content', () => {
+    // the layer renders pinned to the trigger's 60px, not its 200px content:
+    // placement must size the box that paints
+    anchorBox = { ...baseAnchor, left: 950, right: 1010 }
+    render(<Harness matchWidth />)
+    expect(layerOf(screen.getByRole('menu')).style.left).toBe('950px')
   })
 
   it('toggles from its own trigger without a close-reopen race', async () => {
@@ -801,29 +830,60 @@ describe('placeMenu', () => {
   const anchor = { top: 100, bottom: 124, left: 300, right: 360 }
   const size = { width: 200, height: 64 }
   const viewport = { top: 0, left: 0, right: 1024, bottom: 768 }
+  // the usable width every placement result caps the layer to
+  const widthCap = 1008
 
   it('hangs below when the space fits', () => {
-    expect(placeMenu(anchor, size, viewport, 'left')).toEqual({ left: 300, top: 128 })
+    expect(placeMenu(anchor, size, viewport, 'left')).toEqual({
+      left: 300,
+      top: 128,
+      maxWidth: widthCap,
+    })
   })
 
   it('flips above a bottom edge overflow', () => {
     const low = { ...anchor, top: 700, bottom: 724 }
-    expect(placeMenu(low, size, viewport, 'left')).toEqual({ left: 300, top: 632 })
+    expect(placeMenu(low, size, viewport, 'left')).toEqual({
+      left: 300,
+      top: 632,
+      maxWidth: widthCap,
+    })
   })
 
   it('clamps horizontally into the viewport', () => {
     const offscreen = { ...anchor, left: -40, right: 20 }
-    expect(placeMenu(offscreen, size, viewport, 'left')).toEqual({ left: 8, top: 128 })
+    expect(placeMenu(offscreen, size, viewport, 'left')).toEqual({
+      left: 8,
+      top: 128,
+      maxWidth: widthCap,
+    })
   })
 
   it('right-aligns without clamping while it fits', () => {
     const wide = { ...anchor, left: 950, right: 1010 }
-    expect(placeMenu(wide, size, viewport, 'right')).toEqual({ left: 810, top: 128 })
+    expect(placeMenu(wide, size, viewport, 'right')).toEqual({
+      left: 810,
+      top: 128,
+      maxWidth: widthCap,
+    })
   })
 
   it('right-aligns and clamps a near-left trigger into view', () => {
     const tight = { ...anchor, left: 30, right: 90 }
-    expect(placeMenu(tight, size, viewport, 'right')).toEqual({ left: 8, top: 128 })
+    expect(placeMenu(tight, size, viewport, 'right')).toEqual({
+      left: 8,
+      top: 128,
+      maxWidth: widthCap,
+    })
+  })
+
+  it('clamps an anchor pushed past the right edge', () => {
+    const off = { ...anchor, left: 1200, right: 1260 }
+    expect(placeMenu(off, size, viewport, 'left')).toEqual({
+      left: 816,
+      top: 128,
+      maxWidth: widthCap,
+    })
   })
 
   it('pins to the roomier side when neither fits', () => {
@@ -832,10 +892,12 @@ describe('placeMenu', () => {
     expect(placeMenu({ ...anchor, top: 60, bottom: 80 }, size, tiny, 'left')).toEqual({
       left: 300,
       top: 8,
+      maxWidth: widthCap,
     })
     expect(placeMenu({ ...anchor, top: 20, bottom: 40 }, size, tiny, 'left')).toEqual({
       left: 300,
       top: 28,
+      maxWidth: widthCap,
     })
   })
 
@@ -849,26 +911,54 @@ describe('placeMenu', () => {
         { top: 0, left: 0, right: 1024, bottom: 100 },
         'left',
       ),
-    ).toEqual({ left: 300, top: 8, maxHeight: 84 })
+    ).toEqual({ left: 300, top: 8, maxHeight: 84, maxWidth: widthCap })
   })
 
-  it('anchors at the trigger when the menu outgrows the viewport', () => {
+  it('caps a menu wider than the viewport and clamps it into view', () => {
+    // placement sizes the 2000px menu at the 1008px the render caps it to,
+    // so the painted box stays inside the viewport placement measured
     const huge = { width: 2000, height: 64 }
-    expect(placeMenu(anchor, huge, viewport, 'left')).toEqual({ left: 300, top: 128 })
+    expect(placeMenu(anchor, huge, viewport, 'left')).toEqual({
+      left: 8,
+      top: 128,
+      maxWidth: widthCap,
+    })
+  })
+
+  it('clamps an anchor scrolled past the bottom edge', () => {
+    // the trigger sits below the fold: the above-flip lands past the floor,
+    // so the final clamp pins the menu to the bottom margin instead
+    const below = { ...anchor, top: 900, bottom: 924 }
+    expect(placeMenu(below, size, viewport, 'left')).toEqual({
+      left: 300,
+      top: 696,
+      maxWidth: widthCap,
+    })
+  })
+
+  it('clamps an anchor scrolled past the top edge', () => {
+    // the trigger sits above the fold: the below-hang lands past the ceiling,
+    // so the final clamp pins the menu to the top margin instead
+    const above = { ...anchor, top: -300, bottom: -276 }
+    expect(placeMenu(above, size, viewport, 'left')).toEqual({
+      left: 300,
+      top: 8,
+      maxWidth: widthCap,
+    })
   })
 
   it('clamps into a panned usable box without moving the anchor', () => {
     // a 40px chrome strip on the left: the box the menu must fit shifts, the
     // trigger's fixed coordinates do not
     const shifted = { top: 0, left: 40, right: 340, bottom: 768 }
-    expect(placeMenu(anchor, size, shifted, 'left')).toEqual({ left: 132, top: 128 })
+    expect(placeMenu(anchor, size, shifted, 'left')).toEqual({ left: 132, top: 128, maxWidth: 284 })
   })
 
   it('caps its height against the usable box and reports the cap', () => {
     const keyboard = { top: 0, left: 0, right: 1024, bottom: 300 }
     expect(
       placeMenu({ ...anchor, top: 10, bottom: 30 }, { width: 200, height: 400 }, keyboard, 'left'),
-    ).toEqual({ left: 300, top: 8, maxHeight: 284 })
+    ).toEqual({ left: 300, top: 8, maxHeight: 284, maxWidth: widthCap })
   })
 
   it('keeps the capped menu inside the usable box', () => {
@@ -879,6 +969,7 @@ describe('placeMenu', () => {
       left: 300,
       top: 8,
       maxHeight: 112,
+      maxWidth: widthCap,
     })
   })
 })

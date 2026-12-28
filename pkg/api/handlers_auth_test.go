@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -240,6 +241,44 @@ func TestAuthHandlers(t *testing.T) {
 		code, _ = callJSON[struct{}](t, client, server.URL, http.MethodPost, "/api/auth/login",
 			map[string]any{"username": "jent", "password": "hunter2"})
 		assert.Equal(t, http.StatusTooManyRequests, code)
+	})
+
+	// cross_site_spares_budget pins the lockout fix: cross-site exempt
+	// posts are refused before they spend the operator's shared budget
+	t.Run("cross_site_spares_budget", func(t *testing.T) {
+		server, client := newTestAPI(t)
+		bootstrapOnly(t, client, server.URL)
+
+		// post sends one attempt with the Sec-Fetch-Site value every browser
+		// attaches to a cross-site call and page script cannot forge
+		post := func(path string, body any) (int, errorBody) {
+			t.Helper()
+			req, err := jsonRequest(t.Context(), http.MethodPost, server.URL+path, body)
+			require.NoError(t, err)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			resp, err := client.Do(req)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = resp.Body.Close() })
+			raw, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			var got errorBody
+			require.NoError(t, json.Unmarshal(raw, &got))
+			return resp.StatusCode, got
+		}
+
+		for i := 0; i < loginFailuresAllowed+5; i++ {
+			code, got := post("/api/auth/login", map[string]any{"username": "jent", "password": "wrong"})
+			assert.Equal(t, http.StatusForbidden, code)
+			assert.Equal(t, "cross_site_blocked", got.Error)
+		}
+		code, got := post("/api/auth/bootstrap", map[string]string{"password": "evil"})
+		assert.Equal(t, http.StatusForbidden, code)
+		assert.Equal(t, "cross_site_blocked", got.Error)
+
+		// the budget never moved, the operator still signs in
+		code, _ = callJSON[struct{}](t, client, server.URL, http.MethodPost, "/api/auth/login",
+			map[string]any{"username": "jent", "password": "hunter2"})
+		assert.Equal(t, http.StatusNoContent, code)
 	})
 
 	t.Run("success_resets_budget", func(t *testing.T) {

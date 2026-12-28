@@ -24,6 +24,9 @@ func newGate(t *testing.T) (*Service, http.Handler) {
 	mux.HandleFunc(http.MethodPost+" "+BootstrapPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
+	mux.HandleFunc(http.MethodPost+" /api/me", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) {
 		p, ok := PrincipalFrom(r.Context())
 		if !ok {
@@ -176,6 +179,58 @@ func TestMiddleware(t *testing.T) {
 					assert.Equal(t, http.StatusUnauthorized, rec.Code)
 				})
 			}
+		})
+	})
+
+	t.Run("exempt_cross_site", func(t *testing.T) {
+		svc, handler := newGate(t)
+		ctx := t.Context()
+		require.NoError(t, svc.SetPassword(ctx, "hunter2"))
+
+		// postExempt posts the exempt route with Sec-Fetch-Site, empty sends
+		// no header like a non-browser client
+		postExempt := func(site string) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/me", nil)
+			if site != "" {
+				req.Header.Set("Sec-Fetch-Site", site)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec
+		}
+
+		t.Run("cross_site_refused", func(t *testing.T) {
+			rec := postExempt("cross-site")
+			assert.Equal(t, http.StatusForbidden, rec.Code)
+			var body map[string]string
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			assert.Equal(t, "cross_site_blocked", body["error"])
+		})
+
+		t.Run("same_site_refused", func(t *testing.T) {
+			assert.Equal(t, http.StatusForbidden, postExempt("same-site").Code)
+		})
+
+		t.Run("same_origin_passes", func(t *testing.T) {
+			assert.Equal(t, http.StatusNoContent, postExempt("same-origin").Code)
+		})
+
+		t.Run("none_passes", func(t *testing.T) {
+			assert.Equal(t, http.StatusNoContent, postExempt("none").Code)
+		})
+
+		t.Run("absent_header_passes", func(t *testing.T) {
+			assert.Equal(t, http.StatusNoContent, postExempt("").Code)
+		})
+
+		t.Run("get_cross_site_passes", func(t *testing.T) {
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/me", nil)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			// the route answers for itself, the gate did not refuse it
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
 		})
 	})
 

@@ -12,8 +12,9 @@ import (
 // Middleware gates API requests. Before a password exists only the bootstrap
 // endpoint passes and everything else answers with the bootstrap-required
 // marker, afterwards a valid session cookie or bearer token is required.
-// Cookie-authenticated state-changing calls and the pending bootstrap write
-// must additionally pass a Fetch Metadata check (crossSiteWriteBlocked).
+// Cookie-authenticated state-changing calls, the pending bootstrap write and
+// exempt routes must pass a Fetch Metadata check, so cross-site traffic can
+// neither ride a cookie nor spend the login budget.
 // Exempt routes still receive a principal when credentials are valid, so they
 // answer for themselves instead of being rejected here. exempt must be
 // provided, callers without exemptions pass a func returning false.
@@ -23,8 +24,7 @@ func (s *Service) Middleware(exempt func(*http.Request) bool) func(http.Handler)
 			if s.BootstrapRequired() {
 				if r.URL.Path == BootstrapPath {
 					// no credential exists pre-bootstrap, so the metadata check runs here
-					if crossSiteWriteBlocked(r) {
-						writeGateError(w, http.StatusForbidden, "cross_site_blocked")
+					if rejectCrossSiteWrite(w, r) {
 						return
 					}
 					next.ServeHTTP(w, r)
@@ -37,6 +37,11 @@ func (s *Service) Middleware(exempt func(*http.Request) bool) func(http.Handler)
 			p, renewed, ok := s.authenticate(r)
 			if !ok {
 				if exempt(r) {
+					// exempt routes spend credential budget, so a cross-site write
+					// is refused before it can lock the operator out
+					if rejectCrossSiteWrite(w, r) {
+						return
+					}
 					next.ServeHTTP(w, r)
 					return
 				}
@@ -44,8 +49,7 @@ func (s *Service) Middleware(exempt func(*http.Request) bool) func(http.Handler)
 				return
 			}
 			// Bearer callers skip the check: no ambient credential to ride.
-			if p.Via == ViaCookie && crossSiteWriteBlocked(r) {
-				writeGateError(w, http.StatusForbidden, "cross_site_blocked")
+			if p.Via == ViaCookie && rejectCrossSiteWrite(w, r) {
 				return
 			}
 			if renewed {
@@ -107,6 +111,16 @@ func crossSiteWriteBlocked(r *http.Request) bool {
 	}
 	_, safe := safeFetchSites[site]
 	return !safe
+}
+
+// rejectCrossSiteWrite answers the Fetch Metadata refusal when r is a
+// cross-site write, reporting whether it refused.
+func rejectCrossSiteWrite(w http.ResponseWriter, r *http.Request) bool {
+	if !crossSiteWriteBlocked(r) {
+		return false
+	}
+	writeGateError(w, http.StatusForbidden, "cross_site_blocked")
+	return true
 }
 
 // writeGateError answers with the standard error envelope.

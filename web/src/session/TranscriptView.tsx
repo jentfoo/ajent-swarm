@@ -10,13 +10,7 @@ import type { AgentJobs } from './useAgentJobs'
 import type { AppliedSessionState, DiffView } from '../state/eventApplier'
 import type { LoadOlderResult } from '../stream/sessionStore'
 import { deriveBlocks } from '../state/derive'
-import {
-  buildSearchIndex,
-  matchBlocks,
-  nearestFrom,
-  nearestFromAnchor,
-  sameMatch,
-} from './transcriptSearch'
+import { buildSearchIndex, matchBlocks, nearestFrom, sameMatch } from './transcriptSearch'
 import type { TranscriptMatch } from './transcriptSearch'
 
 // Bottom gap still counting as "at the latest row", scrolling above it
@@ -154,6 +148,10 @@ export function TranscriptView({
     [index, findQuery],
   )
   const activeIdx = activeMatch === null ? -1 : matches.findIndex((m) => sameMatch(m, activeMatch))
+  // The active match's block row, refreshed while it survives, so a vanished
+  // block still anchors selection where it stood.
+  const activePosRef = useRef(-1)
+  if (activeIdx >= 0) activePosRef.current = matches[activeIdx].blockIdx
 
   // Keeps the selection honest without moving the reader: a query change
   // (open, type, close) resets deterministically to the match nearest the
@@ -166,14 +164,25 @@ export function TranscriptView({
     if (findQuery === null || matches.length === 0) {
       if (activeMatch !== null) setActiveMatch(null)
     } else {
+      // first hit at or after the reading row, else the latest
       const anchor = virtualizer.getVirtualItems()[0]?.index ?? 0
-      setActiveMatch(matches[nearestFromAnchor(matches, anchor)])
+      setActiveMatch(matches[nearestFrom(matches, { blockIdx: anchor, region: 0, at: 0 })])
     }
   } else if (findQuery !== null && matches.length > 0 && activeIdx === -1) {
     // the active match vanished through reconciliation, or matches refilled
     // under a held query: the nearest survivor keeps the count truthful
-    const refIdx = activeMatch === null ? -1 : blocks.findIndex((b) => b.id === activeMatch.blockId)
-    setActiveMatch(matches[nearestFrom(matches, activeMatch ?? { region: 0, at: -1 }, refIdx)])
+    if (activeMatch === null) {
+      setActiveMatch(matches[0])
+    } else {
+      const liveIdx = blocks.findIndex((b) => b.id === activeMatch.blockId)
+      // a vanished block has no row, its last known one anchors instead
+      const pos = {
+        blockIdx: liveIdx === -1 ? activePosRef.current : liveIdx,
+        region: activeMatch.region,
+        at: activeMatch.at,
+      }
+      setActiveMatch(matches[nearestFrom(matches, pos)])
+    }
   }
 
   // lastFindScroll dedupes the scroll a stable match would repeat: stepping

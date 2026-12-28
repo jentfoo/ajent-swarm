@@ -25,14 +25,19 @@ export interface SearchBlock {
   regions: SearchRegion[]
 }
 
+// MatchPos is a spot in the matches' document order: block row, then region,
+// then offset inside the region.
+export interface MatchPos {
+  blockIdx: number // index into the derived block list, scrollToIndex's target
+  region: number // index into the block's regions
+  at: number // match offset inside the region's text
+}
+
 // TranscriptMatch locates one hit inside a region: the row that scrolls,
 // where the hit sits for stepping, and the flattened context the surface
 // shows with the match marked.
-export interface TranscriptMatch {
+export interface TranscriptMatch extends MatchPos {
   blockId: string
-  blockIdx: number
-  region: number // index into the block's regions
-  at: number // match offset inside the region's text
   label: string
   snippet: string
   markAt: number // the hit inside the snippet, flattened offsets
@@ -186,32 +191,20 @@ export function sameMatch(a: TranscriptMatch, b: TranscriptMatch): boolean {
   return a.blockId === b.blockId && a.region === b.region && a.at === b.at
 }
 
-// nearestFromAnchor picks the deterministic first result for a fresh query:
-// the first match on or after the reading anchor's row, else the last match.
-// Empty match lists answer -1.
-export function nearestFromAnchor(matches: readonly TranscriptMatch[], blockIdx: number): number {
-  const at = matches.findIndex((m) => m.blockIdx >= blockIdx)
-  return at === -1 ? matches.length - 1 : at
-}
-
-// nearestFrom picks the match nearest a vanished one: the first result at or
-// after its document position, else the last match.
-export function nearestFrom(
-  matches: readonly TranscriptMatch[],
-  ref: { region: number; at: number },
-  refBlockIdx: number,
-): number {
+// nearestFrom picks the first match at or after the position, else the last
+// match. Empty match lists answer -1.
+export function nearestFrom(matches: readonly TranscriptMatch[], pos: MatchPos): number {
   for (let i = 0; i < matches.length; i++) {
     const m = matches[i]
-    if (m.blockIdx !== refBlockIdx) {
-      if (m.blockIdx > refBlockIdx) return i
+    if (m.blockIdx !== pos.blockIdx) {
+      if (m.blockIdx > pos.blockIdx) return i
       continue
     }
-    if (m.region !== ref.region) {
-      if (m.region > ref.region) return i
+    if (m.region !== pos.region) {
+      if (m.region > pos.region) return i
       continue
     }
-    if (m.at >= ref.at) return i
+    if (m.at >= pos.at) return i
   }
   return matches.length - 1
 }

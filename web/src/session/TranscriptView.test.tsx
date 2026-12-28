@@ -725,6 +725,23 @@ describe('TranscriptView find', () => {
     expect(screen.getByText('no matches')).toBeInTheDocument()
   })
 
+  it('selects the first hit when matches refill', () => {
+    const { apply } = mountTranscript(chainOf(2))
+    const box = openFind()
+    typeInto(box, 'zzz')
+    expect(screen.getByText('no matches')).toBeInTheDocument()
+
+    // matches appearing under a held query with no selection land on the
+    // first hit instead of holding a dead selection
+    apply(
+      applierReducer(chainOf(2), {
+        type: 'event',
+        event: ev('entry.append', 10, { entry: messageEntry('e2x', 'e1', 'user', 'zzz tail') }),
+      }),
+    )
+    expect(screen.getByText('1/1')).toBeInTheDocument()
+  })
+
   it('moves to the nearest survivor when a rewind drops the active hit', () => {
     const { apply } = mountTranscript(chainOf(3))
     const box = openFind()
@@ -733,16 +750,69 @@ describe('TranscriptView find', () => {
     fireEvent.click(screen.getByLabelText('Next match'))
     expect(screen.getByText('3/3')).toBeInTheDocument()
 
-    // the rewind drops e2, the active hit: the nearest survivor takes over
-    // and the count stays truthful
+    // the rewind drops e2, the active hit: selection folds to the nearest
+    // survivor below where e2 stood, never back to the first hit
     apply(
       applierReducer(chainOf(3), {
         type: 'event',
         event: ev('branch.changed', 10, { from: 'e2', head: 'e1', cause: 'rewind' }),
       }),
     )
-    expect(screen.getByText('1/2')).toBeInTheDocument()
+    expect(screen.getByText('2/2')).toBeInTheDocument()
     expect(document.querySelector('[data-entry-id="e2"]')).toBeNull()
+  })
+
+  it('anchors a vanished hit at its position across a prepend', () => {
+    const { apply } = mountTranscript(chainOf(3))
+    const box = openFind()
+    typeInto(box, 'body')
+    fireEvent.click(screen.getByLabelText('Next match'))
+    fireEvent.click(screen.getByLabelText('Next match'))
+    expect(screen.getByText('3/3')).toBeInTheDocument()
+
+    // an older page lands and shifts every index, then the rewind drops e2:
+    // selection still anchors where e2 stood, folding to its nearest survivor
+    const withOlder = applierReducer(initialSessionState(), {
+      type: 'init',
+      frame: initFrame(testState({ head: 'e2' }), [
+        messageEntry('eO', undefined, 'user', 'elder prompt'),
+        messageEntry('e0', 'eO', 'user', 'body 0'),
+        messageEntry('e1', 'e0', 'assistant', 'body 1'),
+        messageEntry('e2', 'e1', 'user', 'body 2'),
+      ]),
+    })
+    apply(withOlder)
+    expect(screen.getByText('3/3')).toBeInTheDocument()
+
+    apply(
+      applierReducer(withOlder, {
+        type: 'event',
+        event: ev('branch.changed', 10, { from: 'e2', head: 'e1', cause: 'rewind' }),
+      }),
+    )
+    expect(screen.getByText('2/2')).toBeInTheDocument()
+    expect(document.querySelector('[data-entry-id="e2"]')).toBeNull()
+  })
+
+  it('moves to a later hit when the active one vanishes mid-list', () => {
+    const edited = applierReducer(initialSessionState(), {
+      type: 'init',
+      frame: initFrame(testState({ head: 'e2' }), [
+        messageEntry('e0', undefined, 'user', 'body 0'),
+        messageEntry('e1', 'e0', 'assistant', 'reworded reply'),
+        messageEntry('e2', 'e1', 'user', 'body 2'),
+      ]),
+    })
+    const { apply } = mountTranscript(chainOf(3))
+    const box = openFind()
+    typeInto(box, 'body')
+    fireEvent.click(screen.getByLabelText('Next match'))
+    expect(screen.getByText('2/3')).toBeInTheDocument()
+
+    // e1's hit is gone but its block and e2's later hit remain: selection
+    // takes the first hit at or after the block's position, not the first hit
+    apply(edited)
+    expect(screen.getByText('2/2')).toBeInTheDocument()
   })
 
   it('closes an open find on a session swap', () => {

@@ -4,13 +4,7 @@ import { deriveBlocks } from '../state/derive'
 import type { DerivedBlock } from '../state/derive'
 import type { DiffView } from '../state/eventApplier'
 import { entry, messageEntry } from '../state/testFixtures'
-import {
-  buildSearchIndex,
-  matchBlocks,
-  nearestFrom,
-  nearestFromAnchor,
-  sameMatch,
-} from './transcriptSearch'
+import { buildSearchIndex, matchBlocks, nearestFrom, sameMatch } from './transcriptSearch'
 
 // The find machinery stays pure here, tested apart from DOM virtualization.
 
@@ -214,17 +208,48 @@ describe('selection helpers', () => {
   ]
   const matches = matchBlocks(idx(blocks), 'alpha')
 
-  it('nearestFromAnchor takes the first hit at or after the anchor row', () => {
-    expect(matches[nearestFromAnchor(matches, 0)]).toMatchObject({ blockId: 'u1' })
-    expect(matches[nearestFromAnchor(matches, 1)]).toMatchObject({ blockId: 'u2' })
+  it('nearestFrom takes the first hit at or after the anchor row', () => {
+    expect(matches[nearestFrom(matches, { blockIdx: 0, region: 0, at: 0 })]).toMatchObject({
+      blockId: 'u1',
+    })
+    expect(matches[nearestFrom(matches, { blockIdx: 1, region: 0, at: 0 })]).toMatchObject({
+      blockId: 'u2',
+    })
     // nothing at or after the reading position folds to the latest result
-    expect(matches[nearestFromAnchor(matches, 4)]).toMatchObject({ blockId: 'u3' })
+    expect(matches[nearestFrom(matches, { blockIdx: 4, region: 0, at: 0 })]).toMatchObject({
+      blockId: 'u3',
+    })
   })
 
   it('nearestFrom picks the survivor at or after a vanished hit', () => {
-    expect(matches[nearestFrom(matches, matches[0], 0)]).toMatchObject({ blockId: 'u1' })
-    expect(matches[nearestFrom(matches, matches[0], 2)]).toMatchObject({ blockId: 'u3' })
-    expect(matches[nearestFrom(matches, matches[3], 2)]).toMatchObject({ blockId: 'u3' })
+    expect(matches[nearestFrom(matches, matches[0])]).toMatchObject({ blockId: 'u1' })
+    expect(matches[nearestFrom(matches, { ...matches[0], blockIdx: 2 })]).toMatchObject({
+      blockId: 'u3',
+    })
+    expect(matches[nearestFrom(matches, matches[3])]).toMatchObject({ blockId: 'u3' })
+  })
+
+  it('nearestFrom folds to the latest survivor past a vanished tail', () => {
+    // a rewind removes the tail block: its stale position anchors past every
+    // survivor, so the latest one takes over instead of the first
+    expect(matches[nearestFrom(matches, { blockIdx: 3, region: 0, at: 0 })]).toMatchObject({
+      blockId: 'u3',
+    })
+  })
+
+  it('nearestFrom crosses a gap to the hit after the vanished one', () => {
+    const gapped = matchBlocks(
+      idx([
+        { kind: 'user', id: 'u1', text: 'alpha', images: [] },
+        { kind: 'user', id: 'u2', text: 'nothing here', images: [] },
+        { kind: 'user', id: 'u3', text: 'alpha', images: [] },
+      ]),
+      'alpha',
+    )
+    expect(gapped.map((m) => m.blockIdx)).toEqual([0, 2])
+    expect(gapped[nearestFrom(gapped, { ...gapped[0], blockIdx: 1 })]).toMatchObject({
+      blockId: 'u3',
+    })
   })
 
   it('sameMatch compares coordinates', () => {

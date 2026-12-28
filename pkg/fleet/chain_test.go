@@ -2366,6 +2366,55 @@ func TestChainFinalPromptGate(t *testing.T) {
 	assert.Contains(t, childSubmits[0].Line, "fresh answer")
 }
 
+func TestChainFinalPendingID(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		attempt int
+		want    string
+	}{
+		{"legacy zero reads as first", 0, "chain-chn_x"},
+		{"first attempt keeps bare id", 1, "chain-chn_x"},
+		{"second attempt appends number", 2, "chain-chn_x-2"},
+		{"later attempt appends number", 11, "chain-chn_x-11"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, chainFinalPendingID("chn_x", tt.attempt))
+		})
+	}
+}
+
+func TestRewindFinalLocked(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		attempt  int
+		wantNext int
+	}{
+		{"legacy zero skips bare id", 0, 2},
+		{"first attempt becomes two", 1, 2},
+		{"later attempt increments", 4, 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			run := &chainRun{ch: Chain{
+				ID: "chn_x", State: ChainFinal, Mark: "01M", FinalAt: 5, Reason: "old",
+				Composed: "the line", FinalAttempt: tt.attempt,
+			}, composed: "the line", prepared: "prepared"}
+			rewindFinalLocked(run, "answer lost")
+			assert.Equal(t, ChainWaiting, run.ch.State)
+			assert.Empty(t, run.ch.Mark)
+			assert.Zero(t, run.ch.FinalAt)
+			assert.Equal(t, tt.wantNext, run.ch.FinalAttempt)
+			assert.Empty(t, run.ch.Composed)
+			assert.Equal(t, "answer lost", run.ch.Reason)
+			assert.Empty(t, run.composed)
+			assert.Empty(t, run.prepared)
+		})
+	}
+}
+
 func TestChainDeliveringGates(t *testing.T) {
 	t.Parallel()
 	t.Run("sibling_activity_never_holds_the_delivery", func(t *testing.T) {

@@ -686,13 +686,18 @@ func TestResumeRecovery(t *testing.T) {
 		parent := serveLaunched(t, env, parentID, "parent.jsonl",
 			finalPromptEntry(t, "01F1", "", "chn_final", "wrap up"))
 
-		// the recorded turn earned no answer, so the prompt runs again under its
-		// own attempt id and the old entry never binds the new turn
+		// the recorded turn earned no answer, so the prompt runs again under a
+		// fresh pending id: the first attempt's entry under the bare id never
+		// binds the re-run
 		require.Eventually(t, func() bool {
-			return slices.Contains(parentSubmits(parent), "wrap up")
+			return len(submitParams(parent)) > 0
 		}, 3*time.Second, testPoll)
-		run := env.m.ChainList()[0]
-		assert.GreaterOrEqual(t, run.FinalAttempt, 2)
+		runs := submitParams(parent)
+		require.Len(t, runs, 1)
+		assert.Equal(t, "wrap up", runs[0].Line)
+		assert.Equal(t, chainFinalPendingID("chn_final", 2), runs[0].PendingID)
+		run := env.chains.rowOf("chn_final")
+		assert.Equal(t, 2, run.FinalAttempt)
 		assert.NotEqual(t, "01F1", run.Mark)
 	})
 
@@ -778,13 +783,14 @@ func TestResumeRecovery(t *testing.T) {
 
 		waitStatus(t, env.m, oldID, RecoveryStatusRecreated)
 		// the recreated parent lost the recorded answer, its final prompt runs
-		// again on the new session
+		// again on the new session under a fresh pending id
 		require.Eventually(t, func() bool {
 			return slices.Contains(parentSubmits(recreated), "wrap up")
 		}, 3*time.Second, testPoll)
 		run := env.chains.rowOf("chn_final")
 		assert.Equal(t, "01RECREATED00000001", run.ParentID)
 		assert.NotEqual(t, "01F1", run.Mark)
+		assert.Equal(t, 2, run.FinalAttempt)
 	})
 
 	t.Run("missing_transcript_recreates_and_rebinds", func(t *testing.T) {

@@ -899,11 +899,7 @@ func (m *Manager) rebindSession(ctx context.Context, oldID, newID string) error 
 func (m *Manager) resetChainOnRecreateLocked(run *chainRun) {
 	switch run.ch.State {
 	case ChainFinal, ChainHandoff, ChainDelivering:
-		run.ch.State = ChainWaiting
-		run.ch.Mark, run.ch.FinalAt = "", 0
-		run.ch.FinalAttempt++ // the re-run takes a fresh pending id
-		run.ch.Composed, run.ch.Reason = "", ""
-		run.composed, run.prepared = "", ""
+		rewindFinalLocked(run, "")
 	}
 }
 

@@ -109,10 +109,10 @@ type Chain struct {
 	Reason      string `json:"reason,omitempty"` // failure cause
 	Mark        string `json:"mark,omitempty"`   // the final prompt's committed entry id
 	// Composed is the child line collected at handoff, kept so a delivery
-	// completes without its parent. FinalAttempt counts the final prompt's
-	// submits, so a prompt that runs again never rebinds the entry of an
-	// earlier attempt. Neither rides the wire, both empty on rows written
-	// before the columns existed.
+	// completes without its parent. FinalAttempt numbers the final prompt's
+	// attempts from one, so a prompt that runs again never rebinds the entry
+	// of an earlier attempt. Neither rides the wire; a zero FinalAttempt is a
+	// row from before attempts were counted and reads as the first one.
 	Composed     string `json:"-"`
 	FinalAttempt int    `json:"-"`
 	CreatedAt    int64  `json:"createdAt"` // unix milliseconds
@@ -170,10 +170,11 @@ func chainTerminal(state string) bool {
 // chainLive reports whether the state still carries a pump.
 func chainLive(state string) bool { return !chainTerminal(state) }
 
-// chainFinalPendingID names the pending id a final prompt submits under. The
-// first attempt of a chain takes the bare id, the one every transcript
-// recorded before attempts were counted carries; a re-run appends its attempt
-// number, so it never rebinds the entry of an earlier attempt.
+// chainFinalPendingID names the pending id a final prompt submits under.
+// Attempt one takes the bare id every transcript recorded before attempts
+// were counted, so a legacy row's zero reads as the first attempt too. A
+// re-run appends its attempt number, so it never rebinds the entry of an
+// earlier attempt.
 func chainFinalPendingID(chainID string, attempt int) string {
 	if attempt <= 1 {
 		return "chain-" + chainID
@@ -244,17 +245,18 @@ func (m *Manager) CreateChain(ctx context.Context, parent, child string, p Chain
 	now := time.Now().UnixMilli()
 	m.chainSeq++
 	run := &chainRun{seq: m.chainSeq, ch: Chain{
-		ID:          "chn_" + hex.EncodeToString(seed[:]),
-		ParentID:    parent,
-		ChildID:     child,
-		FinalPrompt: p.FinalPrompt,
-		ChildPrompt: p.ChildPrompt,
-		Command:     p.Command,
-		StopParent:  p.StopParent,
-		PendingID:   p.PendingID,
-		State:       ChainWaiting,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:           "chn_" + hex.EncodeToString(seed[:]),
+		ParentID:     parent,
+		ChildID:      child,
+		FinalPrompt:  p.FinalPrompt,
+		ChildPrompt:  p.ChildPrompt,
+		Command:      p.Command,
+		StopParent:   p.StopParent,
+		PendingID:    p.PendingID,
+		State:        ChainWaiting,
+		FinalAttempt: 1, // one counts the first attempt, zero reads as a legacy row
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}}
 	m.chains[run.ch.ID] = run
 	m.persistChainLocked(run.ch)
@@ -1237,16 +1239,23 @@ func (m *Manager) chainResetFinal(snap *chainSnap, reason string) {
 	if run == nil || !chainLive(run.ch.State) {
 		return
 	}
-	run.ch.State = ChainWaiting
-	run.ch.Mark, run.ch.FinalAt = "", 0
-	// the next attempt takes a fresh id, so the entry that earned no answer
-	// never reads as the re-run's own
-	run.ch.FinalAttempt++
-	run.ch.Composed, run.ch.Reason = "", reason
-	run.composed, run.prepared = "", ""
+	rewindFinalLocked(run, reason)
 	run.ch.UpdatedAt = time.Now().UnixMilli()
 	m.persistChainLocked(run.ch)
 	snap.ch = run.ch
+}
+
+// rewindFinalLocked strips a live run's final-prompt progress so the prompt
+// runs again: waiting and unmarked, on a fresh attempt id. The re-run must
+// never land on an id an earlier submit already claimed, and a legacy row's
+// zero shares the first attempt's bare id, so the bump floors at two. mu must
+// be held.
+func rewindFinalLocked(run *chainRun, reason string) {
+	run.ch.State = ChainWaiting
+	run.ch.Mark, run.ch.FinalAt = "", 0
+	run.ch.FinalAttempt = max(run.ch.FinalAttempt, 1) + 1
+	run.ch.Composed, run.ch.Reason = "", reason
+	run.composed, run.prepared = "", ""
 }
 
 // chainFinalWait binds the final submit to its committed entry, then waits

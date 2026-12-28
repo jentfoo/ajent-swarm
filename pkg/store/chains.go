@@ -22,10 +22,10 @@ type Chain struct {
 	Reason      string
 	Mark        string // the final prompt's committed entry id
 	// Composed is the child line collected at handoff, kept so a delivery
-	// survives a restart without its parent. FinalAttempt counts the final
-	// prompt's submits, so a prompt that runs again never rebinds the entry of
-	// an earlier attempt; 0 on rows written before the column existed reads as
-	// the first attempt.
+	// survives a restart without its parent. FinalAttempt numbers the final
+	// prompt's attempts from one, so a prompt that runs again never rebinds
+	// the entry of an earlier attempt; 0 on rows written before the column
+	// existed reads as the first attempt.
 	Composed     string
 	FinalAttempt int
 	CreatedAt    int64 // unix milliseconds

@@ -56,12 +56,14 @@ const queuedJob: Job = {
   runWhenIdle: true,
 }
 
-// A one-shot source exercises the duplicate path's fire-time clearing.
+// A one-shot source exercises the duplicate path's fire-time clearing, its
+// slot carries seconds the minute-precision picker cannot show.
 const onceJob: Job = {
   ...job,
   id: 6,
   name: 'one shot',
   scheduleKind: 'once',
+  nextRunAt: '2026-11-06T14:00:30Z',
 }
 
 let jobsReply: { rows?: Job[]; status?: number }
@@ -782,11 +784,12 @@ describe('JobsHome', () => {
     })
     expect(updateBodies[0].nextRunAt).toBeUndefined()
 
-    // a one-shot keeps its slot, matching what an editor save sends
+    // a one-shot echoes its stored slot verbatim, matching what an editor save
+    // sends, so the toggle cannot truncate a slot's seconds
     await user.click(screen.getByRole('checkbox', { name: 'Disable one shot' }))
     updateWaiters.shift()!(Response.json({ ...onceJob, enabled: false }))
     await waitFor(() => expect(updateBodies).toHaveLength(2))
-    expect(updateBodies[1].nextRunAt).toBe('2026-11-06T14:00:00.000Z')
+    expect(updateBodies[1].nextRunAt).toBe('2026-11-06T14:00:30Z')
   })
 
   it('wears the button styling on header links directly', async () => {

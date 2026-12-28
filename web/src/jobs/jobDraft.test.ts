@@ -227,6 +227,32 @@ describe('toPayload', () => {
     expect(payload.nextRunAt).toBe(new Date('2026-11-06T14:00').toISOString())
   })
 
+  it('echoes a stored once slot through an unrelated edit', () => {
+    const draft = draftFromJob({
+      ...stored,
+      scheduleKind: 'once',
+      nextRunAt: '2026-11-07T09:00:30Z',
+    })
+    const payload = toPayload({ ...draft, name: 'renamed', prompt: 'changed' }, stored.id)
+    expect(payload.nextRunAt).toBe('2026-11-07T09:00:30Z')
+  })
+
+  it('picks a fresh minute when the picker moves', () => {
+    const draft = draftFromJob({
+      ...stored,
+      scheduleKind: 'once',
+      nextRunAt: '2026-11-07T09:00:30Z',
+    })
+    const payload = toPayload({ ...draft, onceAt: '2026-11-08T10:20' }, stored.id)
+    expect(payload.nextRunAt).toBe(new Date('2026-11-08T10:20').toISOString())
+  })
+
+  it('sends null when no slot was picked', () => {
+    const draft = draftFromJob({ ...stored, scheduleKind: 'once', nextRunAt: null })
+    expect(draft.onceAt).toBe('')
+    expect(toPayload(draft).nextRunAt).toBeNull()
+  })
+
   it('keeps identity and anchor facts when editing', () => {
     const draft = draftFromJob(stored)
     const payload = toPayload(draft, stored.id)
@@ -263,6 +289,15 @@ describe('draftFromJob', () => {
     expect(parsed?.getTime()).toBe(new Date(stored.nextRunAt!).getTime())
   })
 
+  it('seeds the echoed once slot from the row', () => {
+    const job: Job = { ...stored, scheduleKind: 'once', nextRunAt: '2026-11-07T09:00:30Z' }
+    const draft = draftFromJob(job)
+    // the echo keeps the stored seconds the minute-precision picker cannot show
+    expect(draft.onceSlotISO).toBe('2026-11-07T09:00:30Z')
+    const parsed = localInputToDate(draft.onceAt)
+    expect(parsed?.getTime()).toBe(Math.floor(Date.parse(job.nextRunAt!) / 60000) * 60000)
+  })
+
   it('keeps sub-minute intervals through an edit round trip', () => {
     const draft = draftFromJob({ ...stored, scheduleKind: 'interval', intervalSeconds: 30 })
     expect(draft.intervalValue).toBe(30)
@@ -293,6 +328,7 @@ describe('duplicateDraft', () => {
   it('clears a one shot slot but keeps recurring fields', () => {
     const once = duplicateDraft({ ...stored, scheduleKind: 'once' })
     expect(once.onceAt).toBe('')
+    expect(once.onceSlotISO).toBe('') // no stored slot left to echo
 
     const daily = duplicateDraft(stored)
     expect(daily.onceAt).not.toBe('') // the stored next slot still round-trips

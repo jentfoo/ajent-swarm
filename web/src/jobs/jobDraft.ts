@@ -45,6 +45,7 @@ export interface JobDraft {
   workspace: string
   scheduleKind: ScheduleKind
   onceAt: string // datetime-local input value; empty until picked
+  onceSlotISO: string // stored slot onceAt was seeded from, echoed until the picker moves
   intervalValue: number
   intervalUnit: IntervalUnit
   dailyTime: string // HH:MM wall clock in tz
@@ -78,6 +79,7 @@ export function defaultDraft(): JobDraft {
     workspace: '',
     scheduleKind: 'interval',
     onceAt: '',
+    onceSlotISO: '',
     intervalValue: 30,
     intervalUnit: 'minutes',
     dailyTime: '09:00',
@@ -104,7 +106,8 @@ export function defaultDraft(): JobDraft {
 }
 
 // draftFromJob seeds the editor from a stored row, the interval resolves to
-// the whole-count unit splitInterval picked when it was saved.
+// the whole-count unit splitInterval picked when it was saved and the once
+// picker renders the stored slot it will echo back until the picker moves.
 export function draftFromJob(job: Job): JobDraft {
   const interval = splitInterval(job.intervalSeconds)
   return {
@@ -112,6 +115,7 @@ export function draftFromJob(job: Job): JobDraft {
     workspace: job.workspace,
     scheduleKind: job.scheduleKind,
     onceAt: toLocalInput(job.nextRunAt),
+    onceSlotISO: job.nextRunAt ?? '',
     intervalValue: interval.value,
     intervalUnit: interval.unit,
     dailyTime: job.dailyTime ?? '',
@@ -143,7 +147,10 @@ export function draftFromJob(job: Job): JobDraft {
 // past by duplication time. Everything else copies verbatim.
 export function duplicateDraft(job: Job): JobDraft {
   const draft = draftFromJob(job)
-  if (job.scheduleKind === 'once') draft.onceAt = ''
+  if (job.scheduleKind === 'once') {
+    draft.onceAt = ''
+    draft.onceSlotISO = ''
+  }
   // encodeInto stops on a code-point boundary, so the clip mirrors the
   // server's UTF-8 byte bound, lone surrogates read back as U+FFFD.
   const buf = new Uint8Array(maxNameLen)
@@ -189,9 +196,10 @@ export function draftsEqual(a: JobDraft, b: JobDraft): boolean {
 }
 
 // toPayload builds the request body a save or preview sends. Recurring jobs
-// never send nextRunAt, so an update recomputes their slot, editing rides
-// createdAt along for previews to anchor interval slots exactly as the saved
-// row will.
+// never send nextRunAt, so an update recomputes their slot. Once jobs echo
+// their stored slot until the picker moves, so an unrelated edit keeps the
+// exact fire time including seconds. Editing rides createdAt along for
+// previews to anchor interval slots exactly as the saved row will.
 export function toPayload(draft: JobDraft, id?: number): Partial<Job> {
   const payload: Partial<Job> = {
     name: draft.name.trim(),
@@ -219,6 +227,13 @@ export function toPayload(draft: JobDraft, id?: number): Partial<Job> {
   }
   switch (draft.scheduleKind) {
     case 'once': {
+      // while the picker still shows the stored slot's minute, echo the stored
+      // ISO verbatim so its seconds survive the control's minute precision; an
+      // empty picker never matches, a parseable slot always renders non-empty
+      if (draft.onceAt !== '' && draft.onceAt === toLocalInput(draft.onceSlotISO)) {
+        payload.nextRunAt = draft.onceSlotISO
+        break
+      }
       const at = localInputToDate(draft.onceAt)
       payload.nextRunAt = at ? at.toISOString() : null
       break

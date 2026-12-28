@@ -390,6 +390,35 @@ func TestJobHandlers(t *testing.T) {
 			assert.False(t, j.NextRunAt.Equal(*created.NextRunAt))
 		})
 
+		t.Run("update_keeps_once_slot_seconds", func(t *testing.T) {
+			// the editor echoes the saved slot back, an unrelated edit must not truncate it
+			slot := time.Now().Add(time.Hour).Truncate(time.Minute).Add(30 * time.Second)
+			created := env.createJob(t, client, "seconds", map[string]any{
+				"scheduleKind": store.ScheduleOnce,
+				"nextRunAt":    slot.Format(time.RFC3339),
+			})
+			require.NotNil(t, created.NextRunAt)
+			require.Equal(t, 30, created.NextRunAt.Second())
+
+			code, updated := callJSON[store.Job](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{
+					"name":         "seconds",
+					"workspace":    env.dir,
+					"scheduleKind": store.ScheduleOnce,
+					"nextRunAt":    slot.Format(time.RFC3339),
+					"prompt":       "edited",
+				})
+			require.Equal(t, http.StatusOK, code)
+			require.NotNil(t, updated.NextRunAt)
+			assert.True(t, updated.NextRunAt.Equal(slot))
+
+			j, err := env.sched.JobByID(t.Context(), created.ID)
+			require.NoError(t, err)
+			require.NotNil(t, j.NextRunAt) // stored, not just replied
+			assert.True(t, j.NextRunAt.Equal(slot))
+		})
+
 		t.Run("delete_keeps_runs", func(t *testing.T) {
 			created := env.createJob(t, client, "doomed", nil)
 			done := env.fireAndWait(t, client, created.ID)

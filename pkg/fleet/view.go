@@ -328,14 +328,17 @@ func (v *view) pendingInteraction(d ctl.InteractionPendingData) {
 	v.dialogSeen[d.ID] = time.Now().UnixMilli()
 }
 
-// oldestDialog names the longest-waiting open dialog and when swarm first saw
-// it, zero when nothing holds input.
-func (v *view) oldestDialog() (ctl.InteractionPendingData, int64) {
+// openDialogs snapshots every open dialog oldest first, each prompt folded
+// to its digest one-liner, nil when nothing holds input.
+func (v *view) openDialogs() []openDialog {
 	if len(v.interactions) == 0 {
-		return ctl.InteractionPendingData{}, 0
+		return nil
 	}
-	dlg := v.interactions[0] // kept oldest first
-	return dlg, v.dialogSeen[dlg.ID]
+	out := make([]openDialog, len(v.interactions))
+	for i, dlg := range v.interactions {
+		out[i] = openDialog{id: dlg.ID, prompt: digestText(dlg.Prompt), at: v.dialogSeen[dlg.ID]}
+	}
+	return out
 }
 
 // activityPreview returns the top-ranked activity row's text for the digest.

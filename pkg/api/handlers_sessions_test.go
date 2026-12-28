@@ -715,7 +715,6 @@ func TestSessionHandlers(t *testing.T) {
 			assert.Equal(t, fleet.AttentionNeedsInput, row.Kind)
 			assert.Equal(t, "allow write? be careful", row.Reason)
 			assert.Equal(t, row.DialogAt, row.Since)
-			assert.False(t, row.AckedDialog)
 		})
 
 		t.Run("needs_input_outranks_review", func(t *testing.T) {
@@ -796,7 +795,7 @@ func TestSessionHandlers(t *testing.T) {
 			require.Eventually(h.t, func() bool {
 				rows := attention()
 				return len(rows) == 1 && rows[0].Kind == fleet.AttentionNeedsReview &&
-					rows[0].AckedDialog && rows[0].AckedTurn == 0
+					rows[0].DialogID == 5 && rows[0].AckedTurn == 0
 			}, 2*time.Second, 5*time.Millisecond)
 
 			dialogs, err := h.st.DialogAcks(t.Context())

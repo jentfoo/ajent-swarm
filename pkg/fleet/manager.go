@@ -923,10 +923,10 @@ func digestText(s string) string {
 type Attention struct {
 	digestFacts
 
-	// Acknowledgment facts from the server-side ledger: whether this row's
-	// oldest open dialog is settled, and the session's acknowledged turn end.
-	AckedDialog bool  `json:"ackedDialog,omitempty"`
-	AckedTurn   int64 `json:"ackedTurn,omitempty"` // unix milliseconds
+	// The session's acknowledged turn end from the server-side ledger. On
+	// needs-input rows the dialog facts name the oldest open dialog the ledger
+	// has not settled, the one a check-off targets.
+	AckedTurn int64 `json:"ackedTurn,omitempty"` // unix milliseconds
 
 	// Derived attention, clients render these verbatim. Since drives the
 	// needs queue's oldest-wait order (a dialog's wait or a turn end).

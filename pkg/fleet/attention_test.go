@@ -92,35 +92,37 @@ func TestDeriveAttention(t *testing.T) {
 				name: "open dialog raises needs input",
 				st: row(func(st *Status) {
 					st.OpenInteractions = 1
-					st.DialogID = 7
-					st.DialogPrompt = "allow write?"
-					st.DialogAt = 1_000
 					st.Running = true // a dialog parks the turn: input outranks running
 				}),
-				want: Attention{Kind: AttentionNeedsInput, Reason: "allow write?", Since: 1_000},
+				acks: ackFacts{dialogID: 7, prompt: "allow write?", at: 1_000},
+				want: Attention{digestFacts: digestFacts{DialogID: 7},
+					Kind: AttentionNeedsInput, Reason: "allow write?", Since: 1_000},
 			},
 			{
-				name: "acked oldest dialog leaves a count while more wait",
+				name: "acked oldest names the next dialog",
 				st: row(func(st *Status) {
 					st.OpenInteractions = 2
-					st.DialogID = 7
-					st.DialogPrompt = "oldest"
-					st.DialogAt = 1_000
 				}),
-				acks: ackFacts{dialog: true},
-				want: Attention{Kind: AttentionNeedsInput, Reason: "1 more dialog(s) open",
-					Since: 1_000, AckedDialog: true},
+				acks: ackFacts{ackedOpen: 1, dialogID: 9, prompt: "deploy now?", at: 2_000},
+				want: Attention{digestFacts: digestFacts{DialogID: 9},
+					Kind: AttentionNeedsInput, Reason: "deploy now?", Since: 2_000},
+			},
+			{
+				name: "promptless dialog counts the rest",
+				st: row(func(st *Status) {
+					st.OpenInteractions = 2
+				}),
+				acks: ackFacts{ackedOpen: 1, dialogID: 9, at: 2_000},
+				want: Attention{digestFacts: digestFacts{DialogID: 9},
+					Kind: AttentionNeedsInput, Reason: "1 more dialog(s) open", Since: 2_000},
 			},
 			{
 				name: "every dialog acked rests the session",
 				st: row(func(st *Status) {
 					st.OpenInteractions = 1
-					st.DialogID = 7
-					st.DialogPrompt = "allow write?"
 				}),
-				acks: ackFacts{dialog: true},
-				want: Attention{Kind: AttentionAwaiting, Reason: "waiting for a prompt",
-					AckedDialog: true},
+				acks: ackFacts{ackedOpen: 1},
+				want: Attention{Kind: AttentionAwaiting, Reason: "waiting for a prompt"},
 			},
 			{
 				name: "unreviewed turn end raises needs review",
@@ -188,12 +190,11 @@ func TestDeriveAttention(t *testing.T) {
 				name: "open dialog still outranks a parked prompt",
 				st: row(func(st *Status) {
 					st.OpenInteractions = 1
-					st.DialogID = 7
-					st.DialogPrompt = "allow write?"
-					st.DialogAt = 1_000
 					st.Parked = 2
 				}),
-				want: Attention{Kind: AttentionNeedsInput, Reason: "allow write?", Since: 1_000},
+				acks: ackFacts{dialogID: 7, prompt: "allow write?", at: 1_000},
+				want: Attention{digestFacts: digestFacts{DialogID: 7},
+					Kind: AttentionNeedsInput, Reason: "allow write?", Since: 1_000},
 			},
 			{
 				name: "several parked prompts count in the reason",
@@ -239,11 +240,10 @@ func TestDeriveAttention(t *testing.T) {
 				st: row(func(st *Status) {
 					st.Oneshot = true
 					st.OpenInteractions = 1
-					st.DialogID = 7
-					st.DialogPrompt = "allow write?"
-					st.DialogAt = 1_000
 				}),
-				want: Attention{Kind: AttentionNeedsInput, Reason: "allow write?", Since: 1_000},
+				acks: ackFacts{dialogID: 7, prompt: "allow write?", at: 1_000},
+				want: Attention{digestFacts: digestFacts{DialogID: 7},
+					Kind: AttentionNeedsInput, Reason: "allow write?", Since: 1_000},
 			},
 		}
 		for _, tc := range cases {
@@ -252,7 +252,7 @@ func TestDeriveAttention(t *testing.T) {
 				assert.Equal(t, tc.want.Kind, got.Kind)
 				assert.Equal(t, tc.want.Reason, got.Reason)
 				assert.Equal(t, tc.want.Since, got.Since)
-				assert.Equal(t, tc.want.AckedDialog, got.AckedDialog)
+				assert.Equal(t, tc.want.DialogID, got.DialogID)
 				assert.Equal(t, tc.want.AckedTurn, got.AckedTurn)
 				assert.Equal(t, tc.st.SessionID, got.SessionID)
 				assert.Equal(t, tc.st.PID, got.PID)
@@ -260,6 +260,79 @@ func TestDeriveAttention(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestFoldDialogAcks(t *testing.T) {
+	t.Parallel()
+
+	// key names one ledger row, acked builds the cache lookup foldDialogAcks reads
+	key := func(pid int, dialogID uint64) dialogAckKey {
+		return dialogAckKey{sessionID: "01A", pid: pid, dialogID: dialogID}
+	}
+	acked := func(keys ...dialogAckKey) map[dialogAckKey]int64 {
+		out := make(map[dialogAckKey]int64, len(keys))
+		for _, k := range keys {
+			out[k] = 1_000
+		}
+		return out
+	}
+
+	two := []openDialog{
+		{id: 7, prompt: "first", at: 1_000},
+		{id: 9, prompt: "second", at: 2_000},
+	}
+	cases := []struct {
+		name    string
+		pid     int
+		dialogs []openDialog
+		acked   map[dialogAckKey]int64
+		want    ackFacts
+	}{
+		{
+			name: "no open dialogs",
+			want: ackFacts{},
+		},
+		{
+			name:    "oldest unsettled leads",
+			pid:     7,
+			dialogs: two,
+			acked:   acked(),
+			want:    ackFacts{dialogID: 7, prompt: "first", at: 1_000},
+		},
+		{
+			name:    "settled oldest steps aside",
+			pid:     7,
+			dialogs: two,
+			acked:   acked(key(7, 7)),
+			want:    ackFacts{ackedOpen: 1, dialogID: 9, prompt: "second", at: 2_000},
+		},
+		{
+			name:    "every dialog settled",
+			pid:     7,
+			dialogs: two,
+			acked:   acked(key(7, 7), key(7, 9)),
+			want:    ackFacts{ackedOpen: 2},
+		},
+		{
+			name:    "other pid never settles",
+			pid:     7,
+			dialogs: two,
+			acked:   acked(key(8, 7)),
+			want:    ackFacts{dialogID: 7, prompt: "first", at: 1_000},
+		},
+		{
+			name:    "other session never settles",
+			pid:     7,
+			dialogs: two,
+			acked:   acked(dialogAckKey{sessionID: "01B", pid: 7, dialogID: 7}),
+			want:    ackFacts{dialogID: 7, prompt: "first", at: 1_000},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, foldDialogAcks("01A", tc.pid, tc.dialogs, tc.acked))
+		})
+	}
 }
 
 func TestManagerAcks(t *testing.T) {
@@ -287,6 +360,7 @@ func TestManagerAcks(t *testing.T) {
 		f.WriteRegistry(t, os.Getpid(), time.Now())
 		waitForState(t, m, f.SessionID(), ChildOnline)
 		f.Broadcast(ctl.EventInteractionPending, ctl.InteractionPendingData{ID: 3, Prompt: "allow write?"})
+		f.Broadcast(ctl.EventInteractionPending, ctl.InteractionPendingData{ID: 5, Prompt: "deploy now?"})
 		f.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
 
 		attention := func() Attention {
@@ -303,14 +377,31 @@ func TestManagerAcks(t *testing.T) {
 		// upstream, and the stored row keeps the digest row's pid scope
 		require.NoError(t, m.AckDialog(ctx, f.SessionID(), attention().PID, 3))
 		row := attention()
-		assert.Equal(t, AttentionNeedsReview, row.Kind) // the unreviewed turn surfaces next
-		assert.True(t, row.AckedDialog)
 		stored, err := store.DialogAcks(ctx)
 		require.NoError(t, err)
 		require.Len(t, stored, 1)
 		assert.Equal(t, f.SessionID(), stored[0].SessionID)
 		assert.Equal(t, row.PID, stored[0].PID)
 		assert.Equal(t, uint64(3), stored[0].DialogID)
+
+		// the row stays needs-input but names the next open dialog, so the
+		// check-off can settle it too instead of repeating the settled one
+		require.Eventually(t, func() bool {
+			row := attention()
+			return row.Kind == AttentionNeedsInput && row.DialogID == 5 &&
+				row.Reason == "deploy now?" && row.Since > 0
+		}, 2*time.Second, testPoll)
+		require.NoError(t, m.AckDialog(ctx, f.SessionID(), attention().PID, 5))
+
+		// every open dialog settled: the unreviewed turn surfaces next
+		require.Eventually(t, func() bool {
+			row := attention()
+			return row.Kind == AttentionNeedsReview && row.LastTurnEnd > 0
+		}, 2*time.Second, testPoll)
+		row = attention()
+		stored, err = store.DialogAcks(ctx)
+		require.NoError(t, err)
+		require.Len(t, stored, 2)
 
 		require.NoError(t, m.AckTurn(ctx, f.SessionID(), row.LastTurnEnd))
 		row = attention()
@@ -335,6 +426,7 @@ func TestManagerAcks(t *testing.T) {
 		t.Cleanup(m2.Stop)
 		st := &Status{digestFacts: digestFacts{SessionID: "01A", PID: 7, OpenInteractions: 1,
 			DialogID: 42, LastTurnEnd: 900}, served: true}
+		st.dialogs = []openDialog{{id: 42, prompt: "allow write?", at: 1_000}}
 		assert.Equal(t, AttentionAwaiting, deriveAttention(st, m2.ackFactsFor([]*Status{st})[0]).Kind)
 	})
 

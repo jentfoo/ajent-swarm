@@ -113,7 +113,6 @@ const settledDialog = () => [
     dialogId: 3,
     dialogPrompt: 'Allow write access?',
     dialogAt: 1_000,
-    ackedDialog: true,
     kind: 'awaiting',
     reason: 'waiting for a prompt',
   },
@@ -440,6 +439,79 @@ describe('SwitcherRows', () => {
     })
     await vi.waitFor(() => {
       expect(screen.queryByRole('button', { name: /reviewed/ })).not.toBeInTheDocument()
+    })
+  })
+
+  it('checks successive dialogs off one at a time', async () => {
+    const ackBodies: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const path = String(url).split('?')[0]
+        if (path === '/api/me')
+          return Response.json({ username: 'you', home: '/home/you', via: 'cookie' })
+        if (path === '/api/attention') return Response.json(attention)
+        if (path === '/api/attention/ack') {
+          ackBodies.push(String(init?.body))
+          // the server settles the named dialog, then the digest names the
+          // next open one, the row still needs input
+          attention = [
+            {
+              sessionId: '01A',
+              pid: 1,
+              openInteractions: 1,
+              running: false,
+              idle: true,
+              dialogId: 4,
+              dialogPrompt: 'Deploy now?',
+              dialogAt: 2_000,
+              kind: 'needs-input',
+              reason: 'Deploy now?',
+              since: 2_000,
+            },
+          ]
+          return new Response(null, { status: 204 })
+        }
+        return Response.json([])
+      }),
+    )
+
+    attention = [
+      {
+        sessionId: '01A',
+        pid: 1,
+        openInteractions: 2,
+        running: false,
+        idle: true,
+        dialogId: 3,
+        dialogPrompt: 'Allow write access?',
+        dialogAt: 1_000,
+        kind: 'needs-input',
+        reason: 'Allow write access?',
+        since: 1_000,
+      },
+    ]
+    renderRows([
+      row({
+        sessionId: '01A',
+        status: 'input',
+        section: 'needs',
+        reason: 'Allow write access?',
+        checkOff: true,
+      }),
+    ])
+
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: /reviewed/ }))
+
+    // the second digest names the next dialog, so the still-offered check-off
+    // targets it instead of repeating the settled one
+    await user.click(await screen.findByRole('button', { name: /reviewed/ }))
+    await vi.waitFor(() => {
+      expect(ackBodies).toEqual([
+        '{"sessionId":"01A","pid":1,"dialogId":3}',
+        '{"sessionId":"01A","pid":1,"dialogId":4}',
+      ])
     })
   })
 

@@ -269,7 +269,7 @@ export interface AttentionRow {
   idle: boolean
   openToolCalls?: number // tool calls awaiting their result, absent when none
   lastTurnEnd?: number // unix milliseconds
-  dialogId?: number // oldest open dialog
+  dialogId?: number // needs-input rows name the oldest unacknowledged open dialog
   dialogPrompt?: string // its prompt, one line
   dialogAt?: number // when swarm first saw it, unix milliseconds
   lastStop?: string // stop reason of the last turn
@@ -279,7 +279,6 @@ export interface AttentionRow {
   parkedPrompt?: string // oldest parked prompt, one line
   parkedAt?: number // unix ms the oldest parked
   oneshot?: boolean // a one-shot (cli prompted) run
-  ackedDialog?: boolean // the oldest open dialog is settled already
   ackedTurn?: number // the session's acknowledged turn end, unix milliseconds
   // chain facts folded in beside the derivation, ids only: clients name the
   // peer session locally and cancel through the per-role chain ids

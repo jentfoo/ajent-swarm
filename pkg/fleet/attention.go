@@ -186,10 +186,16 @@ func (m *Manager) AckTurn(ctx context.Context, sessionID string, turnEnd int64) 
 	return nil
 }
 
-// ackFacts carries one digest row's folded acknowledgment state.
+// ackFacts carries one digest row's folded acknowledgment state: how many of
+// the row's open dialogs the ledger settled, the oldest one still waiting (the
+// dialog the digest names and a check-off targets), and the session's
+// acknowledged turn-end watermark.
 type ackFacts struct {
-	dialog bool  // the row's oldest open dialog is settled
-	turn   int64 // the session's acknowledged turn-end watermark
+	ackedOpen int
+	dialogID  uint64 // oldest unsettled open dialog, 0 when none waits
+	prompt    string // its one-line prompt
+	at        int64  // when swarm first saw it, unix ms
+	turn      int64  // the session's acknowledged turn-end watermark
 }
 
 // ackFactsFor reads every serving row's ack facts under one lock hold.
@@ -198,42 +204,58 @@ func (m *Manager) ackFactsFor(statuses []*Status) []ackFacts {
 	defer m.mu.Unlock()
 	out := make([]ackFacts, len(statuses))
 	for i, st := range statuses {
-		_, out[i].dialog = m.dialogAcks[dialogAckKey{st.SessionID, st.PID, st.DialogID}]
+		out[i] = foldDialogAcks(st.SessionID, st.PID, st.dialogs, m.dialogAcks)
 		out[i].turn = m.turnAcks[st.SessionID]
 	}
 	return out
+}
+
+// foldDialogAcks folds one row's open dialogs against the acknowledgment
+// ledger: it counts the settled open dialogs and names the oldest unsettled
+// one, so a checked-off dialog stops leading the row and the next one becomes
+// the check-off's target.
+func foldDialogAcks(
+	sessionID string, pid int, dialogs []openDialog, acked map[dialogAckKey]int64,
+) ackFacts {
+	var f ackFacts
+	for _, dlg := range dialogs {
+		if _, ok := acked[dialogAckKey{sessionID, pid, dlg.id}]; ok {
+			f.ackedOpen++
+			continue
+		}
+		if f.dialogID == 0 { // dialogs run oldest first, ids never zero
+			f.dialogID, f.prompt, f.at = dlg.id, dlg.prompt, dlg.at
+		}
+	}
+	return f
 }
 
 // deriveAttention folds one serving row and its ack facts into a digest row.
 // Needs input beats a parked prompt, a parked session works while it waits out
 // its quiet window, then an idle agent awaits its next prompt, and only busy
 // sessions work (a turn live, a spinner up, or a tool call awaiting its
-// result). The digest names only the oldest open dialog, so a session
-// with that one acknowledged still shows a generic count while further dialogs
-// wait. A one-shot works until its run ends, it never awaits a prompt.
+// result). A needs-input row names the oldest open dialog the ledger has not
+// settled, so a check-off always targets a dialog still waiting, and the next
+// dialog becomes addressable once one is checked off. A one-shot works until
+// its run ends, it never awaits a prompt.
 func deriveAttention(st *Status, acks ackFacts) Attention {
 	row := Attention{
 		digestFacts: st.digestFacts,
-		AckedDialog: acks.dialog,
 		AckedTurn:   acks.turn,
 	}
 
-	if st.OpenInteractions > 0 {
-		unacked := st.OpenInteractions
-		if acks.dialog {
-			unacked--
+	if unacked := st.OpenInteractions - acks.ackedOpen; unacked > 0 {
+		row.Kind = AttentionNeedsInput
+		row.DialogID = acks.dialogID
+		row.DialogPrompt = acks.prompt
+		row.DialogAt = acks.at
+		row.Since = acks.at
+		if prompt := strings.TrimSpace(acks.prompt); prompt != "" {
+			row.Reason = prompt
+		} else {
+			row.Reason = strconv.Itoa(unacked) + " more dialog(s) open"
 		}
-		if unacked > 0 {
-			row.Kind = AttentionNeedsInput
-			row.Since = st.DialogAt
-			prompt := strings.TrimSpace(st.DialogPrompt)
-			if acks.dialog || prompt == "" {
-				row.Reason = strconv.Itoa(unacked) + " more dialog(s) open"
-			} else {
-				row.Reason = prompt
-			}
-			return row
-		}
+		return row
 	}
 
 	if st.Oneshot {

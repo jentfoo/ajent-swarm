@@ -129,7 +129,7 @@ describe('FocusedWorkspace', () => {
               since: 0,
             }
             if (body.dialogId !== undefined && row.dialogId === body.dialogId) {
-              return { ...settled, ackedDialog: true }
+              return settled
             }
             if (body.turnEnd !== undefined && row.lastTurnEnd === body.turnEnd) {
               return { ...settled, ackedTurn: body.turnEnd }

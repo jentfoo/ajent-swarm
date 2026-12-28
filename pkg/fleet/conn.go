@@ -110,6 +110,14 @@ func (f digestFacts) busyAt() time.Time {
 	return time.Time{}
 }
 
+// openDialog is one open dialog's snapshot fact for the attention fold: the
+// acknowledgment ledger settles per dialog, so a row carries every open one.
+type openDialog struct {
+	id     uint64
+	prompt string // one line
+	at     int64  // when swarm first saw it, unix ms
+}
+
 // Status is one row of the fleet listing: what the manager knows about an
 // instance's session without subscribing to its stream.
 type Status struct {
@@ -141,8 +149,9 @@ type Status struct {
 	LaunchTarget  string `json:"launchTarget,omitempty"`
 	CommandPrefix string `json:"commandPrefix,omitempty"`
 
-	served      bool // the actor attached at least once, so view facts are real
-	hadActivity bool // a message entry committed or the session gained a name
+	served      bool         // the actor attached at least once, so view facts are real
+	hadActivity bool         // a message entry committed or the session gained a name
+	dialogs     []openDialog // open dialogs, oldest first, for the attention fold
 }
 
 // serving reports whether the row carries live view facts: the actor
@@ -714,10 +723,11 @@ func (a *sessionActor) refreshStatus() {
 		st.Queued = len(a.view.queuedRows)
 		st.OpenInteractions = len(a.view.interactions)
 		st.LastTurnEnd = a.view.lastTurnEnd
-		if dlg, at := a.view.oldestDialog(); dlg.ID != 0 {
-			st.DialogID = dlg.ID
-			st.DialogPrompt = digestText(dlg.Prompt)
-			st.DialogAt = at
+		st.dialogs = a.view.openDialogs()
+		if len(st.dialogs) > 0 && st.dialogs[0].id != 0 {
+			st.DialogID = st.dialogs[0].id
+			st.DialogPrompt = st.dialogs[0].prompt
+			st.DialogAt = st.dialogs[0].at
 		}
 		st.LastStop = a.view.lastStop
 		st.LastStopErr = digestText(a.view.lastStopErr)

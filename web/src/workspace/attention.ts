@@ -47,7 +47,7 @@ export interface AttentionItem {
   reason: string // one line: the dialog prompt or the turn's stop summary
   since: number // unix ms the state started; drives waits and ranking
   pid: number
-  dialogId?: number // present on needs-input rows raised by a dialog
+  dialogId?: number // needs-input rows name the oldest unacknowledged open dialog
   turnEnd?: number // present on needs-review rows; the ack watermark target
   running: boolean
   parked: boolean // a prompt waits in swarm for the session's next idle point
@@ -99,8 +99,10 @@ export function deriveItem(row: AttentionRow): AttentionItem {
   }
 }
 
-// ackBodyFor names what one explicit check-off settles: a dialog by pid, or
-// the session's turn-end watermark. Nothing else is actionable.
+// ackBodyFor names what one explicit check-off settles: the digest's named
+// dialog by pid -- always one the ledger has not settled yet, the server keeps
+// the row on the oldest open dialog still waiting -- or the session's turn-end
+// watermark. Nothing else is actionable.
 export function ackBodyFor(item: AttentionItem): AttentionAck | undefined {
   if (item.kind === 'needs-input' && item.dialogId !== undefined) {
     return { sessionId: item.sessionId, pid: item.pid, dialogId: item.dialogId }

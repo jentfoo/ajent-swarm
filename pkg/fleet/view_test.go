@@ -207,11 +207,9 @@ func TestView(t *testing.T) {
 		assert.Empty(t, v.dialogSeen) // the seen ledger prunes with its dialog
 	})
 
-	t.Run("oldest_dialog_and_activity_preview", func(t *testing.T) {
+	t.Run("open_dialogs_and_activity_preview", func(t *testing.T) {
 		v := emptyView()
-		dlg, at := v.oldestDialog()
-		assert.Zero(t, dlg.ID)
-		assert.Zero(t, at)
+		assert.Empty(t, v.openDialogs())
 		assert.Empty(t, v.activityPreview())
 
 		v.apply(seqEvent(ctl.EventActivity, 11, ctl.ActivityRow{Key: "b", Text: "second", Rank: 2}))
@@ -222,9 +220,13 @@ func TestView(t *testing.T) {
 			ctl.InteractionPendingData{ID: 1, Kind: "confirm", Prompt: "first?"}))
 		v.apply(seqEvent(ctl.EventInteractionPending, 14,
 			ctl.InteractionPendingData{ID: 2, Kind: "confirm", Prompt: "second?"}))
-		dlg, at = v.oldestDialog()
-		assert.Equal(t, uint64(1), dlg.ID) // interactions stay oldest first
-		assert.Positive(t, at)
+		dlgs := v.openDialogs()
+		require.Len(t, dlgs, 2) // interactions stay oldest first
+		assert.Equal(t, uint64(1), dlgs[0].id)
+		assert.Equal(t, "first?", dlgs[0].prompt)
+		assert.Positive(t, dlgs[0].at)
+		assert.Equal(t, uint64(2), dlgs[1].id)
+		assert.Positive(t, dlgs[1].at)
 
 		// an empty activity row removes its key, promoting the next rank
 		v.apply(seqEvent(ctl.EventActivity, 15, ctl.ActivityRow{Key: "a", Text: "", Rank: 1}))

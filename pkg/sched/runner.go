@@ -25,13 +25,16 @@ const (
 	framesQueue = 256
 	maxRunError = 8 << 10 // launch failures carry log tails, keep rows bounded
 
-	triggerCommandTimeout = 5 * time.Minute  // a hung gate cannot wedge the loop
-	triggerOutputMax      = 4 << 10          // gate output prepended to the prompt
-	stopCallWait          = 30 * time.Second // teardown bound: Stop never hangs on a wedged runner
+	triggerOutputMax = 4 << 10          // gate output prepended to the prompt
+	stopCallWait     = 30 * time.Second // teardown bound: Stop never hangs on a wedged runner
+	gateWaitDelay    = time.Second      // a killed gate's lingering output pipes close this late
 )
 
 // maxGateNote bounds the exit detail inside a skip reason.
 const maxGateNote = 200
+
+// gateTimeoutNote explains a run whose budget ran out during the gate phase.
+const gateTimeoutNote = "trigger command did not finish before the timeout"
 
 // triggerCaptureMax bounds the captured bytes of a trigger command's output:
 // the prompt keeps the first triggerOutputMax runes, four bytes each at
@@ -47,6 +50,10 @@ var (
 
 	// timeoutUnit converts a job's configured minutes, shrunk by tests too.
 	timeoutUnit = time.Minute
+
+	// triggerCommandTimeout bounds one gate's own wait: a hung gate cannot
+	// wedge the loop. A var so tests can shrink it.
+	triggerCommandTimeout = 5 * time.Minute
 )
 
 // idleWindow is how long a provider must have seen no agent activity before
@@ -104,7 +111,20 @@ func (s *Scheduler) execute(run store.Run, j store.Job) {
 
 	prompt := j.Prompt
 	if gate := strings.TrimSpace(j.TriggerCommand); gate != "" {
-		out, code, err := runTriggerCommand(ctx, strings.TrimSpace(j.Workspace), gate)
+		wait, open := gateWait(run, j)
+		if !open { // the budget expired before the gate could run
+			s.finish(run, j, store.RunTimeout, gateTimeoutNote)
+			return
+		}
+		out, code, err := runTriggerCommand(ctx, strings.TrimSpace(j.Workspace), gate, wait)
+		if ctx.Err() != nil { // shutdown cuts a hung gate like every other phase
+			s.finish(run, j, store.RunFailed, interruptedNote)
+			return
+		}
+		if end, bounded := budgetEnd(run, j); bounded && !time.Now().Before(end) {
+			s.finish(run, j, store.RunTimeout, gateTimeoutNote) // the gate held past the budget
+			return
+		}
 		passed, why := gatePassed(j.TriggerOn, code, err)
 		if !passed { // the schedule already advanced, history records the veto
 			s.finish(run, j, store.RunSkipped, why)
@@ -546,6 +566,33 @@ func runBudget(minutes int) (time.Duration, bool) {
 	return time.Duration(minutes) * timeoutUnit, true
 }
 
+// budgetEnd resolves when one run's configured timeout expires, false when
+// the run watches unbounded. The budget runs from the row's start, so the
+// gate and the launch count against it too.
+func budgetEnd(run store.Run, j store.Job) (time.Time, bool) {
+	budget, ok := runBudget(j.TimeoutMinutes)
+	if !ok {
+		return time.Time{}, false
+	}
+	return run.StartedAt.Add(budget), true
+}
+
+// gateWait resolves how long one run's trigger command may take: the gate's
+// own cap, tightened to the job's remaining run budget, so a gate can never
+// outlive the run's timeout. False reports a budget already spent, the run
+// times out before the gate may run.
+func gateWait(run store.Run, j store.Job) (time.Duration, bool) {
+	end, bounded := budgetEnd(run, j)
+	if !bounded {
+		return triggerCommandTimeout, true
+	}
+	now := time.Now()
+	if !now.Before(end) {
+		return 0, false
+	}
+	return min(triggerCommandTimeout, end.Sub(now)), true
+}
+
 // awaitSettled consumes the run's stream until it concludes or its bounded
 // timeout lands. The watcher's requests for a fresh init flow out through
 // resync to the pump. The budget runs from the row's start, so launch time
@@ -577,8 +624,8 @@ func (s *Scheduler) awaitSettled(run store.Run, j store.Job, frames <-chan []byt
 	}
 
 	var timedOut <-chan time.Time
-	if budget, ok := runBudget(j.TimeoutMinutes); ok {
-		timer := time.NewTimer(time.Until(run.StartedAt.Add(budget)))
+	if end, ok := budgetEnd(run, j); ok {
+		timer := time.NewTimer(time.Until(end))
 		defer timer.Stop()
 		timedOut = timer.C
 	}
@@ -697,16 +744,20 @@ func (s *Scheduler) stopAfter(run store.Run) bool {
 
 // runTriggerCommand executes one gate under sh -c with a bounded wait,
 // returning the head of its combined output and exit code; an interrupted
-// context or a timeout reports the Go error instead. An empty dir inherits
-// swarm's cwd.
-func runTriggerCommand(ctx context.Context, dir, command string) (string, int, error) {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), triggerCommandTimeout)
+// context or a spent bound reports the Go error instead. The bound tightens
+// to the run's remaining budget upstream. An empty dir inherits swarm's cwd.
+func runTriggerCommand(ctx context.Context, dir, command string,
+	bound time.Duration) (string, int, error) {
+	rctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 
 	cmd := exec.CommandContext(rctx, "sh", "-c", command)
 	if dir != "" { // an optional/legacy empty workspace keeps the inherit
 		cmd.Dir = dir
 	}
+	// a killed gate's children may hold the output pipes open, the delay
+	// keeps the bound real instead of waiting them out
+	cmd.WaitDelay = gateWaitDelay
 	out := bounded.NewBuffer(triggerCaptureMax)
 	cmd.Stdout, cmd.Stderr = out, out // combined output
 	err := cmd.Run()
@@ -724,7 +775,7 @@ func runTriggerCommand(ctx context.Context, dir, command string) (string, int, e
 // gatePassed compares one gate outcome with the job's chosen policy. A veto
 // carries the reason history records.
 func gatePassed(policy string, code int, err error) (bool, string) {
-	if err != nil && code < 0 { // never exited: cancelled or timed out
+	if err != nil && code < 0 { // never exited: the gate's cap or a signal killed it
 		return false, fmt.Sprintf("skipped: trigger command did not finish (%v)", err)
 	}
 	succeeded := err == nil && code == 0

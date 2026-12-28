@@ -207,6 +207,37 @@ func TestRunBudget(t *testing.T) {
 	}
 }
 
+func TestGateWait(t *testing.T) {
+	t.Parallel()
+
+	t.Run("unbounded_takes_the_cap", func(t *testing.T) {
+		wait, open := gateWait(store.Run{StartedAt: time.Now()}, store.Job{})
+		assert.True(t, open)
+		assert.Equal(t, triggerCommandTimeout, wait)
+	})
+
+	t.Run("budget_past_the_cap", func(t *testing.T) {
+		wait, open := gateWait(store.Run{StartedAt: time.Now()}, store.Job{TimeoutMinutes: 120})
+		assert.True(t, open)
+		assert.Equal(t, triggerCommandTimeout, wait)
+	})
+
+	t.Run("budget_tightens_the_cap", func(t *testing.T) {
+		// the remaining budget is marginally under two minutes by the time the
+		// gate asks, so a range pins it without pinning the clock
+		wait, open := gateWait(store.Run{StartedAt: time.Now()}, store.Job{TimeoutMinutes: 2})
+		assert.True(t, open)
+		assert.LessOrEqual(t, wait, 2*time.Minute)
+		assert.Greater(t, wait, 2*time.Minute-time.Second)
+	})
+
+	t.Run("spent_budget_never_opens", func(t *testing.T) {
+		past := time.Now().Add(-time.Hour)
+		_, open := gateWait(store.Run{StartedAt: past}, store.Job{TimeoutMinutes: 30})
+		assert.False(t, open)
+	})
+}
+
 func TestRunner(t *testing.T) {
 	t.Run("settles_on_landing_then_idle", func(t *testing.T) {
 		h := newHarness(t, nil)
@@ -1075,14 +1106,14 @@ func TestRunTriggerCommand(t *testing.T) {
 	t.Parallel()
 
 	t.Run("merges_stderr_and_exit_code", func(t *testing.T) {
-		out, code, err := runTriggerCommand(t.Context(), "", "echo boom >&2; exit 4")
+		out, code, err := runTriggerCommand(t.Context(), "", "echo boom >&2; exit 4", triggerCommandTimeout)
 		require.ErrorContains(t, err, "exit status 4")
 		assert.Equal(t, 4, code)
 		assert.Equal(t, "boom\n", out)
 	})
 
 	t.Run("returns_success_output", func(t *testing.T) {
-		out, code, err := runTriggerCommand(t.Context(), "", "printf 'one\\ntwo'")
+		out, code, err := runTriggerCommand(t.Context(), "", "printf 'one\\ntwo'", triggerCommandTimeout)
 		require.NoError(t, err)
 		assert.Zero(t, code)
 		assert.Equal(t, "one\ntwo", out)
@@ -1092,7 +1123,7 @@ func TestRunTriggerCommand(t *testing.T) {
 		// a stream far past the cap: capture stops at the bound while the
 		// command still runs to its own exit
 		want := strings.Repeat("0123456789\n", 2000)[:triggerCaptureMax]
-		out, code, err := runTriggerCommand(t.Context(), "", "yes 0123456789 | head -c 1000000")
+		out, code, err := runTriggerCommand(t.Context(), "", "yes 0123456789 | head -c 1000000", triggerCommandTimeout)
 		require.NoError(t, err)
 		assert.Zero(t, code)
 		assert.Equal(t, want, out)
@@ -1101,10 +1132,27 @@ func TestRunTriggerCommand(t *testing.T) {
 	t.Run("cap_holds_full_rune_budget", func(t *testing.T) {
 		// multibyte output: the bounded head still carries every rune the
 		// prompt's clip may keep, so the cap never shrinks the retained text
-		out, _, err := runTriggerCommand(t.Context(), "", "yes 'héllo' | head -c 1000000")
+		out, _, err := runTriggerCommand(t.Context(), "", "yes 'héllo' | head -c 1000000", triggerCommandTimeout)
 		require.NoError(t, err)
 		assert.Len(t, out, triggerCaptureMax)
 		assert.GreaterOrEqual(t, len([]rune(out)), triggerOutputMax)
+	})
+
+	t.Run("elapsed_bound_kills_the_gate", func(t *testing.T) {
+		// a hung gate cannot outwait its bound: the kill reports a process
+		// that never exited, and no output ever flowed
+		out, code, err := runTriggerCommand(t.Context(), "", "sleep 30", 20*time.Millisecond)
+		require.Error(t, err)
+		assert.Equal(t, -1, code)
+		assert.Empty(t, out)
+	})
+
+	t.Run("inherits_caller_cancellation", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel() // a shutdown that lands first must reach the gate
+		_, code, err := runTriggerCommand(ctx, "", "sleep 30", triggerCommandTimeout)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, -1, code)
 	})
 }
 

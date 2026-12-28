@@ -15,8 +15,8 @@
 //     unsettled exit, and ended sessions never resnapshot
 //   - queue rows resolve by id, secret redaction respected
 //   - a user-shell card (a `!`/`!!` label) outlives its turn: snapshots keep
-//     it, a new turn carries it, the injected "User Ran:" flush retires it,
-//     a count cap bounds it
+//     it, a new turn carries it, its own "User Ran:" flush retires it (only
+//     staged `!` runs flush), a count cap bounds it
 //
 // The reducer returns new top-level state objects per action, while the entry
 // map and child index mutate in place. Every mutating operation is idempotent
@@ -1136,20 +1136,27 @@ function drainLiveCoveredBy(state: AppliedSessionState, entry: Entry): void {
       }),
     )
     // A staged run's flush commits as an injected "User Ran: <cmd>" message:
-    // its finished cards retire, the output is transcript history now. Both
-    // sides compare on the command's first line.
+    // its finished card retires, the output is transcript history now.
     const text = textOf(blocks[0])
     const flushed =
       d?.injected && text.startsWith(userRanPrefix)
         ? firstLine(text.slice(userRanPrefix.length))
         : undefined
-    const retired = (t: ToolCallView): boolean =>
-      (resultIds.size > 0 && resultIds.has(t.id)) ||
-      (flushed !== undefined &&
-        t.shell === true &&
-        t.result !== undefined &&
-        firstLine((t.label ?? '').replace(/^!+ /, '')) === flushed)
-    const tools = live.tools.filter((t) => !retired(t))
+    let tools = live.tools.filter((t) => !resultIds.has(t.id))
+    if (flushed !== undefined) {
+      // One flush retires one card, the oldest match: flushes commit in
+      // staging order, so same-command cards pair one to one and a card
+      // without its flush yet stays painted. Only `!` runs flush, so an
+      // excluded `!!` card never matches, whatever command it shares.
+      const idx = tools.findIndex(
+        (t) =>
+          t.shell === true &&
+          t.excluded !== true &&
+          t.result !== undefined &&
+          firstLine((t.label ?? '').replace(/^!+ /, '')) === flushed,
+      )
+      if (idx >= 0) tools = tools.filter((_, i) => i !== idx)
+    }
     changed = tools.length !== live.tools.length
     live = { ...live, tools }
   }

@@ -1351,15 +1351,67 @@ describe('applierReducer user shell cards', () => {
     expect(s.live?.tools.map((t) => t.id)).toEqual(['shell-2'])
   })
 
+  it('excluded card survives same flush', () => {
+    let s = apply(
+      initialSessionState(),
+      shellStart(1, 'shell-1', '! make test'),
+      ev('tool.result', 2, { id: 'shell-1', name: 'bash', output: 'built' }),
+      shellStart(3, 'shell-2', '!! make test'),
+      ev('tool.result', 4, { id: 'shell-2', name: 'bash', output: 'built too' }),
+    )
+    // the flush belongs to the staged run alone: an excluded card has no
+    // flush of its own, so the shared command must not retire it
+    s = apply(s, ev('entry.append', 5, { entry: flushEntry('01FLUSH00000000000', 'make test') }))
+    expect(s.live?.tools.map((t) => t.id)).toEqual(['shell-2'])
+    expect(s.live?.tools[0]).toMatchObject({ shell: true, excluded: true })
+  })
+
+  it('retires one card per flush', () => {
+    let s = apply(
+      initialSessionState(),
+      shellStart(1, 'shell-1', '! make test'),
+      ev('tool.result', 2, { id: 'shell-1', name: 'bash', output: 'built' }),
+      shellStart(3, 'shell-2', '! make test'),
+      ev('tool.result', 4, { id: 'shell-2', name: 'bash', output: 'built again' }),
+    )
+    // flushes commit in staging order, so each retires the oldest match and
+    // the second card waits for its own flush
+    s = apply(s, ev('entry.append', 5, { entry: flushEntry('01FLUSH00000000001', 'make test') }))
+    expect(s.live?.tools.map((t) => t.id)).toEqual(['shell-2'])
+    s = apply(s, ev('entry.append', 6, { entry: flushEntry('01FLUSH00000000002', 'make test') }))
+    expect(s.live).toBeNull()
+  })
+
+  it('unfinished card survives flush', () => {
+    const s = apply(
+      initialSessionState(),
+      shellStart(1, 'shell-1', '! make test'),
+      ev('entry.append', 2, { entry: flushEntry('01FLUSH00000000000', 'make test') }),
+    )
+    // a flush retires finished cards only, a still-running run keeps painting
+    expect(s.live?.tools.map((t) => t.id)).toEqual(['shell-1'])
+  })
+
   it('clears through a backfilled flush too', () => {
     let s = apply(
       initialSessionState(),
-      shellStart(1, 'shell-1', '!! git status'),
+      shellStart(1, 'shell-1', '! git status'),
       ev('tool.result', 2, { id: 'shell-1', name: 'bash', output: 'clean' }),
     )
     // the flush lands through a heal-by-paging backfill, not a live append
     s = apply(s, { type: 'backfill', entries: [flushEntry('01FLUSH00000000000', 'git status')] })
     expect(s.live).toBeNull()
+  })
+
+  it('backfill keeps excluded card', () => {
+    let s = apply(
+      initialSessionState(),
+      shellStart(1, 'shell-1', '!! git status'),
+      ev('tool.result', 2, { id: 'shell-1', name: 'bash', output: 'clean' }),
+    )
+    // the backfill drain follows the same staged-only rule
+    s = apply(s, { type: 'backfill', entries: [flushEntry('01FLUSH00000000000', 'git status')] })
+    expect(s.live?.tools.map((t) => t.id)).toEqual(['shell-1'])
   })
 
   it('carries staged cards across turns', () => {

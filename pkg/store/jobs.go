@@ -522,26 +522,37 @@ func (s *Store) attachSuccessors(ctx context.Context, runs []Run) error {
 		return fmt.Errorf("read session rebinds: %w", err)
 	}
 	for i := range runs {
-		cur := runs[i].SessionID
-		for range rebindHopLimit {
-			next, ok := successors[cur]
-			if !ok || next == runs[i].SessionID {
-				break // no successor, or a cycle guards itself
-			}
-			cur = next
-			runs[i].SuccessorID = cur
-		}
+		runs[i].SuccessorID = resolveSuccessor(successors, runs[i].SessionID)
 	}
 	return nil
+}
+
+// resolveSuccessor walks a rebind chain from id onto its newest successor,
+// empty when id has none. A cycle stops the walk at the last id before the
+// sequence would repeat.
+func resolveSuccessor(successors map[string]string, id string) string {
+	visited := map[string]struct{}{id: {}}
+	cur := id
+	for {
+		next, ok := successors[cur]
+		if !ok {
+			break
+		}
+		if _, seen := visited[next]; seen {
+			break // a cycle ends at the newest id reached
+		}
+		visited[next] = struct{}{}
+		cur = next
+	}
+	if cur == id { // never moved onto a successor
+		return ""
+	}
+	return cur
 }
 
 // runColumns is the projection every runs query reads.
 const runColumns = `id, job_id, session_id, prompt, trigger, status,
     started_at, finished_at, error`
-
-// rebindHopLimit bounds how many recorded rebinds one run's session id walks
-// onto its newest successor, so a malformed chain of rebinds never loops.
-const rebindHopLimit = 8
 
 // queryRuns runs one runs query with its arguments.
 func (s *Store) queryRuns(ctx context.Context, q string, args ...any) ([]Run, error) {

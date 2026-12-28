@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -828,6 +829,85 @@ func TestJobs(t *testing.T) {
 		require.NotNil(t, got.FinishedAt)
 		assert.True(t, got.FinishedAt.Equal(started))
 	})
+}
+
+func TestResolveSuccessor(t *testing.T) {
+	t.Parallel()
+
+	// a rebind chain deep enough to catch any fixed hop limit
+	const newest = 24
+	gen := func(n int) string { return fmt.Sprintf("01GEN%02d", n) }
+	chain := make(map[string]string, newest)
+	for i := range newest {
+		chain[gen(i)] = gen(i + 1)
+	}
+
+	tests := []struct {
+		name       string
+		successors map[string]string
+		from       string
+		want       string
+	}{
+		{
+			name:       "no_rebinds",
+			successors: map[string]string{},
+			from:       "01A",
+			want:       "",
+		},
+		{
+			name:       "unrelated_session",
+			successors: map[string]string{"01A": "01B"},
+			from:       "01Z",
+			want:       "",
+		},
+		{
+			name:       "single_hop",
+			successors: map[string]string{"01A": "01B"},
+			from:       "01A",
+			want:       "01B",
+		},
+		{
+			name:       "long_chain",
+			successors: chain,
+			from:       gen(0),
+			want:       gen(newest),
+		},
+		{
+			name:       "mid_chain",
+			successors: chain,
+			from:       gen(newest / 2),
+			want:       gen(newest),
+		},
+		{
+			name:       "self_loop",
+			successors: map[string]string{"01A": "01A"},
+			from:       "01A",
+			want:       "",
+		},
+		{
+			name:       "cycle_back_to_origin",
+			successors: map[string]string{"01A": "01B", "01B": "01C", "01C": "01A"},
+			from:       "01A",
+			want:       "01C",
+		},
+		{
+			name:       "cycle_off_origin",
+			successors: map[string]string{"01A": "01B", "01B": "01C", "01C": "01D", "01D": "01C"},
+			from:       "01A",
+			want:       "01D",
+		},
+		{
+			name:       "entry_inside_cycle",
+			successors: map[string]string{"01C": "01D", "01D": "01C"},
+			from:       "01D",
+			want:       "01C",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, resolveSuccessor(tt.successors, tt.from))
+		})
+	}
 }
 
 func TestBackfillTerminalFinishes(t *testing.T) {

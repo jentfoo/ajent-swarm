@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -49,21 +51,24 @@ func TestRecovery(t *testing.T) {
 	})
 }
 
+// startRun records one finished run against sessionID, jobless under a loose
+// concurrency cap.
+func startRun(t *testing.T, st *Store, ctx context.Context, sessionID string) {
+	t.Helper()
+	_, err := st.BeginManualRun(ctx, 0, false, 10, Run{
+		SessionID: sessionID, Prompt: "p", Trigger: TriggerManual, Status: RunOK,
+		StartedAt: time.UnixMilli(1),
+	})
+	require.NoError(t, err)
+}
+
 func TestRunSuccessors(t *testing.T) {
 	t.Parallel()
 	st := newTestStore(t)
 	ctx := t.Context()
 
-	start := func(sessionID string) {
-		t.Helper()
-		_, err := st.BeginManualRun(ctx, 0, false, 10, Run{
-			SessionID: sessionID, Prompt: "p", Trigger: "manual", Status: RunOK,
-			StartedAt: time.UnixMilli(1),
-		})
-		require.NoError(t, err)
-	}
-	start("01OLD")
-	start("01KEEP")
+	startRun(t, st, ctx, "01OLD")
+	startRun(t, st, ctx, "01KEEP")
 
 	// a session recreated twice walks onto its newest successor
 	require.NoError(t, st.RebindSession(ctx, "01OLD", "01NEW"))
@@ -83,6 +88,34 @@ func TestRunSuccessors(t *testing.T) {
 	run, err := st.RunByID(ctx, byID["01OLD"].ID)
 	require.NoError(t, err)
 	assert.Equal(t, "01NEWER", run.SuccessorID)
+}
+
+func TestRunSuccessorsDeepChain(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t)
+	ctx := t.Context()
+
+	// deep enough that a fixed hop limit would stop mid-chain
+	const generations = 24
+	gen := func(n int) string { return fmt.Sprintf("01GEN%02d", n) }
+
+	// one run on the oldest id and one recorded mid-chain, then the rebind
+	// sequence a long line of recreates leaves behind
+	startRun(t, st, ctx, gen(0))
+	startRun(t, st, ctx, gen(4))
+	for i := range generations {
+		require.NoError(t, st.RebindSession(ctx, gen(i), gen(i+1)))
+	}
+
+	runs, err := st.Runs(ctx, 0, 10)
+	require.NoError(t, err)
+	require.Len(t, runs, 2)
+	byID := make(map[string]Run, len(runs))
+	for _, r := range runs {
+		byID[r.SessionID] = r
+	}
+	assert.Equal(t, gen(generations), byID[gen(0)].SuccessorID)
+	assert.Equal(t, gen(generations), byID[gen(4)].SuccessorID)
 }
 
 func TestRebindSession(t *testing.T) {

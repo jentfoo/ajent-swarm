@@ -234,7 +234,8 @@ func (m *Manager) reapChild(cp *childProc) {
 	m.settleChild(cp, rec)
 	if rec.SessionID != "" {
 		m.publishChildEvent(rec.SessionID, ChildFrame{
-			Type: FrameChild, SessionID: rec.SessionID, State: ChildExited, Detail: note,
+			Type: FrameChild, SessionID: rec.SessionID, State: ChildExited,
+			Detail: note, ExitCode: rec.ExitCode,
 		})
 	}
 	m.log.Info("child reaped", "pid", rec.PID, "session", rec.SessionID, "status", note)
@@ -727,7 +728,8 @@ func (m *Manager) reconcileAdopted() {
 		m.settleChild(cp, rec)
 		if rec.SessionID != "" {
 			m.publishChildEvent(rec.SessionID, ChildFrame{
-				Type: FrameChild, SessionID: rec.SessionID, State: ChildExited, Detail: rec.ExitNote,
+				Type: FrameChild, SessionID: rec.SessionID, State: ChildExited,
+				Detail: rec.ExitNote, ExitCode: rec.ExitCode,
 			})
 		}
 		m.log.Info("adopted child gone", "pid", rec.PID, "session", rec.SessionID)

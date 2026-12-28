@@ -391,14 +391,15 @@ type watchState struct {
 	pid string // the run's pendingId
 	seq uint64 // last applied event number, everything at or below is dropped
 
-	landed   bool // a committed entry carries our pendingId in its queueIds
-	queued   bool // our pendingId sits in the queue, taken but not committed yet
-	idle     bool // the session's rest state, counted once the prompt landed
-	dialogs  int  // open dialogs from the latest init, tracked by events since
-	awaiting bool // awaiting_input recorded on the run row
-	stopped  bool // the session ended, a gone one may still get a replacement
-	exited   bool // it exited cleanly, which completes a landed prompt
-	degraded bool // the child lost its link since the last init
+	landed   bool   // a committed entry carries our pendingId in its queueIds
+	queued   bool   // our pendingId sits in the queue, taken but not committed yet
+	idle     bool   // the session's rest state, counted once the prompt landed
+	dialogs  int    // open dialogs from the latest init, tracked by events since
+	awaiting bool   // awaiting_input recorded on the run row
+	stopped  bool   // the session ended, a gone one may still get a replacement
+	exited   bool   // a child frame marked the session exited
+	exitNote string // why the exit was not clean, empty on a clean end
+	degraded bool   // the child lost its link since the last init
 }
 
 // outcome is a terminal watcher conclusion, an empty status keeps waiting.
@@ -435,7 +436,7 @@ func (w *watchState) apply(raw []byte, persist func(status string), resync func(
 	case fleet.FrameChild:
 		var f fleet.ChildFrame
 		if err := json.Unmarshal(raw, &f); err == nil {
-			w.applyChild(f.State, resync)
+			w.applyChild(f, resync)
 		}
 	}
 
@@ -460,8 +461,8 @@ func (w *watchState) applyInit(f fleet.InitFrame) {
 // applyChild folds one swarm lifecycle transition. A redial greets held
 // subscribers with nothing, so a child back online after a gap asks for the
 // snapshot a resync carries.
-func (w *watchState) applyChild(state string, resync func()) {
-	switch state {
+func (w *watchState) applyChild(f fleet.ChildFrame, resync func()) {
+	switch f.State {
 	case fleet.ChildReconnecting:
 		w.degraded = true
 	case fleet.ChildOnline:
@@ -470,9 +471,28 @@ func (w *watchState) applyChild(state string, resync func()) {
 		}
 	case fleet.ChildExited:
 		w.stopped, w.exited = true, true
+		w.exitNote = childExitNote(f)
 	case fleet.ChildGone:
 		w.stopped = true
 	}
+}
+
+// childExitNote names why one child frame's exit was not clean, empty on a
+// clean end. The reaper's exit code is the process fact, negative on a
+// signal; the session's own announcement carries no code, so its non-empty
+// reason or a swarm-side note marks the failure instead.
+func childExitNote(f fleet.ChildFrame) string {
+	detail := strings.TrimSpace(f.Detail)
+	if f.ExitCode != nil {
+		if *f.ExitCode == 0 {
+			return "" // the process left cleanly, its note is the usual "exit status 0"
+		}
+		if detail != "" {
+			return detail
+		}
+		return fmt.Sprintf("exit code %d", *f.ExitCode)
+	}
+	return detail
 }
 
 // applyEvent folds one upstream event into the state. Events at or below the
@@ -523,8 +543,8 @@ func (w *watchState) applyEvent(ev ctl.Event, persist func(string)) outcome {
 	case ctl.EventSessionExit: // always the last event before close
 		var d ctl.SessionExitData
 		_ = ev.Decode(&d)
-		if w.landed { // the prompt's work happened, a clean end completes it
-			return outcome{store.RunOK, ""}
+		if w.landed && strings.TrimSpace(d.Reason) == "" {
+			return outcome{store.RunOK, ""} // the prompt's work happened, a clean end completes it
 		}
 		return outcome{store.RunFailed,
 			"session exited before the run settled: " + orNone(d.Reason)}
@@ -542,8 +562,14 @@ func (w *watchState) taken() bool { return w.landed || w.queued }
 func (w *watchState) settle(persist func(status string)) outcome {
 	switch {
 	case w.stopped && !w.landed:
-		return outcome{store.RunFailed, "session ended before it accepted the prompt"}
-	case w.exited: // the session.exit event's rule: a landed prompt's clean end completes it
+		if w.exitNote == "" { // a gone row carries no exit facts, the bare end stands
+			return outcome{store.RunFailed, "session ended before it accepted the prompt"}
+		}
+		return outcome{store.RunFailed,
+			"session ended before it accepted the prompt: " + w.exitNote}
+	case w.exited && w.exitNote != "": // an abnormal end fails with its reason preserved
+		return outcome{store.RunFailed, "session exited before the run settled: " + w.exitNote}
+	case w.exited: // a landed prompt's clean end completes it
 		return outcome{store.RunOK, ""}
 	case w.dialogs > 0 && !w.awaiting: // parked at a tool barrier or question
 		w.awaiting = true

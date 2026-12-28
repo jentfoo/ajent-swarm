@@ -84,6 +84,14 @@ func childFrame(state string) []byte {
 		SessionID: "01RUNFAKESESSION00", State: state})
 }
 
+// reaperFrame is one exited transition as the reaper publishes it: the
+// process exit code beside its note, negative on a signal.
+func reaperFrame(code int, detail string) []byte {
+	return mustJSON(fleet.ChildFrame{Type: fleet.FrameChild,
+		SessionID: "01RUNFAKESESSION00", State: fleet.ChildExited,
+		ExitCode: &code, Detail: detail})
+}
+
 // initFrame is the subscribe greeting beside its committed entry tail.
 func initFrame(entries ...ctl.Entry) []byte {
 	return initWith(ctl.State{}, entries...)
@@ -432,12 +440,48 @@ func TestRunner(t *testing.T) {
 		assert.Contains(t, note, "done for now")
 
 		// after the prompt landed, a clean exit completes the run instead
-		status, _ = h.scriptWatcher(run, j,
+		status, note = h.scriptWatcher(run, j,
 			initFrame(),
 			landingFrame(pendingID(run)),
-			exitFrame("done for now"),
+			exitFrame(""),
 		)
 		assert.Equal(t, store.RunOK, status)
+		assert.Empty(t, note)
+	})
+
+	t.Run("fails_on_abnormal_exit", func(t *testing.T) {
+		h := newHarness(t, nil)
+		j := sampleJob(store.ScheduleOnce)
+		run := h.seedRun(h.addJob("watch", nil))
+
+		// a crash after the prompt landed is no completion: the reap's exit
+		// facts name the failure instead of the run reading as ok
+		status, note := h.scriptWatcher(run, j,
+			initFrame(),
+			landingFrame(pendingID(run)),
+			reaperFrame(-1, "signal: killed"),
+		)
+		assert.Equal(t, store.RunFailed, status)
+		assert.Contains(t, note, "signal: killed")
+
+		// a clean reap still completes a landed prompt
+		status, note = h.scriptWatcher(run, j,
+			initFrame(),
+			landingFrame(pendingID(run)),
+			reaperFrame(0, "exit status 0"),
+		)
+		assert.Equal(t, store.RunOK, status)
+		assert.Empty(t, note)
+
+		// the session's own parting reason is kept too: a reasoned exit is no
+		// clean completion, landed or not
+		status, note = h.scriptWatcher(run, j,
+			initFrame(),
+			landingFrame(pendingID(run)),
+			exitFrame("turn failed: provider error"),
+		)
+		assert.Equal(t, store.RunFailed, status)
+		assert.Contains(t, note, "provider error")
 	})
 
 	t.Run("ignores_unrelated_traffic", func(t *testing.T) {
@@ -1065,6 +1109,7 @@ func TestApply(t *testing.T) {
 		frames      [][]byte
 		wantResyncs int
 		wantStatus  string // empty keeps watching
+		wantErr     string
 	}{
 		{name: "first_online_never_resyncs",
 			frames: [][]byte{initFrame(), childFrame(fleet.ChildOnline)}},
@@ -1076,13 +1121,37 @@ func TestApply(t *testing.T) {
 				childFrame(fleet.ChildOnline)}},
 		{name: "exited_before_landing_fails",
 			frames:     [][]byte{initFrame(), childFrame(fleet.ChildExited)},
-			wantStatus: store.RunFailed},
+			wantStatus: store.RunFailed,
+			wantErr:    "session ended before it accepted the prompt"},
+		{name: "crash_before_landing_keeps_reason",
+			frames:     [][]byte{initFrame(), reaperFrame(-1, "signal: killed")},
+			wantStatus: store.RunFailed,
+			wantErr:    "session ended before it accepted the prompt: signal: killed"},
 		{name: "exited_after_landing_completes",
 			frames:     [][]byte{initFrame(), landing, childFrame(fleet.ChildExited)},
 			wantStatus: store.RunOK},
+		{name: "clean_reap_after_landing_completes",
+			frames:     [][]byte{initFrame(), landing, reaperFrame(0, "exit status 0")},
+			wantStatus: store.RunOK},
+		{name: "crash_after_landing_fails",
+			frames:     [][]byte{initFrame(), landing, reaperFrame(-1, "signal: killed")},
+			wantStatus: store.RunFailed,
+			wantErr:    "session exited before the run settled: signal: killed"},
+		{name: "nonzero_exit_after_landing_fails",
+			frames:     [][]byte{initFrame(), landing, reaperFrame(3, "exit status 3")},
+			wantStatus: store.RunFailed,
+			wantErr:    "session exited before the run settled: exit status 3"},
+		{name: "exit_reason_after_landing_fails",
+			frames:     [][]byte{initFrame(), landing, exitFrame("turn failed: provider error")},
+			wantStatus: store.RunFailed,
+			wantErr:    "session exited before the run settled: turn failed: provider error"},
+		{name: "clean_exit_after_landing_completes",
+			frames:     [][]byte{initFrame(), landing, exitFrame("")},
+			wantStatus: store.RunOK},
 		{name: "gone_before_landing_fails",
 			frames:     [][]byte{initFrame(), childFrame(fleet.ChildGone)},
-			wantStatus: store.RunFailed},
+			wantStatus: store.RunFailed,
+			wantErr:    "session ended before it accepted the prompt"},
 		{name: "gone_after_landing_waits", // a replacement instance may still adopt the stream
 			frames: [][]byte{initFrame(), landing, childFrame(fleet.ChildGone)}},
 	}
@@ -1098,6 +1167,7 @@ func TestApply(t *testing.T) {
 			}
 			assert.Equal(t, tc.wantResyncs, resyncs)
 			assert.Equal(t, tc.wantStatus, got.status)
+			assert.Equal(t, tc.wantErr, got.err)
 		})
 	}
 }

@@ -170,6 +170,7 @@ export interface ChildFrame {
   sessionId: string
   state: (typeof ChildState)[keyof typeof ChildState]
   detail?: string
+  exitCode?: number // once reaped, negative when a signal ended it
 }
 
 export interface ErrorFrame {

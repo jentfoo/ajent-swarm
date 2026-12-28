@@ -68,12 +68,15 @@ type EventFrame struct {
 
 // ChildFrame synthesizes lifecycle facts only swarm knows: connection state,
 // exit reasons and fleet removal. Detail carries the last transport error
-// while degraded or the session's own exit reason when exited.
+// while degraded or the session's own exit reason when exited. ExitCode rides
+// ChildExited once the process is reaped, negative when a signal ended it,
+// and stays nil while swarm holds no process facts.
 type ChildFrame struct {
 	Type      string `json:"type"`
 	SessionID string `json:"sessionId"`
 	State     string `json:"state"`
 	Detail    string `json:"detail,omitempty"`
+	ExitCode  *int   `json:"exitCode,omitempty"`
 }
 
 // ErrorFrame reports a refused stream verb, the connection stays open.

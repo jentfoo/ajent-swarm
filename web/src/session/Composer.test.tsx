@@ -1585,6 +1585,46 @@ describe('Composer submit flow', () => {
     expect(bodies[1]).toMatchObject({ line: '!ls -la' })
   })
 
+  it('keeps the leading-space literal escape on the wire', async () => {
+    const user = userEvent.setup()
+    const bodies: Record<string, unknown>[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string | URL, init?: RequestInit) => {
+        if (init?.body && !(init.body instanceof FormData)) {
+          bodies.push(JSON.parse(String(init.body)))
+          return Response.json({ pendingId: 'p1' }, { status: 202 })
+        }
+        return Response.json({})
+      }),
+    )
+    const onSubmit = vi.fn()
+    render(Harness({ onSubmit }))
+
+    const box = screen.getByLabelText('Prompt')
+    await user.type(box, ' /model{Enter}')
+    // the escape survives classification, the optimistic row and the wire:
+    // ajent parses the leading space as the literal-prompt escape
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0]![0]).toBe(' /model')
+    await waitFor(() => expect(bodies[0]).toMatchObject({ line: ' /model' }))
+    await waitFor(() => expect(screen.getByLabelText('Prompt')).toHaveValue(''))
+  })
+
+  it('keeps a whitespace-only draft from submitting', async () => {
+    const user = userEvent.setup()
+    vi.stubGlobal('fetch', okSubmit())
+    const onSubmit = vi.fn()
+    render(Harness({ onSubmit }))
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    await user.type(box, '   ')
+    // spaces are not a prompt: Send stands down and Enter never fires one
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await user.type(box, '{Enter}')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('marks the optimistic row failed when the wire refuses', async () => {
     const user = userEvent.setup()
     vi.stubGlobal(
@@ -1892,6 +1932,13 @@ describe('Composer shell mode', () => {
     await user.clear(box)
     await user.type(box, '/etc/hosts is stale{Shift>}{Enter}{/Shift}fix it')
     expect(screen.queryByTitle(stagedHint)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
+
+    // neither does a leading space, the literal-prompt escape
+    await user.clear(box)
+    await user.type(box, ' !echo hi')
+    expect(screen.queryByTitle(stagedHint)).not.toBeInTheDocument()
+    expect(screen.queryByTitle(excludedHint)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
   })
 

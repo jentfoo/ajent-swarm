@@ -7,7 +7,7 @@ import { AttachIcon, CheckIcon, CircleXIcon, CloseIcon, SearchIcon } from '../ui
 import { useSessionDrag } from '../ui/dndContext'
 import { PromptEditor, type PromptEditorHandle, type PromptRecall } from '../ui/PromptEditor'
 import { touchKeyboard } from '../ui/touchKeyboard'
-import { classifyLine } from './lineKind'
+import { classifyLine, submittedLine } from './lineKind'
 import { pasteImageFiles } from './pasteImages'
 import { useSubmitPress } from './submitPress'
 import { Spinner } from './Spinner'
@@ -147,7 +147,10 @@ export interface ComposerProps {
 // shell-mode affordances (marker, staging hint, Run label) mirroring ajent's
 // dispatch. Queue parks the draft beside Send, holding it in swarm until the
 // session's provider has been idle for the park window before the same
-// submit runs. A steering composer (a one-shot run) offers no Queue.
+// submit runs. A steering composer (a one-shot run) offers no Queue. A
+// leading space rides the wire as ajent's literal-prompt escape, so an
+// escaped draft stays a plain prompt however command- or shell-shaped it
+// looks.
 export function Composer({
   sessionId,
   value,
@@ -228,19 +231,19 @@ export function Composer({
     onChange(next)
   }
 
-  // inFlight holds every unanswered submission's trimmed line, one set per
-  // verb: an impatient press cannot fire the same submission twice before its
-  // reply lands, and a send never blocks an identical queue (or vice versa).
-  // Lines key it because slash and shell submits mint no pendingId.
+  // inFlight holds every unanswered submission's line, one set per verb: an
+  // impatient press cannot fire the same submission twice before its reply
+  // lands, and a send never blocks an identical queue (or vice versa). Lines
+  // key it because slash and shell submits mint no pendingId.
   const inFlight = useRef<Record<SubmitVerb, Set<string>>>({
     send: new Set(),
     queue: new Set(),
   })
 
-  // Shell affordances follow the line ajent will see: the trimmed draft,
-  // since submit trims. Marker, hint and the Run label track each keystroke
-  // and stand down on an empty or escaped draft.
-  const line = value.trim()
+  // Shell affordances follow the line ajent will see, the submitted draft
+  // with its leading-space escape intact. Marker, hint and the Run label
+  // track each keystroke and stand down on an empty or escaped draft.
+  const line = submittedLine(value)
   const kind = classifyLine(line)
   const excluded = kind === 'shell-excluded'
   const shell = excluded || kind === 'shell'
@@ -259,26 +262,26 @@ export function Composer({
       onFailed: (pendingId: string) => void,
       failureText: string,
     ) => {
-      const trimmed = draft.trim()
-      if (trimmed === '' || disabled || attachingRef.current) return
-      if (inFlight.current[verb].has(trimmed)) return
+      const line = submittedLine(draft)
+      if (line === '' || disabled || attachingRef.current) return
+      if (inFlight.current[verb].has(line)) return
       // Shell runs and slash commands commit no message entry, so only
       // prompts paint an optimistic row, classification matches ajent's
       // dispatch, so an escaped or pasted `/`-opening prompt still paints.
-      const isPrompt = classifyLine(trimmed) === 'prompt'
+      const isPrompt = classifyLine(line) === 'prompt'
       const pendingId = isPrompt ? newPendingID() : undefined
-      if (pendingId !== undefined) optimistic(trimmed, pendingId)
-      inFlight.current[verb].add(trimmed)
+      if (pendingId !== undefined) optimistic(line, pendingId)
+      inFlight.current[verb].add(line)
       typedSinceSend.current = false
       clearErrors()
       try {
-        await submitWire[verb](sessionId, trimmed, pendingId)
+        await submitWire[verb](sessionId, line, pendingId)
       } catch (err) {
         if (pendingId !== undefined) onFailed(pendingId)
         setSubmitError(describeError(err, failureText))
         return // the refused text stays right where it is
       } finally {
-        inFlight.current[verb].delete(trimmed)
+        inFlight.current[verb].delete(line)
       }
       if (!typedSinceSend.current && valueRef.current === draft) {
         onChange('')

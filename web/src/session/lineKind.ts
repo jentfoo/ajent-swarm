@@ -17,3 +17,11 @@ export function classifyLine(line: string): LineKind {
   if (line.startsWith('/')) return 'command'
   return 'prompt'
 }
+
+// submittedLine trims one draft for the wire: the tail goes, leading
+// whitespace stays because a leading space is ajent's literal-prompt escape
+// and ajent parses the wire text verbatim. A whitespace-only draft answers
+// empty, submitting nothing.
+export function submittedLine(draft: string): string {
+  return draft.trimEnd()
+}

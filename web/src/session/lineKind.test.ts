@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { classifyLine } from './lineKind'
+import { classifyLine, submittedLine } from './lineKind'
 import type { LineKind } from './lineKind'
 
 // The composer's mirror of ajent's ParseLine (ajent/pkg/command/parse_test.go),
@@ -28,5 +28,24 @@ describe('classifyLine', () => {
     ['multiline double slash escape', '//literal\nmore', 'prompt'],
   ])('%s', (_name, line, kind) => {
     expect(classifyLine(line)).toBe(kind)
+  })
+})
+
+// The submit trim: the tail goes, the leading-space escape rides the wire,
+// and a whitespace-only draft submits nothing.
+describe('submittedLine', () => {
+  it.each<[string, string, string]>([
+    ['plain draft', 'hello world', 'hello world'],
+    ['trailing whitespace trimmed', 'hello \n\t ', 'hello'],
+    ['leading space kept', ' /model', ' /model'],
+    ['leading bang kept', ' !echo hi', ' !echo hi'],
+    ['double leading space kept', '  /model', '  /model'],
+    ['leading newline kept', '\n/model', '\n/model'],
+    ['leading tab kept', '\t/model', '\t/model'],
+    ['escape with tail', ' /model ', ' /model'],
+    ['whitespace only empty', '  \n\t ', ''],
+    ['empty draft', '', ''],
+  ])('%s', (_name, draft, want) => {
+    expect(submittedLine(draft)).toBe(want)
   })
 })

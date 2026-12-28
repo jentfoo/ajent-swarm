@@ -44,6 +44,22 @@ describe('validateDraft', () => {
     expect(validateDraft(draft)).toEqual({})
   })
 
+  it('skips the schedule rules the server owns for queued drafts', () => {
+    // a queued row without a slot saves fine: the server pins the schedule
+    // and resolves the slot itself
+    const draft = { ...defaultDraft(), name: 'j', workspace: '/w', onceAt: '' }
+    expect(validateDraft({ ...draft, scheduleKind: 'once' })).toHaveProperty('onceAt')
+    expect(validateDraft({ ...draft, scheduleKind: 'once' }, true)).toEqual({})
+    expect(validateDraft({ ...draft, scheduleKind: 'daily', dailyTime: '9:' }, true)).toEqual({})
+  })
+
+  it('still checks the fields a queued edit owns', () => {
+    const draft = { ...defaultDraft(), name: '   ', timeoutMinutes: -1 }
+    const errors = validateDraft(draft, true)
+    expect(errors.name).toBeDefined()
+    expect(errors.timeoutMinutes).toBeDefined()
+  })
+
   it('mirrors the backend field rules per field', () => {
     const cases: Array<{
       name: string

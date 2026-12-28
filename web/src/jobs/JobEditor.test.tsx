@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { JobEditor } from './JobEditor'
-import { defaultDraft } from './jobDraft'
+import { defaultDraft, duplicateDraft } from './jobDraft'
 import type { Job } from '../api/types'
 
 // The editor is provider-free: it talks to /api/jobs/preview for its schedule
@@ -27,6 +27,20 @@ const storedJob: Job = {
   timeoutMinutes: 0,
   keepAlive: false,
   createdAt: '2026-11-01T00:00:00Z',
+}
+
+// The queue endpoint's pinned shape: one-shot, fresh session, idle hold with
+// no skip cap, session left open. The editor must not offer these as editable.
+const queuedJob: Job = {
+  ...storedJob,
+  id: 12,
+  name: 'queued sweep',
+  scheduleKind: 'once',
+  nextRunAt: '2026-11-07T09:00:30Z',
+  queued: true,
+  runWhenIdle: true,
+  idleMaxDelaySeconds: 0,
+  keepAlive: true,
 }
 
 type PreviewReply =
@@ -335,6 +349,83 @@ describe('JobEditor', () => {
     await waitFor(() =>
       expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: 3, name: 'renamed' })),
     )
+  })
+
+  it('states the queued policy as text instead of controls', () => {
+    renderEditor({ job: queuedJob })
+
+    expect(
+      screen.getByText(/Runs once its provider has been quiet for a minute/),
+    ).toBeInTheDocument()
+    // nothing the server pins may pose as an editable control here
+    expect(screen.queryByLabelText('Session start')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Mode')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/^Fire at/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('checkbox', { name: 'Run when idle' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('checkbox', { name: /Keep the session running/ }),
+    ).not.toBeInTheDocument()
+    // the fields a queued edit still owns stay editable
+    expect(screen.getByLabelText(/Pre-run command/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/Timeout/)).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Enabled' })).toBeChecked()
+  })
+
+  it('previews nothing for a queued row', async () => {
+    vi.useFakeTimers()
+    renderEditor({ job: queuedJob })
+    await settlePreview()
+
+    expect(previewBodies).toHaveLength(0)
+    expect(screen.queryByTestId('schedule-preview')).not.toBeInTheDocument()
+  })
+
+  it('saves a queued edit on its stored shape', async () => {
+    const user = userEvent.setup()
+    const onSaved = vi.fn()
+    renderEditor({ job: queuedJob, onSaved })
+
+    const prompt = screen.getByRole('textbox', { name: 'Prompt' })
+    await user.clear(prompt)
+    await user.type(prompt, 'review the diff')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: queuedJob.id })),
+    )
+    expect(savedRoutes[0].body).toMatchObject({
+      scheduleKind: 'once',
+      spawnMode: 'new',
+      nextRunAt: queuedJob.nextRunAt, // the queued-at anchor echoes verbatim
+      runWhenIdle: true,
+      idleMaxDelaySeconds: 0,
+      keepAlive: true,
+      prompt: 'review the diff',
+    })
+  })
+
+  it('saves a disabled queued row without a fire time', async () => {
+    const user = userEvent.setup()
+    const onSaved = vi.fn()
+    // no slot to echo and none demanded: the server owns the queued schedule
+    renderEditor({ job: { ...queuedJob, enabled: false, nextRunAt: null }, onSaved })
+    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ id: queuedJob.id })),
+    )
+    expect(savedRoutes[0].body).toMatchObject({ enabled: false, nextRunAt: null })
+  })
+
+  it('keeps every control when a queued row seeds a copy', () => {
+    // the copy saves through the create path, which stores a plain job
+    renderEditor({ seed: duplicateDraft(queuedJob) })
+
+    expect(screen.queryByText(/Runs once its provider has been quiet/)).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Session start')).toBeInTheDocument()
+    expect(screen.getByLabelText('Mode')).toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Run when idle' })).toBeInTheDocument()
   })
 
   it('sends weekday selections and run-when-idle options', async () => {

@@ -47,6 +47,9 @@ function timezoneCandidates(): string[] {
 // command), prompt, missed-run policy, timeout and keep-alive. The next three
 // fire times preview live through POST /api/jobs/preview once the draft's
 // schedule fields pass local validation, and that call checks the workspace.
+// Editing a queued row narrows to the fields a queued edit owns: the server
+// pins the schedule, session mode, idle hold and keep-alive, so those controls
+// give way to a note stating the fixed behavior.
 export function JobEditor({
   job,
   seed,
@@ -69,7 +72,10 @@ export function JobEditor({
   // a duplicate seed opens clean until something is actually typed
   const [source] = useState<JobDraft>(() => seed ?? (job ? draftFromJob(job) : defaultDraft()))
   const [draft, setDraft] = useState(source)
-  const errors: DraftErrors = useMemo(() => validateDraft(draft), [draft])
+  // only an edit of a stored row is queued: a copy seeds a create, which the
+  // server stores plain
+  const queued = job?.queued ?? false
+  const errors: DraftErrors = useMemo(() => validateDraft(draft, queued), [draft, queued])
   // true once a close would lose typed content
   const dirty = !draftsEqual(draft, source)
   const [previewTimes, setPreviewTimes] = useState<string[]>([])
@@ -88,7 +94,9 @@ export function JobEditor({
     const controller = new AbortController()
     const timer = setTimeout(
       async () => {
-        if (!scheduleOk) {
+        // queued rows own their schedule server-side: nothing previews, the
+        // workspace check rides the save round trip like the queue composer
+        if (queued || !scheduleOk) {
           setPreviewTimes([])
           setWorkspaceError('')
           setPreviewError('')
@@ -114,7 +122,7 @@ export function JobEditor({
       controller.abort()
       clearTimeout(timer)
     }
-  }, [draft, job?.createdAt, scheduleOk])
+  }, [draft, job?.createdAt, scheduleOk, queued])
 
   const patch = (fields: Partial<JobDraft>) => setDraft((d) => ({ ...d, ...fields }))
 
@@ -178,20 +186,22 @@ export function JobEditor({
               workspaceError={workspaceError}
             />
 
-            <label>
-              Session start
-              <select
-                value={draft.spawnMode}
-                onChange={(ev) => patch({ spawnMode: ev.target.value as JobDraft['spawnMode'] })}
-              >
-                <option value="new">New session</option>
-                <option value="resume">Resume by id or name</option>
-                <option value="continue">Continue most recent</option>
-                <option value="session">Create-or-resume by name</option>
-              </select>
-            </label>
+            {!queued && (
+              <label>
+                Session start
+                <select
+                  value={draft.spawnMode}
+                  onChange={(ev) => patch({ spawnMode: ev.target.value as JobDraft['spawnMode'] })}
+                >
+                  <option value="new">New session</option>
+                  <option value="resume">Resume by id or name</option>
+                  <option value="continue">Continue most recent</option>
+                  <option value="session">Create-or-resume by name</option>
+                </select>
+              </label>
+            )}
 
-            {(draft.spawnMode === 'resume' || draft.spawnMode === 'session') && (
+            {!queued && (draft.spawnMode === 'resume' || draft.spawnMode === 'session') && (
               <label>
                 Session target
                 <input
@@ -207,139 +217,154 @@ export function JobEditor({
             )}
           </div>
 
-          <h3 className="section-title">Trigger</h3>
-          <div className="form-grid">
-            <label>
-              Mode
-              <select
-                value={draft.scheduleKind}
-                onChange={(ev) =>
-                  patch({ scheduleKind: ev.target.value as JobDraft['scheduleKind'] })
-                }
-              >
-                {(Object.keys(scheduleKindLabels) as Array<keyof typeof scheduleKindLabels>).map(
-                  (kind) => (
-                    <option key={kind} value={kind}>
-                      {scheduleKindLabels[kind]}
-                    </option>
-                  ),
-                )}
-              </select>
-            </label>
+          {queued && (
+            <p className="muted small-note">
+              Runs once its provider has been quiet for a minute, in a fresh session left open for
+              review. The schedule and session mode are fixed.
+            </p>
+          )}
 
-            {draft.scheduleKind === 'once' && (
-              <label>
-                Fire at
-                <input
-                  type="datetime-local"
-                  value={draft.onceAt}
-                  onChange={(ev) => patch({ onceAt: ev.target.value })}
-                  aria-invalid={errors.onceAt !== undefined}
-                />
-                {errors.onceAt && <FieldError text={errors.onceAt} />}
-              </label>
-            )}
-
-            {draft.scheduleKind === 'interval' && (
-              <>
+          {!queued && (
+            <>
+              <h3 className="section-title">Trigger</h3>
+              <div className="form-grid">
                 <label>
-                  Every
-                  {/* no native min: any positive interval is valid, so the
-                    draft's own validation owns the server's bounds */}
-                  <input
-                    type="number"
-                    step="any"
-                    value={draft.intervalValue}
-                    onChange={(ev) => patch({ intervalValue: Number(ev.target.value) })}
-                    aria-invalid={errors.interval !== undefined}
-                  />
-                  {errors.interval && <FieldError text={errors.interval} />}
-                </label>
-                <label>
-                  Unit
+                  Mode
                   <select
-                    value={draft.intervalUnit}
+                    value={draft.scheduleKind}
                     onChange={(ev) =>
-                      patch({ intervalUnit: ev.target.value as JobDraft['intervalUnit'] })
+                      patch({ scheduleKind: ev.target.value as JobDraft['scheduleKind'] })
                     }
                   >
-                    {intervalUnits.map((u) => (
-                      <option key={u} value={u}>
-                        {u}
+                    {(
+                      Object.keys(scheduleKindLabels) as Array<keyof typeof scheduleKindLabels>
+                    ).map((kind) => (
+                      <option key={kind} value={kind}>
+                        {scheduleKindLabels[kind]}
                       </option>
                     ))}
                   </select>
                 </label>
-              </>
-            )}
 
-            {draft.scheduleKind === 'daily' && (
-              <>
-                <label>
-                  At (HH:MM)
-                  <input
-                    placeholder="09:00"
-                    value={draft.dailyTime}
-                    onChange={(ev) => patch({ dailyTime: ev.target.value })}
-                    aria-invalid={errors.dailyTime !== undefined}
-                  />
-                  {errors.dailyTime && <FieldError text={errors.dailyTime} />}
-                </label>
-                <label>
-                  Timezone
-                  <input
-                    list="job-timezones"
-                    placeholder="server local"
-                    value={draft.tz}
-                    onChange={(ev) => patch({ tz: ev.target.value })}
-                  />
-                  <datalist id="job-timezones">
-                    {timezoneCandidates().map((tz) => (
-                      <option key={tz} value={tz} />
-                    ))}
-                  </datalist>
-                </label>
-              </>
-            )}
+                {draft.scheduleKind === 'once' && (
+                  <label>
+                    Fire at
+                    <input
+                      type="datetime-local"
+                      value={draft.onceAt}
+                      onChange={(ev) => patch({ onceAt: ev.target.value })}
+                      aria-invalid={errors.onceAt !== undefined}
+                    />
+                    {errors.onceAt && <FieldError text={errors.onceAt} />}
+                  </label>
+                )}
 
-            {draft.scheduleKind !== 'once' && (
-              <>
-                <div className="weekday-picker" role="group" aria-label="Days of the week">
-                  <span className="muted">On days</span>
-                  {weekdayTokens.map((token, i) => (
-                    <label key={token} className="weekday-chip">
+                {draft.scheduleKind === 'interval' && (
+                  <>
+                    <label>
+                      Every
+                      {/* no native min: any positive interval is valid, so the
+                        draft's own validation owns the server's bounds */}
                       <input
-                        type="checkbox"
-                        checked={draft.weekdays.includes(token)}
-                        onChange={(ev) =>
-                          patch({
-                            weekdays: ev.target.checked
-                              ? [...draft.weekdays, token]
-                              : draft.weekdays.filter((d) => d !== token),
-                          })
-                        }
+                        type="number"
+                        step="any"
+                        value={draft.intervalValue}
+                        onChange={(ev) => patch({ intervalValue: Number(ev.target.value) })}
+                        aria-invalid={errors.interval !== undefined}
                       />
-                      {weekdayShort[i]}
+                      {errors.interval && <FieldError text={errors.interval} />}
                     </label>
-                  ))}
-                </div>
+                    <label>
+                      Unit
+                      <select
+                        value={draft.intervalUnit}
+                        onChange={(ev) =>
+                          patch({ intervalUnit: ev.target.value as JobDraft['intervalUnit'] })
+                        }
+                      >
+                        {intervalUnits.map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
 
-                <label>
-                  Missed run
-                  <select
-                    value={draft.onMissed}
-                    onChange={(ev) => patch({ onMissed: ev.target.value as JobDraft['onMissed'] })}
-                  >
-                    <option value="skip">Skip and continue</option>
-                    <option value="fire_late">Fire once late</option>
-                  </select>
-                </label>
-              </>
-            )}
-          </div>
+                {draft.scheduleKind === 'daily' && (
+                  <>
+                    <label>
+                      At (HH:MM)
+                      <input
+                        placeholder="09:00"
+                        value={draft.dailyTime}
+                        onChange={(ev) => patch({ dailyTime: ev.target.value })}
+                        aria-invalid={errors.dailyTime !== undefined}
+                      />
+                      {errors.dailyTime && <FieldError text={errors.dailyTime} />}
+                    </label>
+                    <label>
+                      Timezone
+                      <input
+                        list="job-timezones"
+                        placeholder="server local"
+                        value={draft.tz}
+                        onChange={(ev) => patch({ tz: ev.target.value })}
+                      />
+                      <datalist id="job-timezones">
+                        {timezoneCandidates().map((tz) => (
+                          <option key={tz} value={tz} />
+                        ))}
+                      </datalist>
+                    </label>
+                  </>
+                )}
 
-          {/* the pre-run command is part of the firing decision, so it sits inside
-            the trigger block ahead of the preview and idle policy */}
+                {draft.scheduleKind !== 'once' && (
+                  <>
+                    <div className="weekday-picker" role="group" aria-label="Days of the week">
+                      <span className="muted">On days</span>
+                      {weekdayTokens.map((token, i) => (
+                        <label key={token} className="weekday-chip">
+                          <input
+                            type="checkbox"
+                            checked={draft.weekdays.includes(token)}
+                            onChange={(ev) =>
+                              patch({
+                                weekdays: ev.target.checked
+                                  ? [...draft.weekdays, token]
+                                  : draft.weekdays.filter((d) => d !== token),
+                              })
+                            }
+                          />
+                          {weekdayShort[i]}
+                        </label>
+                      ))}
+                    </div>
+
+                    <label>
+                      Missed run
+                      <select
+                        value={draft.onMissed}
+                        onChange={(ev) =>
+                          patch({ onMissed: ev.target.value as JobDraft['onMissed'] })
+                        }
+                      >
+                        <option value="skip">Skip and continue</option>
+                        <option value="fire_late">Fire once late</option>
+                      </select>
+                    </label>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* the pre-run command is part of the firing decision, so it sits
+            inside the trigger block ahead of the preview and idle policy;
+            queued rows keep it, only their schedule and session mode are
+            fixed */}
           <TriggerCommandFields
             draft={draft}
             patch={patch}
@@ -369,35 +394,39 @@ export function JobEditor({
             )
           )}
 
-          <h3
-            className="section-title"
-            style={{ display: 'flex', alignItems: 'center', gap: 'calc(var(--unit) * 2)' }}
-          >
-            <label htmlFor="job-run-when-idle">Run when idle</label>
-            <input
-              type="checkbox"
-              id="job-run-when-idle"
-              checked={draft.runWhenIdle}
-              onChange={(ev) => patch({ runWhenIdle: ev.target.checked })}
-            />
-          </h3>
-          <div className="form-grid">
-            {draft.runWhenIdle && (
-              <label>
-                If still busy, skip after waiting
-                <select
-                  value={draft.idleMaxDelaySeconds}
-                  onChange={(ev) => patch({ idleMaxDelaySeconds: Number(ev.target.value) })}
-                >
-                  {idleDelayOptions.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-          </div>
+          {!queued && (
+            <>
+              <h3
+                className="section-title"
+                style={{ display: 'flex', alignItems: 'center', gap: 'calc(var(--unit) * 2)' }}
+              >
+                <label htmlFor="job-run-when-idle">Run when idle</label>
+                <input
+                  type="checkbox"
+                  id="job-run-when-idle"
+                  checked={draft.runWhenIdle}
+                  onChange={(ev) => patch({ runWhenIdle: ev.target.checked })}
+                />
+              </h3>
+              <div className="form-grid">
+                {draft.runWhenIdle && (
+                  <label>
+                    If still busy, skip after waiting
+                    <select
+                      value={draft.idleMaxDelaySeconds}
+                      onChange={(ev) => patch({ idleMaxDelaySeconds: Number(ev.target.value) })}
+                    >
+                      {idleDelayOptions.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            </>
+          )}
 
           <h3 className="section-title">Prompt</h3>
           <label className="prompt-field">
@@ -437,15 +466,17 @@ export function JobEditor({
               </select>
             </label>
 
-            <span className="check-row">
-              <input
-                type="checkbox"
-                id="job-keep-alive"
-                checked={draft.keepAlive}
-                onChange={(ev) => patch({ keepAlive: ev.target.checked })}
-              />
-              <label htmlFor="job-keep-alive">Keep the session running after each run</label>
-            </span>
+            {!queued && (
+              <span className="check-row">
+                <input
+                  type="checkbox"
+                  id="job-keep-alive"
+                  checked={draft.keepAlive}
+                  onChange={(ev) => patch({ keepAlive: ev.target.checked })}
+                />
+                <label htmlFor="job-keep-alive">Keep the session running after each run</label>
+              </span>
+            )}
 
             <span className="check-row">
               <input

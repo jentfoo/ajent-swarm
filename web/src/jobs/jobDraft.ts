@@ -272,8 +272,10 @@ export function scheduleValid(draft: JobDraft): boolean {
 }
 
 // validateDraft returns one message per offending field, mirroring the
-// backend's rules, an empty result means the save may proceed.
-export function validateDraft(draft: JobDraft): DraftErrors {
+// backend's rules, an empty result means the save may proceed. Queued drafts
+// pass queued: the server pins their schedule shape (normalizeQueued) and
+// resolves the slot itself, so the schedule fields never gate a queued save.
+export function validateDraft(draft: JobDraft, queued = false): DraftErrors {
   const errors: DraftErrors = {}
 
   if (draft.name.trim() === '') errors.name = 'Name is required.'
@@ -298,18 +300,22 @@ export function validateDraft(draft: JobDraft): DraftErrors {
     }
   }
 
-  switch (draft.scheduleKind) {
-    case 'once':
-      if (localInputToDate(draft.onceAt) === undefined) errors.onceAt = 'Pick the fire time.'
-      break
-    case 'interval': {
-      const message = intervalError(draft)
-      if (message !== undefined) errors.interval = message
-      break
+  // the queued shape's schedule is server-owned, its fields never validate
+  if (!queued) {
+    switch (draft.scheduleKind) {
+      case 'once':
+        if (localInputToDate(draft.onceAt) === undefined) errors.onceAt = 'Pick the fire time.'
+        break
+      case 'interval': {
+        const message = intervalError(draft)
+        if (message !== undefined) errors.interval = message
+        break
+      }
+      case 'daily':
+        if (!validDailyTime(draft.dailyTime))
+          errors.dailyTime = 'Use HH:MM between 00:00 and 23:59.'
+        break
     }
-    case 'daily':
-      if (!validDailyTime(draft.dailyTime)) errors.dailyTime = 'Use HH:MM between 00:00 and 23:59.'
-      break
   }
 
   if (!Number.isFinite(draft.timeoutMinutes)) errors.timeoutMinutes = 'Timeout must be a number.'

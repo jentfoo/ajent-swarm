@@ -38,7 +38,7 @@ type subscription struct {
 
 	mu      sync.Mutex
 	pending *stagedDelta
-	dropped bool
+	dropped bool // overflowed or closed, nothing more is enqueued or delivered
 	retired bool // replaced by its session's next instance, never greet again
 }
 
@@ -231,21 +231,18 @@ func (s *subscription) flushLocked() bool {
 }
 
 // sendLocked enqueues without ever blocking the actor, overflow drops and
-// reports it, so the caller fires onDrop outside the lock. Retired
+// reports it, so the caller fires onDrop outside the lock. Dropped or retired
 // subscriptions enqueue nothing.
 func (s *subscription) sendLocked(frame []byte) bool {
-	if s.retired { // the retirement notice was the last frame
+	if s.dropped || s.retired { // closed or overflowing, its queue is abandoned
 		return false
 	}
 	select {
 	case s.q <- frame:
 		return false
 	default:
-		if !s.dropped {
-			s.dropped = true
-			return true
-		}
-		return false
+		s.dropped = true
+		return true
 	}
 }
 
@@ -259,7 +256,15 @@ func (s *subscription) fireDrop() {
 // are abandoned, clients reconcile from their next init.
 func (s *subscription) close() {
 	s.mu.Lock()
-	s.dropped = true
+	s.dropped = true // nothing enqueues past here, the drain below is final
+drain:
+	for {
+		select {
+		case <-s.q:
+		default:
+			break drain
+		}
+	}
 	s.mu.Unlock()
 	s.closeOnce.Do(func() { close(s.closed) })
 }
@@ -271,6 +276,11 @@ func (s *subscription) forward() {
 		case <-s.closed:
 			return
 		case frame := <-s.q:
+			select { // closure outranks queued data, an abandoned frame never delivers
+			case <-s.closed:
+				return
+			default:
+			}
 			s.deliver(frame)
 		}
 	}

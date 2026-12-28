@@ -29,6 +29,42 @@ func newTestSub(t *testing.T, sessionID string) (*subscription, <-chan []byte, *
 	return sub, out, dropped
 }
 
+// gatedSub parks a subscription's forwarder inside deliver, so frames behind
+// the first back up in the queue instead of delivering.
+type gatedSub struct {
+	sub     *subscription
+	out     chan []byte
+	dropped *bool
+	pinned  chan struct{} // signaled once a delivery parks in deliver
+	gate    chan struct{} // closed to release the parked delivery
+}
+
+func newGatedSub(t *testing.T) gatedSub {
+	t.Helper()
+	g := gatedSub{
+		out:     make(chan []byte, 8),
+		dropped: new(bool),
+		pinned:  make(chan struct{}, 1),
+		gate:    make(chan struct{}),
+	}
+	g.sub = &subscription{
+		sessionID: "s1",
+		q:         make(chan []byte, subQueue),
+		closed:    make(chan struct{}),
+		deliver: func(b []byte) {
+			select {
+			case g.pinned <- struct{}{}:
+			default:
+			}
+			<-g.gate
+			g.out <- b
+		},
+		onDrop: func() { *g.dropped = true },
+	}
+	go g.sub.forward()
+	return g
+}
+
 func BenchmarkHubFanout(b *testing.B) {
 	for _, viewers := range []int{1, 16, 64} {
 		b.Run(fmt.Sprintf("viewers-%d", viewers), func(b *testing.B) {
@@ -248,6 +284,49 @@ func TestHub(t *testing.T) {
 		require.False(t, sub.greet(mustJSON(InitFrame{Type: FrameInit, SessionID: "s1"}), nil))
 		assert.Equal(t, FrameInit, readFrame(t, out).env.Type)
 		assert.Nil(t, pollFrame(out))
+	})
+
+	t.Run("close_abandons_queued_frames", func(t *testing.T) {
+		g := newGatedSub(t)
+
+		inFlight := []byte(`{"frame":"in flight"}`)
+		g.sub.publishFrame(inFlight)
+		<-g.pinned         // parked inside deliver, already past its closure check
+		for i := range 3 { // queue behind the parked frame
+			g.sub.publishFrame([]byte(fmt.Sprintf(`{"queued":%d}`, i)))
+		}
+
+		g.sub.close()
+		g.sub.close()               // idempotent, no double channel close
+		assert.Empty(t, g.sub.q)    // the queue drained, not just stopped delivering
+		assert.False(t, *g.dropped) // closing is quiet, no drop signal
+
+		close(g.gate)
+		require.Equal(t, inFlight, <-g.out) // the frame already handed off completes
+
+		// every later publish refuses, nothing may follow a closed subscription
+		g.sub.publishFrame([]byte(`{"late":true}`))
+		require.Never(t, func() bool { return pollFrame(g.out) != nil },
+			2*coalesceWindow, time.Millisecond)
+	})
+
+	t.Run("forward_honors_closure_over_queue", func(t *testing.T) {
+		g := newGatedSub(t)
+
+		inFlight := []byte(`{"frame":"in flight"}`)
+		g.sub.publishFrame(inFlight)
+		<-g.pinned
+		for i := range 4 { // queue behind the parked frame
+			g.sub.publishFrame([]byte(fmt.Sprintf(`{"stale":%d}`, i)))
+		}
+		// close the channel directly, close() would drain the queue first
+		g.sub.closeOnce.Do(func() { close(g.sub.closed) })
+
+		close(g.gate)
+		require.Equal(t, inFlight, <-g.out) // the parked frame completes
+
+		require.Never(t, func() bool { return pollFrame(g.out) != nil },
+			2*coalesceWindow, time.Millisecond)
 	})
 }
 

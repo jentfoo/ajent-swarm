@@ -886,14 +886,13 @@ func (m *Manager) Sessions() []Status {
 		kept++
 	}
 	out := append(alive, ended[:kept]...)
-	for _, fold := range m.chainFolds() {
-		for i := range out {
-			if out[i].SessionID == fold.sessionID {
-				foldChainFacts(&out[i].digestFacts, fold)
-			}
+	// folds key by session, so every row pays one lookup
+	chainFolds := m.chainFolds()
+	for i := range out {
+		if fold, ok := chainFolds[out[i].SessionID]; ok {
+			foldChainFacts(&out[i].digestFacts, fold)
 		}
 	}
-	// folds key by session, so every row pays one lookup
 	groupFolds := m.groupFolds()
 	for i := range out {
 		if fold, ok := groupFolds[out[i].SessionID]; ok {
@@ -975,10 +974,8 @@ func (m *Manager) Attention() []Attention {
 	out := make([]Attention, 0, len(statuses))
 	for i, st := range statuses {
 		row := deriveAttention(st, facts[i])
-		for _, fold := range folds {
-			if fold.sessionID == st.SessionID {
-				foldChainFacts(&row.digestFacts, fold)
-			}
+		if fold, ok := folds[st.SessionID]; ok {
+			foldChainFacts(&row.digestFacts, fold)
 		}
 		if fold, ok := groupFolds[st.SessionID]; ok {
 			foldGroupFacts(&row.digestFacts, fold)

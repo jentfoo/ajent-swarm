@@ -727,69 +727,160 @@ func (m *Manager) watchRetention(ctx context.Context) {
 	}
 }
 
-// chainFolds derives every session's chain facts in one lock hold, names
+// chainFold is one session's merged chain facts for the digest, names
 // resolved on the client so reasons agree across devices. A session can hold
-// both roles at once, the application is additive and one field per role
-// keeps both links addressable.
+// both roles at once, one field per role keeps both links addressable.
 type chainFold struct {
-	sessionID  string
-	inbound    string // parent session id delivering into sessionID
-	inboundID  string // that link's chain id
-	outbound   string // child session id sessionID feeds
-	outboundID string // that link's chain id
-	failure    string // fresh failure cause, both endpoints carry it
-	held       bool   // the outbound chain waits out sessionID's failed turn
+	inbound       string // parent session id delivering into the session
+	inboundID     string // that link's chain id
+	inboundFailed bool   // that inbound link failed inside its notice window
+	outbound      string // child session id the session feeds
+	outboundID    string // that link's chain id
+	failure       string // fresh failure cause, both endpoints carry it
+	held          bool   // an outbound chain waits out the session's failed turn
 }
 
-func (m *Manager) chainFolds() []chainFold {
+// chainClaim is one chain's claim on a session's fold slot, ranked against
+// the sibling claims other chains hold on the same session.
+type chainClaim struct {
+	sessionID string // the session the fold lands on
+	otherID   string // the far endpoint's session id
+	chainID   string
+	inbound   bool   // the link delivers into sessionID, else sessionID feeds it
+	failed    bool   // the link failed inside its notice window
+	reason    string // the failure cause, empty while the link lives
+	held      bool   // the outbound link waits out sessionID's failed turn
+	at        int64  // the chain's last update, unix ms, ranks fresh failures
+	seq       uint64 // registry order, ranks live links and breaks ties
+}
+
+// outranks reports whether c takes the slot ahead of o: a fresh failure
+// outranks a live link, a fresher failure outranks an older one, and registry
+// order breaks the rest, so no fold depends on the registry's map order.
+func (c chainClaim) outranks(o chainClaim) bool {
+	if c.failed != o.failed {
+		return c.failed
+	}
+	if c.failed && c.at != o.at {
+		return c.at > o.at
+	}
+	return c.seq < o.seq
+}
+
+// chainFoldAccum merges one session's claims into its digest fold.
+type chainFoldAccum struct {
+	inbound  *chainClaim // the link this session waits behind
+	outbound *chainClaim // the link this session feeds
+	held     bool        // an outbound chain waits out this session's failed turn
+}
+
+// claim folds one claim onto its slot. The hold adds across every outbound
+// claim, so an unheld link never clears a real hold.
+func (a *chainFoldAccum) claim(c chainClaim) {
+	if c.inbound {
+		if a.inbound == nil || c.outranks(*a.inbound) {
+			a.inbound = &c
+		}
+	} else {
+		if a.outbound == nil || c.outranks(*a.outbound) {
+			a.outbound = &c
+		}
+	}
+	a.held = a.held || c.held
+}
+
+// fold renders the merged facts. The failure line rides the inbound link when
+// that one failed, else the outbound link's, so a row's failure always
+// describes a link the row names.
+func (a *chainFoldAccum) fold() chainFold {
+	f := chainFold{held: a.held}
+	if c := a.inbound; c != nil {
+		f.inbound, f.inboundID, f.inboundFailed = c.otherID, c.chainID, c.failed
+		f.failure = c.reason
+	}
+	if c := a.outbound; c != nil {
+		f.outbound, f.outboundID = c.otherID, c.chainID
+		if f.failure == "" {
+			f.failure = c.reason
+		}
+	}
+	return f
+}
+
+// chainFoldAccums merges the chains touching each session into one fold.
+type chainFoldAccums map[string]*chainFoldAccum
+
+// forSession returns one session's accumulator, creating it on first claim.
+func (as chainFoldAccums) forSession(sessionID string) *chainFoldAccum {
+	a, ok := as[sessionID]
+	if !ok {
+		a = &chainFoldAccum{}
+		as[sessionID] = a
+	}
+	return a
+}
+
+// chainFolds derives every session's merged chain facts in one lock hold, so
+// a live link never hides a fresh failure or a real hold from another chain
+// touching the same session.
+func (m *Manager) chainFolds() map[string]chainFold {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var out []chainFold
 	now := time.Now()
+	accs := chainFoldAccums{}
 	for _, run := range m.chains {
 		ch := run.ch
-		switch {
-		case chainLive(ch.State):
-			parent := chainFold{sessionID: ch.ParentID, outbound: ch.ChildID, outboundID: ch.ID}
-			// the parent's own failed turn holds its link, the digest names the
-			// wait so the handoff never reads as imminent
-			if chainWaitsOnParent(ch.State) {
-				if st := m.liveStatusLocked(ch.ParentID); st != nil && turnFailed(st) {
-					parent.held = true
-				}
+		live := chainLive(ch.State)
+		// only a failure inside its notice window folds, a quiet landing never
+		// reads as one
+		fresh := ch.State == ChainFailed &&
+			now.Sub(time.UnixMilli(ch.UpdatedAt)) < chainFailedNotice
+		if !live && !fresh {
+			continue
+		}
+		// the parent's own failed turn holds its link, the digest names the
+		// wait so the handoff never reads as imminent
+		var held bool
+		if live && chainWaitsOnParent(ch.State) {
+			if st := m.liveStatusLocked(ch.ParentID); st != nil && turnFailed(st) {
+				held = true
 			}
-			out = append(out,
-				chainFold{sessionID: ch.ChildID, inbound: ch.ParentID, inboundID: ch.ID},
-				parent,
-			)
-		case ch.State == ChainFailed && now.Sub(time.UnixMilli(ch.UpdatedAt)) < chainFailedNotice:
+		}
+		child := chainClaim{sessionID: ch.ChildID, otherID: ch.ParentID, chainID: ch.ID,
+			inbound: true, at: ch.UpdatedAt, seq: run.seq}
+		parent := chainClaim{sessionID: ch.ParentID, otherID: ch.ChildID, chainID: ch.ID,
+			at: ch.UpdatedAt, seq: run.seq, held: held}
+		if fresh {
 			// both endpoints carry the failure: an exited child keeps no digest
 			// row of its own, the parent's row still surfaces the loss
-			out = append(out,
-				chainFold{sessionID: ch.ChildID, inbound: ch.ParentID,
-					inboundID: ch.ID, failure: ch.Reason},
-				chainFold{sessionID: ch.ParentID, outbound: ch.ChildID,
-					outboundID: ch.ID, failure: ch.Reason})
+			child.failed, child.reason = true, ch.Reason
+			parent.failed, parent.reason = true, ch.Reason
 		}
+		accs.forSession(child.sessionID).claim(child)
+		accs.forSession(parent.sessionID).claim(parent)
+	}
+	out := make(map[string]chainFold, len(accs))
+	for id, a := range accs {
+		out[id] = a.fold()
 	}
 	return out
 }
 
-// foldChainFacts applies one fold onto a digest row. Chain facts are ids and
-// one optional failure line, additive beside the row's own kind and reason
-// so dialogs and turns keep their copy.
+// foldChainFacts applies one session's merged fold onto a digest row. Chain
+// facts are ids and one optional failure line, additive beside the row's own
+// kind and reason so dialogs and turns keep their copy.
 func foldChainFacts(f *digestFacts, fold chainFold) {
 	if fold.inbound != "" {
 		f.ChainedOn = fold.inbound
 		f.ChainedOnID = fold.inboundID
-		f.ChainedOnFailed = fold.failure != ""
+		f.ChainedOnFailed = fold.inboundFailed
 	}
 	if fold.outbound != "" {
 		f.DeliveringTo = fold.outbound
 		f.DeliveringID = fold.outboundID
-		f.ChainHold = fold.held
 	}
 	f.ChainFailure = fold.failure
+	f.ChainHold = fold.held
 }
 
 // chainWaitsOnParent reports whether a live link still gates on its parent's

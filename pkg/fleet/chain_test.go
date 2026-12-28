@@ -1405,7 +1405,6 @@ func TestChainFoldUnit(t *testing.T) {
 	t.Parallel()
 
 	t.Run("inbound_fold_keeps_the_row_reason", func(t *testing.T) {
-		t.Parallel()
 		row := Attention{digestFacts: digestFacts{SessionID: "01C"}, Kind: AttentionAwaiting,
 			Reason: "waiting for a prompt"}
 		foldChainFacts(&row.digestFacts, chainFold{inbound: "01P", inboundID: "chn_1"})
@@ -1415,7 +1414,6 @@ func TestChainFoldUnit(t *testing.T) {
 	})
 
 	t.Run("busy_row_keeps_its_kind", func(t *testing.T) {
-		t.Parallel()
 		row := Attention{digestFacts: digestFacts{SessionID: "01C"}, Kind: AttentionWorking,
 			Reason: "compiling"}
 		foldChainFacts(&row.digestFacts, chainFold{inbound: "01P", inboundID: "chn_1"})
@@ -1424,7 +1422,6 @@ func TestChainFoldUnit(t *testing.T) {
 	})
 
 	t.Run("delivering_fold_names_the_child", func(t *testing.T) {
-		t.Parallel()
 		row := Attention{digestFacts: digestFacts{SessionID: "01P"}, Kind: AttentionWorking}
 		foldChainFacts(&row.digestFacts, chainFold{outbound: "01C", outboundID: "chn_1"})
 		assert.Equal(t, "01C", row.DeliveringTo)
@@ -1433,10 +1430,9 @@ func TestChainFoldUnit(t *testing.T) {
 	})
 
 	t.Run("failure_fold_carries_the_cause_on_both_roles", func(t *testing.T) {
-		t.Parallel()
 		child := Attention{digestFacts: digestFacts{SessionID: "01C"}, Kind: AttentionAwaiting}
 		foldChainFacts(&child.digestFacts, chainFold{
-			inbound: "01P", inboundID: "chn_1", failure: "child exited",
+			inbound: "01P", inboundID: "chn_1", inboundFailed: true, failure: "child exited",
 		})
 		parent := Attention{digestFacts: digestFacts{SessionID: "01P"}, Kind: AttentionWorking}
 		foldChainFacts(&parent.digestFacts, chainFold{
@@ -1450,20 +1446,32 @@ func TestChainFoldUnit(t *testing.T) {
 		assert.False(t, parent.ChainedOnFailed)
 	})
 
-	t.Run("failed_outbound_leaves_the_inbound_live", func(t *testing.T) {
-		t.Parallel()
+	t.Run("failed_inbound_names_the_dead_link", func(t *testing.T) {
 		row := Attention{digestFacts: digestFacts{SessionID: "01M"}, Kind: AttentionAwaiting}
-		foldChainFacts(&row.digestFacts, chainFold{inbound: "01A", inboundID: "chn_a"})
 		foldChainFacts(&row.digestFacts, chainFold{
-			outbound: "01Z", outboundID: "chn_z", failure: "child exited",
+			inbound: "01A", inboundID: "chn_a", inboundFailed: true, failure: "parent exited",
+			outbound: "01Z", outboundID: "chn_z",
+		})
+		assert.Equal(t, "01A", row.ChainedOn)
+		assert.True(t, row.ChainedOnFailed)
+		assert.Equal(t, "parent exited", row.ChainFailure)
+		assert.Equal(t, "01Z", row.DeliveringTo)
+	})
+
+	t.Run("failed_outbound_leaves_the_inbound_live", func(t *testing.T) {
+		row := Attention{digestFacts: digestFacts{SessionID: "01M"}, Kind: AttentionAwaiting}
+		foldChainFacts(&row.digestFacts, chainFold{
+			inbound: "01A", inboundID: "chn_a",
+			outbound: "01Z", outboundID: "chn_z",
+			failure: "child exited",
 		})
 		assert.Equal(t, "01A", row.ChainedOn)
 		assert.False(t, row.ChainedOnFailed)
+		assert.Equal(t, "01Z", row.DeliveringTo)
 		assert.Equal(t, "child exited", row.ChainFailure)
 	})
 
 	t.Run("held_fold_marks_only_the_parent", func(t *testing.T) {
-		t.Parallel()
 		parent := Attention{digestFacts: digestFacts{SessionID: "01P"}, Kind: AttentionNeedsReview}
 		foldChainFacts(&parent.digestFacts, chainFold{outbound: "01C", outboundID: "chn_1", held: true})
 		assert.Equal(t, "01C", parent.DeliveringTo)
@@ -1474,14 +1482,163 @@ func TestChainFoldUnit(t *testing.T) {
 	})
 
 	t.Run("dual_role_folds_stack", func(t *testing.T) {
-		t.Parallel()
 		row := Attention{digestFacts: digestFacts{SessionID: "01M"}, Kind: AttentionAwaiting}
-		foldChainFacts(&row.digestFacts, chainFold{inbound: "01A", inboundID: "chn_a"})
-		foldChainFacts(&row.digestFacts, chainFold{outbound: "01Z", outboundID: "chn_z"})
+		foldChainFacts(&row.digestFacts, chainFold{
+			inbound: "01A", inboundID: "chn_a",
+			outbound: "01Z", outboundID: "chn_z",
+		})
 		assert.Equal(t, "01A", row.ChainedOn)
 		assert.Equal(t, "chn_a", row.ChainedOnID)
 		assert.Equal(t, "01Z", row.DeliveringTo)
 		assert.Equal(t, "chn_z", row.DeliveringID)
+	})
+}
+
+func TestChainFolds(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UnixMilli()
+	stale := now - 2*chainFailedNotice.Milliseconds()
+
+	// registry builds a manager holding synthetic chain runs
+	registry := func(t *testing.T, runs ...chainRun) *Manager {
+		t.Helper()
+		m := New(Options{Log: testLogger()})
+		for i := range runs {
+			m.chains[runs[i].ch.ID] = &runs[i]
+		}
+		return m
+	}
+	// failedTurn registers an actor whose last turn failed, the fact a live
+	// link's hold reads
+	failedTurn := func(m *Manager, sessionID string) {
+		a := &sessionActor{key: actorKey{sessionID: sessionID, token: "t"}}
+		a.status.Store(&Status{
+			digestFacts: digestFacts{SessionID: sessionID, LastStopErr: "provider 500"},
+			served:      true,
+			State:       ChildOnline,
+		})
+		m.actors[a.key] = a
+	}
+
+	t.Run("folds_live_chain_both_endpoints", func(t *testing.T) {
+		m := registry(t, chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C",
+			State: ChainWaiting, UpdatedAt: now}})
+		assert.Equal(t, map[string]chainFold{
+			"01C": {inbound: "01P", inboundID: "chn_1"},
+			"01P": {outbound: "01C", outboundID: "chn_1"},
+		}, m.chainFolds())
+	})
+
+	t.Run("folds_fresh_failure_both_endpoints", func(t *testing.T) {
+		m := registry(t, chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C",
+			State: ChainFailed, Reason: "child exited", UpdatedAt: now}})
+		assert.Equal(t, map[string]chainFold{
+			"01C": {inbound: "01P", inboundID: "chn_1", inboundFailed: true, failure: "child exited"},
+			"01P": {outbound: "01C", outboundID: "chn_1", failure: "child exited"},
+		}, m.chainFolds())
+	})
+
+	t.Run("stale_and_quiet_stay_quiet", func(t *testing.T) {
+		m := registry(t,
+			chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C",
+				State: ChainFailed, Reason: "child exited", UpdatedAt: stale}},
+			chainRun{seq: 2, ch: Chain{ID: "chn_2", ParentID: "01P", ChildID: "01D",
+				State: ChainCanceled, UpdatedAt: now}},
+			chainRun{seq: 3, ch: Chain{ID: "chn_3", ParentID: "01P", ChildID: "01E",
+				State: ChainDone, UpdatedAt: now}},
+		)
+		assert.Empty(t, m.chainFolds())
+	})
+
+	t.Run("failed_link_wins_the_slot", func(t *testing.T) {
+		m := registry(t,
+			chainRun{seq: 1, ch: Chain{ID: "chn_live", ParentID: "01P2", ChildID: "01C",
+				State: ChainWaiting, UpdatedAt: now}},
+			chainRun{seq: 2, ch: Chain{ID: "chn_dead", ParentID: "01P1", ChildID: "01C",
+				State: ChainFailed, Reason: "parent exited", UpdatedAt: now}},
+		)
+		assert.Equal(t, chainFold{inbound: "01P1", inboundID: "chn_dead",
+			inboundFailed: true, failure: "parent exited"}, m.chainFolds()["01C"])
+	})
+
+	t.Run("freshest_failure_wins", func(t *testing.T) {
+		m := registry(t,
+			chainRun{seq: 1, ch: Chain{ID: "chn_old", ParentID: "01P1", ChildID: "01C",
+				State: ChainFailed, Reason: "parent exited", UpdatedAt: now - 30_000}},
+			chainRun{seq: 2, ch: Chain{ID: "chn_new", ParentID: "01P2", ChildID: "01C",
+				State: ChainFailed, Reason: "child exited", UpdatedAt: now}},
+		)
+		assert.Equal(t, chainFold{inbound: "01P2", inboundID: "chn_new",
+			inboundFailed: true, failure: "child exited"}, m.chainFolds()["01C"])
+	})
+
+	t.Run("oldest_sibling_names_the_slot", func(t *testing.T) {
+		// registry order shuffled, seq decides
+		m := registry(t,
+			chainRun{seq: 2, ch: Chain{ID: "chn_2", ParentID: "01P", ChildID: "01C2",
+				State: ChainWaiting, UpdatedAt: now}},
+			chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C1",
+				State: ChainWaiting, UpdatedAt: now}},
+		)
+		assert.Equal(t, chainFold{outbound: "01C1", outboundID: "chn_1"}, m.chainFolds()["01P"])
+	})
+
+	t.Run("hold_adds_across_siblings", func(t *testing.T) {
+		m := registry(t,
+			chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C1",
+				State: ChainWaiting, UpdatedAt: now}},
+			chainRun{seq: 2, ch: Chain{ID: "chn_2", ParentID: "01P", ChildID: "01C2",
+				State: ChainWaiting, UpdatedAt: now}},
+		)
+		failedTurn(m, "01P")
+		assert.Equal(t, chainFold{outbound: "01C1", outboundID: "chn_1", held: true},
+			m.chainFolds()["01P"])
+	})
+
+	t.Run("unheld_sibling_keeps_the_hold", func(t *testing.T) {
+		m := registry(t,
+			chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C1",
+				State: ChainWaiting, UpdatedAt: now}},
+			chainRun{seq: 2, ch: Chain{ID: "chn_2", ParentID: "01P", ChildID: "01C2",
+				State: ChainDelivering, UpdatedAt: now}}, // past its gate, never held
+		)
+		failedTurn(m, "01P")
+		assert.Equal(t, chainFold{outbound: "01C1", outboundID: "chn_1", held: true},
+			m.chainFolds()["01P"])
+	})
+
+	t.Run("clean_turn_carries_no_hold", func(t *testing.T) {
+		m := registry(t, chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C",
+			State: ChainWaiting, UpdatedAt: now}})
+		assert.Equal(t, chainFold{outbound: "01C", outboundID: "chn_1"}, m.chainFolds()["01P"])
+	})
+
+	t.Run("failure_prefers_the_inbound_link", func(t *testing.T) {
+		m := registry(t,
+			chainRun{seq: 1, ch: Chain{ID: "chn_in", ParentID: "01A", ChildID: "01M",
+				State: ChainFailed, Reason: "parent exited", UpdatedAt: now}},
+			chainRun{seq: 2, ch: Chain{ID: "chn_out", ParentID: "01M", ChildID: "01Z",
+				State: ChainFailed, Reason: "child exited", UpdatedAt: now + 1}},
+		)
+		// the fresher outbound failure yields to the inbound one the row names
+		assert.Equal(t, chainFold{
+			inbound: "01A", inboundID: "chn_in", inboundFailed: true, failure: "parent exited",
+			outbound: "01Z", outboundID: "chn_out",
+		}, m.chainFolds()["01M"])
+	})
+
+	t.Run("dual_roles_stack", func(t *testing.T) {
+		m := registry(t,
+			chainRun{seq: 1, ch: Chain{ID: "chn_a", ParentID: "01A", ChildID: "01M",
+				State: ChainWaiting, UpdatedAt: now}},
+			chainRun{seq: 2, ch: Chain{ID: "chn_z", ParentID: "01M", ChildID: "01Z",
+				State: ChainDelivering, UpdatedAt: now}},
+		)
+		assert.Equal(t, chainFold{
+			inbound: "01A", inboundID: "chn_a",
+			outbound: "01Z", outboundID: "chn_z",
+		}, m.chainFolds()["01M"])
 	})
 }
 

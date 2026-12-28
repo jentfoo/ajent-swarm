@@ -909,16 +909,27 @@ type Attention struct {
 	Since  int64  `json:"since,omitempty"` // unix milliseconds
 }
 
+// servingActors snapshots every actor whose session still serves, the
+// per-instance feeds' enumeration: twin instances each appear.
+func (m *Manager) servingActors() []*sessionActor {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]*sessionActor, 0, len(m.actors))
+	for _, a := range m.actors {
+		if st := a.status.Load(); st.serving() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // servingStatuses snapshots the listing row of every actor whose session
 // still serves, the best-effort listing feeds filter on it.
 func (m *Manager) servingStatuses() []*Status {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]*Status, 0, len(m.actors))
-	for _, a := range m.actors {
-		if st := a.status.Load(); st.serving() {
-			out = append(out, st)
-		}
+	actors := m.servingActors()
+	out := make([]*Status, 0, len(actors))
+	for _, a := range actors {
+		out = append(out, a.status.Load())
 	}
 	return out
 }

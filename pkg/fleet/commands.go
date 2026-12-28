@@ -519,6 +519,12 @@ func (m *Manager) Snapshot(ctx context.Context, sessionID string) (StampedState,
 	if a == nil {
 		return StampedState{}, ErrUnknownSession
 	}
+	return m.actorSnapshot(ctx, a)
+}
+
+// actorSnapshot reads one actor's own reconciled state, whatever twins share
+// its session id: per-instance feeds route by actor, never by session.
+func (m *Manager) actorSnapshot(ctx context.Context, a *sessionActor) (StampedState, error) {
 	res, err := mailboxCommand(ctx, a, func(reply chan snapshotReply) actorMsg {
 		return msgSnapshot{reply: reply}
 	})
@@ -535,6 +541,12 @@ func (m *Manager) Models(ctx context.Context, sessionID string) (ctl.ModelsData,
 	if a == nil {
 		return ctl.ModelsData{}, ErrUnknownSession
 	}
+	return m.actorModels(ctx, a)
+}
+
+// actorModels lists one actor's own model registry, whatever twins share its
+// session id.
+func (m *Manager) actorModels(ctx context.Context, a *sessionActor) (ctl.ModelsData, error) {
 	res, err := mailboxCommand(ctx, a, func(reply chan cmdModels) actorMsg {
 		return msgSnapshotModels{reply: reply}
 	})

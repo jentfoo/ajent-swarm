@@ -454,9 +454,10 @@ func (s *apiServer) handleAttentionAck(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleModels serves the models listing: one row per live session whose
-// current model comes from its snapshot. Switching goes through POST /model
-// against the same registry models.get lists.
+// handleModels serves the models listing: one row per live instance whose
+// current model comes from its own snapshot, pid telling twin instances that
+// share a session id apart. Switching goes through POST /model against the
+// same registry models.get lists.
 func (s *apiServer) handleModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, orEmptySlice(s.fleet.ModelRows(r.Context())))
 }

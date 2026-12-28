@@ -117,13 +117,13 @@ func (s *apiServer) handleAutoGroupResume(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// handleModelOptions serves the union of every live session's model registry:
-// the choices swarm-level model pickers offer.
+// handleModelOptions serves the union of every live instance's model
+// registry: the choices swarm-level model pickers offer.
 func (s *apiServer) handleModelOptions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, orEmptySlice(s.fleet.ModelOptions(r.Context())))
 }
 
-// handleToolOptions serves the union of every live session's /tools rows:
+// handleToolOptions serves the union of every live instance's /tools rows:
 // the best-effort suggestion list job editors offer for a custom tool set.
 func (s *apiServer) handleToolOptions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, orEmptySlice(s.fleet.ToolOptions(r.Context())))

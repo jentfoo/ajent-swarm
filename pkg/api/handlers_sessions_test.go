@@ -861,7 +861,31 @@ func TestSessionHandlers(t *testing.T) {
 			require.Equal(t, http.StatusOK, code)
 			require.Len(t, rows, 1)
 			assert.Equal(t, f.SessionID(), rows[0].SessionID)
+			assert.Equal(t, os.Getpid(), rows[0].PID) // the serving instance rides along
 			assert.Equal(t, "z/small", rows[0].Current.Key)
+		})
+
+		t.Run("twins_list_one_row_each", func(t *testing.T) {
+			h := newSessionAPI(t)
+			id := "01MODELSTWINS0000000"
+			older := h.newStub(id, fleettest.Options{Token: "tok-oldest", PID: 6601, Transcript: "model-twin-a.jsonl"})
+			older.SetSnapshot(ctl.State{Model: ctl.ModelState{Key: "z/small"}})
+			newer := h.newStub(id, fleettest.Options{Token: "tok-newest", PID: 6602, Transcript: "model-twin-b.jsonl"})
+			newer.SetSnapshot(ctl.State{Model: ctl.ModelState{Key: "a/big"}})
+			h.serve(older)
+			h.serve(newer) // may return on the first twin's row, twins share the id
+
+			var rows []fleet.ModelRow
+			require.Eventually(h.t, func() bool {
+				_, r := get[[]fleet.ModelRow](h, "/api/models")
+				rows = r
+				return len(rows) == 2
+			}, 2*time.Second, 5*time.Millisecond)
+			assert.Equal(t, id, rows[0].SessionID)
+			assert.Equal(t, id, rows[1].SessionID)
+			assert.Less(t, rows[0].PID, rows[1].PID) // the pid keeps twin rows apart
+			assert.Equal(t, "z/small", rows[0].Current.Key)
+			assert.Equal(t, "a/big", rows[1].Current.Key)
 		})
 	})
 

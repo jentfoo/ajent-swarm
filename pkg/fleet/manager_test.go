@@ -193,6 +193,37 @@ func waitForState(t *testing.T, m *Manager, sessionID, state string) {
 		return false
 	}, 2*time.Second, testPoll)
 }
+
+// twinStubs binds two stub instances serving one session id, each with its
+// own token, pid and transcript, without publishing them yet.
+func twinStubs(t *testing.T, home, id, transcriptA, transcriptB string) (*fleettest.Stub, *fleettest.Stub) {
+	t.Helper()
+	older := fleettest.New(t, home, fleettest.Options{
+		SessionID: id, Token: "tok-oldest", PID: 6501, Transcript: transcriptA,
+	})
+	newer := fleettest.New(t, home, fleettest.Options{
+		SessionID: id, Token: "tok-newest", PID: 6502, Transcript: transcriptB,
+	})
+	return older, newer
+}
+
+// publishTwins writes both twins' registry records and waits for the fleet to
+// serve both online: twin instances attach on their own passes.
+func publishTwins(t *testing.T, m *Manager, older, newer *fleettest.Stub) {
+	t.Helper()
+	older.WriteRegistry(t, os.Getpid(), time.Now())
+	newer.WriteRegistry(t, os.Getpid(), time.Now().Add(time.Second))
+	require.Eventually(t, func() bool {
+		online := 0
+		for _, st := range m.Sessions() {
+			if st.SessionID == older.SessionID() && st.State == ChildOnline {
+				online++
+			}
+		}
+		return online == 2
+	}, 2*time.Second, testPoll)
+}
+
 func TestManager(t *testing.T) {
 	t.Parallel()
 	t.Run("attaches_and_serves_init", func(t *testing.T) {

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 
 	"github.com/jentfoo/ajent/pkg/paths"
 )
@@ -49,15 +48,11 @@ func (l *instanceLock) Close() error {
 // string when there is nothing readable to name. Only the default pid file
 // location inside dir is consulted.
 func holderDescription(dir string) string {
-	data, err := os.ReadFile(filepath.Join(dir, pidFileName))
+	entry, err := readPidFile(filepath.Join(dir, pidFileName))
 	if err != nil {
 		return ""
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return ""
-	}
-	return fmt.Sprintf(" (pid %d)", pid)
+	return fmt.Sprintf(" (pid %d)", entry.pid)
 }
 
 // ensureStateDir creates the state directory when missing and tightens its
@@ -100,13 +95,18 @@ func tightenDir(dir string) string {
 	return found + "; tightened to 0700"
 }
 
-// writePidfile records this process' pid atomically, replacing any stale file
-// left behind by a killed instance.
+// writePidfile records this process' pid and start identity atomically,
+// replacing any stale file left behind by a killed instance. The identity is
+// best-effort: a platform without support records the pid alone.
 func writePidfile(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), paths.DirPerm); err != nil {
 		return fmt.Errorf("create pid file directory: %w", err)
 	}
-	content := []byte(strconv.Itoa(os.Getpid()) + "\n")
+	pid := strconv.Itoa(os.Getpid())
+	content := []byte(pid + "\n")
+	if identity, err := processIdentity(os.Getpid()); err == nil && identity != "" {
+		content = []byte(pid + " " + identity + "\n")
+	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {

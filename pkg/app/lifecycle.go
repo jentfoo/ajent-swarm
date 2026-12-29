@@ -1,13 +1,9 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -22,8 +18,10 @@ var (
 )
 
 // Stop terminates the service instance named by the pid file: SIGTERM first,
-// SIGKILL when the graceful window passes. A stale pid file is cleaned up and
-// stopping an already-stopped instance succeeds.
+// SIGKILL when the graceful window passes. The recorded process identity is
+// verified before any signal, so a stale pid file is cleaned up and a
+// recycled pid is never signaled. Stopping an already-stopped instance
+// succeeds.
 func Stop(stateDir, pidfile string, stdout, stderr io.Writer) int {
 	path, err := resolvePidPath(stateDir, pidfile)
 	if err != nil {
@@ -31,39 +29,40 @@ func Stop(stateDir, pidfile string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	pid, err := readPidFile(path)
+	entry, err := readPidFile(path)
 	if err != nil {
 		_, _ = fmt.Fprintln(stdout, "ajent-swarm is not running")
 		return 0
 	}
-	if !pidAlive(pid) {
+	if !entry.matches() {
 		removePidfile(path)
-		_, _ = fmt.Fprintf(stdout, "ajent-swarm is not running (stale pid file removed, pid %d)\n", pid)
+		_, _ = fmt.Fprintf(stdout, "ajent-swarm is not running (stale pid file removed, pid %d)\n", entry.pid)
 		return 0
 	}
 
-	if err = signalPid(pid, syscall.SIGTERM); err != nil {
-		_, _ = fmt.Fprintf(stderr, "ajent-swarm: signal pid %d: %v\n", pid, err)
+	if err = signalPid(entry.pid, syscall.SIGTERM); err != nil {
+		_, _ = fmt.Fprintf(stderr, "ajent-swarm: signal pid %d: %v\n", entry.pid, err)
 		return 1
 	}
-	if waitGone(pid, stopTermWait) {
+	if waitGone(entry, stopTermWait) {
 		removePidfile(path) // the service usually removed it itself on the way out
-		_, _ = fmt.Fprintf(stdout, "ajent-swarm stopped (pid %d)\n", pid)
+		_, _ = fmt.Fprintf(stdout, "ajent-swarm stopped (pid %d)\n", entry.pid)
 		return 0
 	}
 
-	_ = signalPid(pid, syscall.SIGKILL)
-	if waitGone(pid, stopKillWait) {
+	_ = signalPid(entry.pid, syscall.SIGKILL)
+	if waitGone(entry, stopKillWait) {
 		removePidfile(path) // SIGKILL leaves the file behind
-		_, _ = fmt.Fprintf(stdout, "ajent-swarm stopped (pid %d, forced)\n", pid)
+		_, _ = fmt.Fprintf(stdout, "ajent-swarm stopped (pid %d, forced)\n", entry.pid)
 		return 0
 	}
-	_, _ = fmt.Fprintf(stderr, "ajent-swarm: pid %d did not exit; see %s\n", pid, path)
+	_, _ = fmt.Fprintf(stderr, "ajent-swarm: pid %d did not exit; see %s\n", entry.pid, path)
 	return 1
 }
 
-// Status reports whether the pid file names a live instance. The exit code is
-// the answer: 0 when running, 1 when stopped.
+// Status reports whether the pid file names the live service instance. The
+// exit code is the answer: 0 when running, 1 when stopped. A pid recycled by
+// another process reads as stopped.
 func Status(stateDir, pidfile string, stdout, stderr io.Writer) int {
 	path, err := resolvePidPath(stateDir, pidfile)
 	if err != nil {
@@ -71,16 +70,16 @@ func Status(stateDir, pidfile string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	pid, err := readPidFile(path)
+	entry, err := readPidFile(path)
 	if err != nil {
 		_, _ = fmt.Fprintln(stdout, "ajent-swarm stopped")
 		return 1
 	}
-	if !pidAlive(pid) {
-		_, _ = fmt.Fprintf(stdout, "ajent-swarm stopped (stale pid file, pid %d)\n", pid)
+	if !entry.matches() {
+		_, _ = fmt.Fprintf(stdout, "ajent-swarm stopped (stale pid file, pid %d)\n", entry.pid)
 		return 1
 	}
-	_, _ = fmt.Fprintf(stdout, "ajent-swarm running (pid %d)\n", pid)
+	_, _ = fmt.Fprintf(stdout, "ajent-swarm running (pid %d)\n", entry.pid)
 	return 0
 }
 
@@ -109,28 +108,13 @@ func resolvePidPath(stateDir, pidfile string) (string, error) {
 	return filepath.Join(home, swarmDirName, pidFileName), nil
 }
 
-// readPidFile reads the pid recorded in path, any unreadable or malformed
-// file reports not running.
-func readPidFile(path string) (int, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, err
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || pid <= 0 {
-		return 0, errors.New("malformed pid file")
-	}
-	return pid, nil
-}
-
-// waitGone polls until pid stops answering signal zero or the wait elapses.
-// After a signal was delivered successfully, EPERM means the target died and
-// its pid was reused by another user's process, so only a nil kill reads as
-// alive here.
-func waitGone(pid int, wait time.Duration) bool {
+// waitGone polls until the recorded process is gone or replaced, or the wait
+// elapses. The identity check re-runs each round, so a pid recycled mid-wait
+// reads as gone instead of prolonging the stop or re-targeting the kill.
+func waitGone(entry pidEntry, wait time.Duration) bool {
 	deadline := time.Now().Add(wait)
 	for {
-		if !signalZeroOK(pid) {
+		if !entry.matches() {
 			return true
 		}
 		if time.Now().After(deadline) {

@@ -30,13 +30,6 @@ func signalZero(pid int) error {
 	return syscall.Kill(pid, 0)
 }
 
-// pidAlive reports whether pid names a live process. A pid owned by another
-// user counts as alive, since EPERM still proves one exists.
-func pidAlive(pid int) bool {
-	err := signalZero(pid)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
 // signalZeroOK is true only when signal zero reaches pid unwrapped: an EPERM
 // from a recycled pid owned by another user reads as the original being gone.
 func signalZeroOK(pid int) bool {

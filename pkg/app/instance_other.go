@@ -13,11 +13,6 @@ func signalPid(pid int, sig syscall.Signal) error {
 	return errors.New("process signals require a unix system")
 }
 
-// pidAlive reports no process alive off unix.
-func pidAlive(int) bool {
-	return false
-}
-
 // signalZeroOK reports no process alive off unix.
 func signalZeroOK(int) bool {
 	return false

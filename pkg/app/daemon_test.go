@@ -74,9 +74,9 @@ func TestDaemon(t *testing.T) {
 			_, err := cmd.CombinedOutput()
 			require.NoError(t, err)
 
-			pidData, err := os.ReadFile(filepath.Join(home, swarmDirName, pidFileName))
+			entry, err := readPidFile(filepath.Join(home, swarmDirName, pidFileName))
 			require.NoError(t, err)
-			pid := mustAtoi(t, string(pidData))
+			pid := entry.pid
 			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGTERM) })
 
 			// the child applied the handed-off value: it now logs in over HTTP.
@@ -173,8 +173,8 @@ func TestDaemon(t *testing.T) {
 			}, 10*time.Second, 50*time.Millisecond)
 
 			// the daemon outlives this subtest: cleanup rides the lifecycle level
-			if data, err := os.ReadFile(pidPath); err == nil {
-				pid := mustAtoi(t, string(data))
+			if entry, err := readPidFile(pidPath); err == nil {
+				pid := entry.pid
 				parent.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGTERM) })
 			}
 		})
@@ -239,9 +239,9 @@ func TestDaemon(t *testing.T) {
 			}
 			stopDaemon := func(t *testing.T) {
 				t.Helper()
-				data, err := os.ReadFile(pidPath)
+				entry, err := readPidFile(pidPath)
 				require.NoError(t, err)
-				pid := mustAtoi(t, string(data))
+				pid := entry.pid
 				require.NoError(t, syscall.Kill(pid, syscall.SIGTERM))
 				require.Eventually(t, func() bool { return !processAlive(pid) },
 					15*time.Second, 50*time.Millisecond)
@@ -261,8 +261,8 @@ func TestDaemon(t *testing.T) {
 
 			startDaemon(t)
 			t.Cleanup(func() {
-				if data, err := os.ReadFile(pidPath); err == nil {
-					_ = syscall.Kill(mustAtoi(t, string(data)), syscall.SIGTERM)
+				if entry, err := readPidFile(pidPath); err == nil {
+					_ = syscall.Kill(entry.pid, syscall.SIGTERM)
 				}
 			})
 			// bootstrap answers once, the password then outlives restarts
@@ -320,9 +320,9 @@ func TestDaemon(t *testing.T) {
 		})
 
 		t.Run("sigterm_shuts_down_cleanly", func(t *testing.T) {
-			data, err := os.ReadFile(pidPath)
+			entry, err := readPidFile(pidPath)
 			require.NoError(t, err)
-			pid := mustAtoi(t, string(data))
+			pid := entry.pid
 			require.NoError(t, syscall.Kill(pid, syscall.SIGTERM))
 
 			// no pidfile left behind and the port stops answering

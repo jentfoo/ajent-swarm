@@ -3,8 +3,6 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -78,9 +76,9 @@ func TestWritePidfile(t *testing.T) {
 
 	require.NoError(t, writePidfile(path))
 
-	data, err := os.ReadFile(path)
+	entry, err := readPidFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, os.Getpid(), mustAtoi(t, string(data)))
+	assert.Equal(t, os.Getpid(), entry.pid)
 }
 
 func TestRemovePidfile(t *testing.T) {
@@ -138,12 +136,4 @@ func TestEnsureStateDir(t *testing.T) {
 		require.NoError(t, err)
 		assert.Zero(t, fi.Mode().Perm()&0o077)
 	})
-}
-
-// mustAtoi parses a pid file's decimal content.
-func mustAtoi(t *testing.T, s string) int {
-	t.Helper()
-	n, err := strconv.Atoi(strings.TrimSpace(s))
-	require.NoError(t, err)
-	return n
 }

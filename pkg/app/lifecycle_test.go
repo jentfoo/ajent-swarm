@@ -3,11 +3,13 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,6 +39,8 @@ func TestResolvePidPath(t *testing.T) {
 }
 
 func TestStatus(t *testing.T) {
+	t.Parallel()
+
 	t.Run("without_pidfile_reports_stopped", func(t *testing.T) {
 		dir := t.TempDir()
 		var out, errOut strings.Builder
@@ -56,9 +60,34 @@ func TestStatus(t *testing.T) {
 		assert.Equal(t, 1, code)
 	})
 
-	t.Run("running_and_malformed", func(t *testing.T) {
+	t.Run("recycled_pid_reports_stopped", func(t *testing.T) {
+		cmd := startSleeper(t)
+
+		pidPath := filepath.Join(t.TempDir(), pidFileName)
+		require.NoError(t, os.WriteFile(pidPath,
+			[]byte(strconv.Itoa(cmd.Process.Pid)+" other-incarnation"), 0o600))
+
+		var out strings.Builder
+		code := Status("", pidPath, &out, &strings.Builder{})
+		assert.Equal(t, 1, code)
+		assert.Contains(t, out.String(), "stopped")
+	})
+
+	t.Run("legacy_pidfile_reports_stopped", func(t *testing.T) {
+		// a pid-only file cannot be verified: even naming this very process
+		// must not read as the service running
 		pidPath := filepath.Join(t.TempDir(), pidFileName)
 		require.NoError(t, os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o600))
+
+		var out strings.Builder
+		code := Status("", pidPath, &out, &strings.Builder{})
+		assert.Equal(t, 1, code)
+		assert.Contains(t, out.String(), "stopped")
+	})
+
+	t.Run("running_and_malformed", func(t *testing.T) {
+		pidPath := filepath.Join(t.TempDir(), pidFileName)
+		require.NoError(t, writePidfile(pidPath))
 
 		var out strings.Builder
 		code := Status("", pidPath, &out, &strings.Builder{})
@@ -72,7 +101,7 @@ func TestStatus(t *testing.T) {
 }
 
 func TestStop(t *testing.T) {
-	// not parallel: the terminate case swaps the package stop tunables
+	// not parallel: the stop cases swap the package stop tunables
 
 	t.Run("without_pidfile_reports_not_running", func(t *testing.T) {
 		dir := t.TempDir()
@@ -83,32 +112,30 @@ func TestStop(t *testing.T) {
 	})
 
 	t.Run("terminates_a_running_process", func(t *testing.T) {
-		if _, err := exec.LookPath("sleep"); err != nil {
-			t.Skip("sleep unavailable")
-		}
-		cmd := exec.CommandContext(t.Context(), "sleep", "60")
-		require.NoError(t, cmd.Start())
-		waited := make(chan struct{})
-		go func() { _, _ = cmd.Process.Wait(); close(waited) }()
-		t.Cleanup(func() {
-			_ = cmd.Process.Kill()
-			<-waited
-		})
+		cmd := startSleeper(t)
 
-		// a short wait keeps the test quick
-		prevTerm, prevPoll := stopTermWait, stopPoll
-		stopTermWait, stopPoll = 3*time.Second, 10*time.Millisecond
-		t.Cleanup(func() { stopTermWait, stopPoll = prevTerm, prevPoll })
-
-		pidPath := filepath.Join(t.TempDir(), pidFileName)
-		require.NoError(t, os.WriteFile(pidPath, []byte(strconv.Itoa(cmd.Process.Pid)), 0o600))
+		hastenStop(t, 3*time.Second)
+		pidPath := writeSleeperPidfile(t, cmd)
 
 		var out, errOut strings.Builder
 		code := Stop("", pidPath, &out, &errOut)
 		assert.Equal(t, 0, code)
 		assert.Contains(t, out.String(), "stopped")
-		// Stop reaped the child, so the waiter always closes
-		<-waited
+		assert.NoFileExists(t, pidPath)
+	})
+
+	t.Run("stopped_process_escalates_to_kill", func(t *testing.T) {
+		cmd := startSleeper(t)
+		// a stopped process never acts on SIGTERM, forcing the SIGKILL path
+		require.NoError(t, syscall.Kill(cmd.Process.Pid, syscall.SIGSTOP))
+
+		hastenStop(t, 200*time.Millisecond)
+		pidPath := writeSleeperPidfile(t, cmd)
+
+		var out, errOut strings.Builder
+		code := Stop("", pidPath, &out, &errOut)
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out.String(), "forced")
 		assert.NoFileExists(t, pidPath)
 	})
 
@@ -124,6 +151,70 @@ func TestStop(t *testing.T) {
 		assert.Contains(t, out.String(), "stale")
 		assert.NoFileExists(t, pidPath)
 	})
+
+	t.Run("recycled_pid_not_signaled", func(t *testing.T) {
+		cmd := startSleeper(t)
+
+		pidPath := filepath.Join(t.TempDir(), pidFileName)
+		require.NoError(t, os.WriteFile(pidPath,
+			[]byte(strconv.Itoa(cmd.Process.Pid)+" other-incarnation"), 0o600))
+
+		var out strings.Builder
+		code := Stop("", pidPath, &out, &strings.Builder{})
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out.String(), "stale")
+		assert.NoFileExists(t, pidPath)
+		assert.NoError(t, signalZero(cmd.Process.Pid)) // never signaled
+	})
+
+	t.Run("legacy_pidfile_not_signaled", func(t *testing.T) {
+		// a pid-only file cannot be verified: even naming this very process
+		// must not end in a signal
+		pidPath := filepath.Join(t.TempDir(), pidFileName)
+		require.NoError(t, os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o600))
+
+		var out strings.Builder
+		code := Stop("", pidPath, &out, &strings.Builder{})
+		assert.Equal(t, 0, code)
+		assert.Contains(t, out.String(), "stale")
+		assert.NoFileExists(t, pidPath)
+	})
+}
+
+// hastenStop shortens stop's escalation windows, restored at cleanup.
+func hastenStop(t *testing.T, termWait time.Duration) {
+	t.Helper()
+	prevTerm, prevPoll := stopTermWait, stopPoll
+	stopTermWait, stopPoll = termWait, 10*time.Millisecond
+	t.Cleanup(func() { stopTermWait, stopPoll = prevTerm, prevPoll })
+}
+
+// writeSleeperPidfile records cmd's pid and identity at a temp path.
+func writeSleeperPidfile(t *testing.T, cmd *exec.Cmd) string {
+	t.Helper()
+	identity, err := processIdentity(cmd.Process.Pid)
+	require.NoError(t, err)
+	pidPath := filepath.Join(t.TempDir(), pidFileName)
+	require.NoError(t, os.WriteFile(pidPath,
+		[]byte(strconv.Itoa(cmd.Process.Pid)+" "+identity), 0o600))
+	return pidPath
+}
+
+// startSleeper launches a long sleep child, killed and reaped via t.Cleanup.
+func startSleeper(t *testing.T) *exec.Cmd {
+	t.Helper()
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("sleep unavailable")
+	}
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	require.NoError(t, cmd.Start())
+	waited := make(chan struct{})
+	go func() { _, _ = cmd.Process.Wait(); close(waited) }()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		<-waited
+	})
+	return cmd
 }
 
 // unlikelyFreePID picks a pid very unlikely to exist, raised past any wrapped
@@ -136,4 +227,10 @@ func unlikelyFreePID(t *testing.T) int {
 	}
 	require.False(t, pidAlive(pid))
 	return pid
+}
+
+// pidAlive reports whether pid names a live process, EPERM included.
+func pidAlive(pid int) bool {
+	err := signalZero(pid)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }

@@ -514,7 +514,7 @@ func (m *Manager) stopSession(ctx context.Context, sessionID string) error {
 
 	// the child may have died since its row was read and its pid been reused:
 	// no signal may reach whatever holds the pid now
-	if _, ok := m.liveChild(cp); !ok {
+	if m.childLost(cp) {
 		m.log.Info("stop: pid no longer names the child, no signal sent",
 			"session", sessionID, "pid", pid)
 		m.markStopped(cp, "gone")
@@ -528,6 +528,12 @@ func (m *Manager) stopSession(ctx context.Context, sessionID string) error {
 	if m.awaitEnded(a, cp, pid, grace) {
 		m.markStopped(cp, "stopped by swarm")
 		return nil
+	}
+	// without start times a live pid cannot be proven to still name the
+	// child, so the signal fallback refuses rather than risk a stranger
+	if !procStartSupported() && !pidGone(pid) {
+		return fmt.Errorf("session %s cannot be stopped: this platform cannot prove"+
+			" pid %d is still the child, so no signal was sent", sessionID, pid)
 	}
 	if !m.signalChild(cp, syscall.SIGTERM) {
 		return nil
@@ -548,8 +554,9 @@ func (m *Manager) stopSession(ctx context.Context, sessionID string) error {
 
 // liveChild returns cp's record and whether it still names a process swarm
 // spawned: no exit recorded, and a pid whose kernel start time agrees with the
-// record's spawn stamp. A missing row, a recorded exit or a reused pid answer
-// false, so none can take a signal.
+// record's spawn stamp. A missing row, a recorded exit, a reused pid or a
+// platform that cannot prove identity answer false, so none can take a signal
+// or force a seat claim.
 func (m *Manager) liveChild(cp *childProc) (ChildRecord, bool) {
 	if cp == nil {
 		return ChildRecord{}, false
@@ -560,16 +567,30 @@ func (m *Manager) liveChild(cp *childProc) (ChildRecord, bool) {
 	return rec, rec.ExitedAt.IsZero() && stillOurs(rec.PID, rec.StartedAt)
 }
 
+// childLost reports whether cp's row provably describes an ended child: an
+// exit recorded on the row, or a pid the platform proves no longer names the
+// process it spawned. A live pid on a platform without start times keeps the
+// row: it may still be the child, so settling waits for proof.
+func (m *Manager) childLost(cp *childProc) bool {
+	m.mu.Lock()
+	rec := cp.rec
+	m.mu.Unlock()
+	return !rec.ExitedAt.IsZero() || childGone(rec.PID, rec.StartedAt)
+}
+
 // signalChild sends sig to the child's process group while its record still
-// names a process swarm spawned, and reports whether it did. A recorded exit or
-// a pid inherited by another process settles the row as gone instead, so no
-// signal can reach a stranger.
+// names a process swarm spawned, and reports whether it did. A recorded exit
+// or a pid inherited by another process settles the row as gone instead, so
+// no signal can reach a stranger. A platform that cannot prove identity
+// refuses without settling, since the child may still live.
 func (m *Manager) signalChild(cp *childProc, sig syscall.Signal) bool {
 	rec, ok := m.liveChild(cp)
 	if !ok {
 		m.log.Info("stop: pid no longer names the child, no signal sent",
 			"session", rec.SessionID, "pid", rec.PID)
-		m.markStopped(cp, "gone")
+		if m.childLost(cp) { // a live but unproven pid keeps its row
+			m.markStopped(cp, "gone")
+		}
 		return false
 	}
 	m.log.Info("stop: signaling", "session", rec.SessionID, "pid", rec.PID, "signal", sig.String())
@@ -647,11 +668,12 @@ func (m *Manager) adopt(ctx context.Context) []ChildRecord {
 		swarm := rec.spawnedBy() == SpawnedBySwarm
 		running := rec.ExitedAt.IsZero()
 		if running {
-			// a swarm row must prove the pid is still the process it spawned,
-			// an external row only needs a live pid: it is never signaled
+			// death is all adoption judges: an external row is never signaled,
+			// and a swarm row's signals and seat claims refuse an unproven pid
+			// on their own, so liveness suffices where identity cannot
 			running = !pidGone(rec.PID)
 			if swarm {
-				running = stillOurs(rec.PID, rec.StartedAt)
+				running = !childGone(rec.PID, rec.StartedAt)
 			}
 			if !running {
 				rec.ExitedAt = time.Now()
@@ -707,9 +729,9 @@ func (m *Manager) reconcileAdopted() {
 	}, bulk.MapValuesSlice(m.children))
 	m.mu.Unlock()
 
-	// the start-time probe can block, so it stays outside the lock
+	// the pid probe can block, so it stays outside the lock
 	lost := bulk.SliceFilter(func(cp *childProc) bool {
-		return !stillOurs(cp.rec.PID, cp.rec.StartedAt)
+		return childGone(cp.rec.PID, cp.rec.StartedAt)
 	}, candidates)
 
 	for _, cp := range lost {
@@ -741,11 +763,18 @@ func (m *Manager) reconcileAdopted() {
 // by then, so adopted rows the signals ended are settled here and the spawned
 // children's reapers are waited out. Stop returns with every terminated child
 // recorded as exited, so a restart never reads the shutdown as a fresh loss.
+// A platform without start times refuses every signal and terminates nothing.
 func (m *Manager) killChildren() {
 	m.mu.Lock()
 	running := bulk.SliceFilter(func(cp *childProc) bool { return cp.rec.ExitedAt.IsZero() },
 		bulk.MapValuesSlice(m.children))
 	m.mu.Unlock()
+	// every signal refuses where identity is unprovable, so the children
+	// outlive the shutdown
+	if !procStartSupported() && len(running) > 0 {
+		m.log.Warn("cannot terminate children on shutdown: this platform cannot prove"+
+			" pids still name their children", "count", len(running))
+	}
 	// the start-time probe can block, so it stays outside the lock
 	pids := m.signalLive(running, syscall.SIGTERM)
 	if len(pids) > 0 {
@@ -778,9 +807,10 @@ func (m *Manager) awaitReapers(cps []*childProc) {
 
 // signalLive sends sig to every child's process group whose record still
 // names a process swarm spawned, and returns the pids it signaled. A recorded
-// exit or a reused pid skips the child, so no signal reaches a stranger.
-// Every child it signals is marked stopping, so the settle that notices its
-// death attributes it to swarm.
+// exit or a reused pid skips the child, so no signal reaches a stranger, and
+// a platform that cannot prove identity signals nothing. Every child it
+// signals is marked stopping, so the settle that notices its death attributes
+// it to swarm.
 func (m *Manager) signalLive(cps []*childProc, sig syscall.Signal) []int {
 	var pids []int
 	for _, cp := range cps {

@@ -11,19 +11,24 @@ const procStartSlack = 5 * time.Second
 // stillOurs reports whether the pid still names the process a record was
 // spawned as, proved by the kernel's start time against the record's spawn
 // stamp. A dead or reused pid answers false, so no signal or seat claim can
-// reach whatever inherited it. Platforms without process start times fall
-// back to signal-0 liveness.
+// reach whatever inherited it. Platforms without process start times never
+// prove identity and always answer false.
 func stillOurs(pid int, startedAt time.Time) bool {
-	if pid <= 0 {
-		return false
-	}
-	if !procStartSupported() {
-		return !pidGone(pid)
-	}
 	start, ok := procStart(pid)
 	if !ok {
 		return false
 	}
 	d := start.Sub(startedAt)
 	return -procStartSlack <= d && d <= procStartSlack
+}
+
+// childGone reports whether the process a record spawned has provably ended:
+// by start time where the kernel keeps them, signal-zero liveness where it
+// does not. A live stranger holding a recycled pid reads as alive here, so
+// bookkeeping keeps the row and only identity-proven actions refuse it.
+func childGone(pid int, startedAt time.Time) bool {
+	if !procStartSupported() {
+		return pidGone(pid)
+	}
+	return !stillOurs(pid, startedAt)
 }

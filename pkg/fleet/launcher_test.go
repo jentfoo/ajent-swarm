@@ -1316,6 +1316,7 @@ func TestStopSession(t *testing.T) {
 
 	t.Run("reused_pid_never_signals", func(t *testing.T) {
 		t.Parallel()
+		skipWithoutProcStart(t)
 		m := newManager(t)
 		pid := strangerProcess(t)
 		cp := seedChild(m, ChildRecord{
@@ -1323,13 +1324,34 @@ func TestStopSession(t *testing.T) {
 			StartedAt: time.Now().Add(-time.Hour),
 		})
 
+		// the start time proves the recycle: the row settles as gone, the
+		// stranger holding the pid keeps living
 		require.NoError(t, m.StopSession(t.Context(), "01STOPRUNREUSE001"))
 		assert.False(t, pidGone(pid))
 
-		// the row settles as gone: its process died long before the stop
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		assert.Equal(t, "gone", cp.rec.ExitNote)
+	})
+
+	t.Run("unproven_pid_refuses_stop", func(t *testing.T) {
+		t.Parallel()
+		skipWithProcStart(t)
+		m := newManager(t)
+		pid := strangerProcess(t)
+		cp := seedChild(m, ChildRecord{
+			PID: pid, SessionID: "01STOPRUNLIVE0001", Workspace: "/w",
+			StartedAt: time.Now().Add(-time.Hour),
+		})
+
+		// liveness is all this platform proves, so the stop refuses rather
+		// than signal and the maybe-live row stays unsettled
+		require.Error(t, m.StopSession(t.Context(), "01STOPRUNLIVE0001"))
+		assert.False(t, pidGone(pid))
+
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		assert.Empty(t, cp.rec.ExitNote)
 	})
 
 	t.Run("exited_row_leaves_actor_alone", func(t *testing.T) {
@@ -1845,11 +1867,11 @@ func TestDropChild(t *testing.T) {
 		assert.True(t, m.dropChild(gone))
 
 		m.mu.Lock()
-		_, childGone := m.children[gone.PID]
+		_, childDropped := m.children[gone.PID]
 		_, extGone := m.externals[gone.PID]
 		cur, sessionRouted := m.childBySession[other.SessionID]
 		m.mu.Unlock()
-		assert.False(t, childGone)
+		assert.False(t, childDropped)
 		assert.False(t, extGone)
 		assert.True(t, sessionRouted)
 		assert.Equal(t, other.PID, cur.rec.PID) // the surviving run keeps the session

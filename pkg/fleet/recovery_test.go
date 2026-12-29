@@ -139,6 +139,15 @@ func (s *recoverySeed) lostRow(t *testing.T, sid, model, prefix string) {
 	require.NoError(t, err)
 }
 
+// seedRecord persists a record whose payload carries entries.
+func (s *recoverySeed) seedRecord(t *testing.T, rec RecoveryRecord, entries ...recoveryEntry) {
+	t.Helper()
+	payload, err := json.Marshal(recoveryPayload{Version: 1, Entries: entries})
+	require.NoError(t, err)
+	rec.Payload = string(payload)
+	require.NoError(t, s.rs.SaveRecovery(t.Context(), rec))
+}
+
 // failSaved swaps the seed's listing for one that fails until released,
 // falling back to the real listing after. Answers the release gate.
 func (s *recoverySeed) failSaved() *atomic.Bool {
@@ -330,15 +339,10 @@ func TestDetectRecovery(t *testing.T) {
 		t.Parallel()
 		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
 			t.Helper()
-			payload, err := json.Marshal(recoveryPayload{Version: 1, Entries: []recoveryEntry{{
-				SessionID: "01SKIPPED0000000001", ChildID: 7, Workspace: s.ws,
-				Status: RecoveryStatusSkipped, Detail: "skipped",
-			}}})
-			require.NoError(t, err)
-			require.NoError(t, s.rs.SaveRecovery(t.Context(), RecoveryRecord{
-				State: RecoveryStateSkipped, CreatedAt: 10, UpdatedAt: 20, ResolvedAt: 20,
-				Payload: string(payload),
-			}))
+			s.seedRecord(t,
+				RecoveryRecord{State: RecoveryStateSkipped, CreatedAt: 10, UpdatedAt: 20, ResolvedAt: 20},
+				recoveryEntry{SessionID: "01SKIPPED0000000001", ChildID: 7, Workspace: s.ws,
+					Status: RecoveryStatusSkipped, Detail: "skipped"})
 		})
 
 		reply := env.m.Recovery()
@@ -353,15 +357,10 @@ func TestDetectRecovery(t *testing.T) {
 		t.Parallel()
 		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
 			t.Helper()
-			payload, err := json.Marshal(recoveryPayload{Version: 1, Entries: []recoveryEntry{{
-				SessionID: "01SKIPPED0000000001", ChildID: 7, Workspace: s.ws,
-				Status: RecoveryStatusSkipped, Detail: "skipped",
-			}}})
-			require.NoError(t, err)
-			require.NoError(t, s.rs.SaveRecovery(t.Context(), RecoveryRecord{
-				State: RecoveryStateSkipped, CreatedAt: 10, UpdatedAt: 20, ResolvedAt: 20,
-				Payload: string(payload),
-			}))
+			s.seedRecord(t,
+				RecoveryRecord{State: RecoveryStateSkipped, CreatedAt: 10, UpdatedAt: 20, ResolvedAt: 20},
+				recoveryEntry{SessionID: "01SKIPPED0000000001", ChildID: 7, Workspace: s.ws,
+					Status: RecoveryStatusSkipped, Detail: "skipped"})
 			s.lostRow(t, "01NEWLOSS00000000001", "", "")
 		})
 
@@ -376,16 +375,11 @@ func TestDetectRecovery(t *testing.T) {
 		t.Parallel()
 		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
 			t.Helper()
-			payload, err := json.Marshal(recoveryPayload{Version: 1, Entries: []recoveryEntry{
-				{SessionID: "01STARTING0000000001", ChildID: 7, Workspace: s.ws,
+			s.seedRecord(t, RecoveryRecord{State: RecoveryStateResuming, CreatedAt: 10, UpdatedAt: 20},
+				recoveryEntry{SessionID: "01STARTING0000000001", ChildID: 7, Workspace: s.ws,
 					Status: RecoveryStatusStarting},
-				{SessionID: "01FAILED0000000000002", ChildID: 8, Workspace: s.ws,
-					Status: RecoveryStatusFailed, Detail: "no model configured"},
-			}})
-			require.NoError(t, err)
-			require.NoError(t, s.rs.SaveRecovery(t.Context(), RecoveryRecord{
-				State: RecoveryStateResuming, CreatedAt: 10, UpdatedAt: 20, Payload: string(payload),
-			}))
+				recoveryEntry{SessionID: "01FAILED0000000000002", ChildID: 8, Workspace: s.ws,
+					Status: RecoveryStatusFailed, Detail: "no model configured"})
 		})
 
 		reply := env.m.Recovery()
@@ -394,18 +388,106 @@ func TestDetectRecovery(t *testing.T) {
 		assert.Equal(t, RecoveryStatusLost, entryOf(t, env.m, "01FAILED0000000000002").Status)
 	})
 
+	t.Run("failed_attempt_reopens_the_prompt", func(t *testing.T) {
+		t.Parallel()
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			s.seedRecord(t,
+				RecoveryRecord{State: RecoveryStateResumed, CreatedAt: 10, UpdatedAt: 20, ResolvedAt: 20},
+				recoveryEntry{SessionID: "01FAILED0000000000002", ChildID: 8, Workspace: s.ws,
+					Status: RecoveryStatusFailed, Detail: "no model configured"},
+				recoveryEntry{SessionID: "01SKIPPED0000000001", ChildID: 7, Workspace: s.ws,
+					Status: RecoveryStatusSkipped, Detail: "skipped"})
+		})
+
+		reply := env.m.Recovery()
+		assert.Equal(t, RecoveryStatePending, reply.State)
+		assert.Equal(t, RecoveryStatePending, env.m.RecoveryState()) // the gate closes again
+		assert.Zero(t, reply.ResolvedAt)
+		assert.Equal(t, int64(10), reply.CreatedAt) // the loss is not new, only the attempt
+		require.Len(t, reply.Entries, 2)
+		failed := entryOf(t, env.m, "01FAILED0000000000002")
+		assert.Equal(t, RecoveryStatusLost, failed.Status)
+		assert.Equal(t, "no model configured", failed.Detail) // the old failure explains the re-offer
+		assert.Equal(t, RecoveryStatusSkipped, entryOf(t, env.m, "01SKIPPED0000000001").Status)
+
+		// the operator can decline the failed work again
+		reply, err := env.m.SkipRecovery()
+		require.NoError(t, err)
+		assert.Equal(t, RecoveryStateSkipped, reply.State)
+		assert.Empty(t, env.m.RecoveryState())
+	})
+
+	t.Run("failed_attempt_retries_after_restart", func(t *testing.T) {
+		t.Parallel()
+		const sid = "01FAILED0000000000002"
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			s.seedRecord(t,
+				RecoveryRecord{State: RecoveryStateResumed, CreatedAt: 10, UpdatedAt: 20, ResolvedAt: 20},
+				recoveryEntry{SessionID: sid, ChildID: 8, Workspace: s.ws, Status: RecoveryStatusFailed,
+					Detail: "did not start in time"})
+			writeSavedSession(t, s.home, sid, prompt(t, "01U1", "", "question"))
+		})
+
+		assert.Equal(t, RecoveryStatePending, env.m.Recovery().State)
+		armLaunch(t, env, sid)
+		_, err := env.m.ResumeRecovery(t.Context(), nil)
+		require.NoError(t, err)
+		serveLaunched(t, env, sid, "retried.jsonl", prompt(t, "01U1", "", "question"))
+		assert.Equal(t, RecoveryStatusResumed, waitStatus(t, env.m, sid, RecoveryStatusResumed).Status)
+		waitState(t, env.m, RecoveryStateResumed)
+	})
+
+	t.Run("failed_attempt_newer_row_reopens", func(t *testing.T) {
+		t.Parallel()
+		const sid = "01FAILED0000000000002"
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			s.seedRecord(t,
+				RecoveryRecord{State: RecoveryStateResumed, CreatedAt: 10, UpdatedAt: 20, ResolvedAt: 20},
+				recoveryEntry{SessionID: sid, ChildID: 8, Workspace: s.ws, Status: RecoveryStatusFailed,
+					Detail: "exited before serving"})
+			s.lostRow(t, sid, "", "") // the failed launch's own dead row
+		})
+
+		reply := env.m.Recovery()
+		assert.Equal(t, RecoveryStatePending, reply.State)
+		require.Len(t, reply.Entries, 1)
+		entry := entryOf(t, env.m, sid)
+		assert.Equal(t, RecoveryStatusLost, entry.Status)
+		assert.Equal(t, "exited before serving", entry.Detail)
+		assert.Equal(t, int64(10), reply.CreatedAt)
+	})
+
+	t.Run("reopened_entry_live_stays_settled", func(t *testing.T) {
+		t.Parallel()
+		const sid = "01FAILED0000000000002"
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			s.seedRecord(t,
+				RecoveryRecord{State: RecoveryStateResumed, CreatedAt: 10, UpdatedAt: 20, ResolvedAt: 20},
+				recoveryEntry{SessionID: sid, ChildID: 8, Workspace: s.ws, Status: RecoveryStatusFailed,
+					Detail: "did not start in time"})
+			live := fleettest.New(t, s.home, fleettest.Options{SessionID: sid})
+			live.SetSnapshot(ctl.State{Session: ctl.Session{ID: sid}})
+			live.WriteRegistry(t, os.Getpid(), time.Now())
+		})
+
+		reply := env.m.Recovery()
+		assert.Equal(t, RecoveryStateResumed, reply.State)
+		require.Len(t, reply.Entries, 1)
+		assert.Equal(t, RecoveryStatusResumed, reply.Entries[0].Status)
+		assert.Positive(t, env.m.recoveredSince(sid))
+	})
+
 	t.Run("carried_session_live_again_resolves", func(t *testing.T) {
 		t.Parallel()
 		const sid = "01BACKBYHAND0000001"
 		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
 			t.Helper()
-			payload, err := json.Marshal(recoveryPayload{Version: 1, Entries: []recoveryEntry{{
-				SessionID: sid, ChildID: 7, Workspace: s.ws, Status: RecoveryStatusLost,
-			}}})
-			require.NoError(t, err)
-			require.NoError(t, s.rs.SaveRecovery(t.Context(), RecoveryRecord{
-				State: RecoveryStatePending, CreatedAt: 10, UpdatedAt: 20, Payload: string(payload),
-			}))
+			s.seedRecord(t, RecoveryRecord{State: RecoveryStatePending, CreatedAt: 10, UpdatedAt: 20},
+				recoveryEntry{SessionID: sid, ChildID: 7, Workspace: s.ws, Status: RecoveryStatusLost})
 			live := fleettest.New(t, s.home, fleettest.Options{SessionID: sid})
 			live.SetSnapshot(ctl.State{Session: ctl.Session{ID: sid}})
 			live.WriteRegistry(t, os.Getpid(), time.Now())

@@ -221,7 +221,8 @@ func (m *Manager) recoveredRecreated(sessionID string) bool {
 // detectRecovery records the sessions a restart lost, before anything can
 // fail on them: entries an earlier record still owes carry over, sessions
 // already live count as resumed, and one saved-session scan decides
-// resumability. Nothing lost leaves the record as it was.
+// resumability. Nothing lost leaves the record as it was, and a failed
+// attempt reads lost again, reopening the prompt.
 func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
 	if m.recoveryStore == nil {
 		return
@@ -230,7 +231,7 @@ func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
 	if err != nil {
 		m.log.Warn("reading recovery failed", "err", err)
 	}
-	carriedOrder, carried := m.carriedEntries(prev, hadPrev)
+	carriedOrder, carried, reopened := m.carriedEntries(prev, hadPrev)
 	live := m.discoveredSessions()
 	saved, scanOK := m.savedSessionsByID()
 
@@ -292,7 +293,7 @@ func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
 	// one scan decides resumability: present and not blocked resumes, absent
 	// recreates, an unreadable listing reads resumable so a failed scan never
 	// recreates, the launch's own pre-check refusing what is really gone
-	unresolved := 0
+	var unresolved, retried int
 	for _, sid := range run.order {
 		e := run.entries[sid]
 		if scanOK {
@@ -307,6 +308,9 @@ func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
 		}
 		if e.unresolved() {
 			unresolved++
+			if _, ok := reopened[sid]; ok {
+				retried++ // the prompt owes a failed attempt another decision
+			}
 		}
 	}
 	// newest row first, the listing's own order
@@ -314,17 +318,24 @@ func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
 		return cmp.Compare(run.entries[b].ChildID, run.entries[a].ChildID)
 	})
 
+	// a record the operator settled stays settled unless actionable work
+	// reopens it
+	settled := prev.State == RecoveryStateSkipped || prev.State == RecoveryStateResumed
 	switch {
 	case unresolved == 0:
 		// every carried session came back, the record settles
 		run.state = RecoveryStateResumed
 		run.resolvedAt = now
 		run.createdAt = cmp.Or(prev.CreatedAt, now)
-	case !hadPrev || joined > 0 && (prev.State == RecoveryStateSkipped || prev.State == RecoveryStateResumed):
+	case !hadPrev || joined > 0 && settled:
 		// a fresh loss opens the prompt
 		run.state = RecoveryStatePending
 		run.createdAt = now
-	case prev.State == RecoveryStateSkipped || prev.State == RecoveryStateResumed:
+	case retried > 0 && settled:
+		// a failed attempt reads lost again, the prompt offers it once more
+		run.state = RecoveryStatePending
+		run.createdAt = prev.CreatedAt
+	case settled:
 		// only entries the operator already declined stay, no prompt again
 		run.state = prev.State
 		run.createdAt, run.resolvedAt = prev.CreatedAt, prev.ResolvedAt
@@ -339,30 +350,33 @@ func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
 
 // carriedEntries decodes the previous record's entries in stored order,
 // empty when nothing was stored or the payload is unreadable. A starting or
-// failed entry reads lost again: the prompt offers it once more.
-func (m *Manager) carriedEntries(prev RecoveryRecord, hadPrev bool) ([]string, map[string]*recoveryEntry) {
+// failed entry reads lost again so the prompt offers it once more, and the
+// set names every entry that conversion reopened.
+func (m *Manager) carriedEntries(prev RecoveryRecord, hadPrev bool) ([]string, map[string]*recoveryEntry, map[string]struct{}) {
 	entries := make(map[string]*recoveryEntry)
+	reopened := make(map[string]struct{})
 	if !hadPrev {
-		return nil, entries
+		return nil, entries, reopened
 	}
 	var payload recoveryPayload
 	if err := json.Unmarshal([]byte(prev.Payload), &payload); err != nil {
 		m.log.Warn("recovery payload unreadable, starting over", "err", err)
-		return nil, entries
+		return nil, entries, reopened
 	}
 	order := make([]string, 0, len(payload.Entries))
 	for i := range payload.Entries {
 		e := payload.Entries[i]
-		if e.Status == RecoveryStatusStarting || e.Status == RecoveryStatusFailed {
-			e.Status = RecoveryStatusLost
-		}
 		if e.SessionID == "" {
 			continue
+		}
+		if e.Status == RecoveryStatusStarting || e.Status == RecoveryStatusFailed {
+			e.Status = RecoveryStatusLost
+			reopened[e.SessionID] = struct{}{}
 		}
 		entries[e.SessionID] = &e
 		order = append(order, e.SessionID)
 	}
-	return order, entries
+	return order, entries, reopened
 }
 
 // discoveredSessions names every session discovery lists whose process still
@@ -719,8 +733,9 @@ func (m *Manager) finishRecovery() {
 }
 
 // settleRecoveryLocked closes a resuming record once no launch is still
-// starting, so the shell opens only when every outcome is known. mu must be
-// held.
+// starting, so the shell opens only when every outcome is known. A failed
+// entry stays unresolved: the next startup reads it lost and reopens the
+// prompt. mu must be held.
 func (m *Manager) settleRecoveryLocked() {
 	run := m.recovery
 	if run == nil || run.state != RecoveryStateResuming {

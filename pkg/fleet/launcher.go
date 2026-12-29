@@ -251,8 +251,9 @@ func (m *Manager) settleChild(cp *childProc, rec ChildRecord) {
 	m.persistChild(rec)
 }
 
-// markEmptyRunLocked stamps one spawned child's run as proven empty, keyed by
-// pid so a relaunched session's rows never bleed together. mu must be held.
+// markEmptyRunLocked stamps one spawned child's run as proven empty, keyed
+// by the spawned pid so a relaunched session's rows never bleed together. A
+// command prefix's actor resolves to it at attach. mu must be held.
 func (m *Manager) markEmptyRunLocked(pid int) {
 	if cp, ok := m.children[pid]; ok {
 		cp.empty = true
@@ -261,8 +262,9 @@ func (m *Manager) markEmptyRunLocked(pid int) {
 
 // emptyRun reports whether one run provably ended empty, the shape ajent
 // deletes at exit: its actor stamped the run, or the actor table still
-// carries the run's serving facts. Anything unproven, like a row adopted
-// with no view facts, keeps its slot.
+// carries the run's serving facts, matched through the spawn pid a command
+// prefix resolves at attach. Anything unproven, like a row adopted with no
+// view facts, keeps its slot.
 func (m *Manager) emptyRun(cp *childProc) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -270,7 +272,8 @@ func (m *Manager) emptyRun(cp *childProc) bool {
 		return true
 	}
 	for _, a := range m.actors {
-		if st := a.status.Load(); st.PID == cp.rec.PID && st.SessionID == cp.rec.SessionID {
+		if st := a.status.Load(); st.SessionID == cp.rec.SessionID &&
+			(st.spawnPID == cp.rec.PID || st.PID == cp.rec.PID) {
 			return st.emptyRun()
 		}
 	}

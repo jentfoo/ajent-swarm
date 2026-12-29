@@ -294,9 +294,11 @@ func stubRecordPath(home, sid string) string {
 
 // launchServingChild launches a stub child whose registry record names a
 // fleettest control socket bound only after the launch: the stub's hello must
-// carry the child's pid for the run's facts to line up, and the fleet redials
-// into the socket once it exists. name seeds the session's own ajent name.
-func launchServingChild(t *testing.T, env *launchEnv, sid, name string) (*fleettest.Stub, LaunchResult) {
+// carry the serving process's pid for the run's facts to line up, and the
+// fleet redials into the socket once it exists. prefix runs the child through
+// a command prefix, so the stub serves from a grandchild of the spawn. name
+// seeds the session's own ajent name.
+func launchServingChild(t *testing.T, env *launchEnv, sid, name, prefix string) (*fleettest.Stub, LaunchResult) {
 	t.Helper()
 	ws := launchWorkspace(t, env.home)
 	const token = "stubtok"
@@ -304,18 +306,38 @@ func launchServingChild(t *testing.T, env *launchEnv, sid, name string) (*fleett
 
 	stubChildEnv(t, env.home, "serve", sid, sock)
 
-	res, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: ws})
+	res, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: ws, CommandPrefix: prefix})
 	require.NoError(t, err)
 	require.Equal(t, sid, res.SessionID)
 
+	// hello names the serving process: the spawned pid alone, unless a prefix
+	// made it a grandchild of the spawn
+	served := servingPID(t, env.home, sid)
+	if prefix != "" {
+		require.NotEqual(t, res.PID, served)
+	}
 	stub := fleettest.New(t, env.home, fleettest.Options{
-		SessionID: sid, Name: name, Token: token, PID: res.PID,
+		SessionID: sid, Name: name, Token: token, PID: served,
 	})
 	require.Eventually(t, func() bool {
 		st, ok := rowFor(env.m.Sessions(), sid)
 		return ok && st.State == ChildOnline
 	}, 3*time.Second, testPoll)
 	return stub, res
+}
+
+// servingPID reads the pid the launched child published in its registry
+// record: the serving process, a grandchild of the spawn under a command
+// prefix.
+func servingPID(t *testing.T, home, sid string) int {
+	t.Helper()
+	body, err := os.ReadFile(stubRecordPath(home, sid))
+	require.NoError(t, err)
+	var rec struct {
+		PID int `json:"pid"`
+	}
+	require.NoError(t, json.Unmarshal(body, &rec))
+	return rec.PID
 }
 
 // exitOnSubmit makes the stub end its run the way ajent answers /exit: the
@@ -639,7 +661,7 @@ func TestLauncher(t *testing.T) {
 			t.Parallel()
 			env := newLaunchEnv(t, true) // the shutdown flag takes any stray down
 			const sid = "01STUBEMPTY0000001"
-			stub, res := launchServingChild(t, env, sid, "")
+			stub, res := launchServingChild(t, env, sid, "", "")
 			cp := childFor(env, res.PID)
 			exitOnSubmit(stub)
 
@@ -668,7 +690,7 @@ func TestLauncher(t *testing.T) {
 			t.Parallel()
 			env := newLaunchEnv(t, true)
 			const sid = "01STUBMSGENV000001"
-			stub, res := launchServingChild(t, env, sid, "")
+			stub, res := launchServingChild(t, env, sid, "", "")
 			cp := childFor(env, res.PID)
 
 			// a committed message entry is what ajent retains a transcript for
@@ -696,7 +718,7 @@ func TestLauncher(t *testing.T) {
 			t.Parallel()
 			env := newLaunchEnv(t, true)
 			const sid = "01STUBNAMED0000001"
-			stub, res := launchServingChild(t, env, sid, "daily")
+			stub, res := launchServingChild(t, env, sid, "daily", "")
 			cp := childFor(env, res.PID)
 			exitOnSubmit(stub)
 
@@ -718,7 +740,7 @@ func TestLauncher(t *testing.T) {
 			t.Parallel()
 			env := newLaunchEnv(t, true)
 			const sid = "01STUBRESUMED00001"
-			stub, res := launchServingChild(t, env, sid, "")
+			stub, res := launchServingChild(t, env, sid, "", "")
 			cp := childFor(env, res.PID)
 
 			// a resumed run backfills committed history: the transcript gains a
@@ -770,7 +792,7 @@ func TestLauncher(t *testing.T) {
 			env.m.children[oldPID] = &childProc{rec: old}
 			env.m.mu.Unlock()
 
-			stub, res := launchServingChild(t, env, sid, "")
+			stub, res := launchServingChild(t, env, sid, "", "")
 			cp := childFor(env, res.PID)
 			exitOnSubmit(stub)
 			require.NoError(t, env.m.StopSession(t.Context(), sid))
@@ -791,11 +813,41 @@ func TestLauncher(t *testing.T) {
 			}, 3*time.Second, testPoll)
 		})
 
+		t.Run("prefixed_empty_run_dropped", func(t *testing.T) {
+			t.Parallel()
+			env := newLaunchEnv(t, true) // the shutdown flag takes any stray down
+			const sid = "01STUBPREFIX000001"
+			stub, res := launchServingChild(t, env, sid, "", "env")
+			cp := childFor(env, res.PID)
+			exitOnSubmit(stub)
+
+			require.NoError(t, env.m.StopSession(t.Context(), sid))
+			endChild(t, cp)
+
+			// the store row and the manager's maps dropped with the run, keyed by
+			// the spawned pid the serving process only reaches through its group
+			_, ok := env.cs.byPID(res.PID)
+			assert.False(t, ok)
+			env.m.mu.Lock()
+			_, listed := env.m.children[res.PID]
+			_, routed := env.m.childBySession[sid]
+			env.m.mu.Unlock()
+			assert.False(t, listed)
+			assert.False(t, routed)
+
+			// no tombstone stays behind for the transcript ajent deleted
+			forgetRegistry(t, env.home, sid)
+			require.Eventually(t, func() bool {
+				_, ok := rowFor(env.m.Sessions(), sid)
+				return !ok
+			}, 3*time.Second, testPoll)
+		})
+
 		t.Run("adopted_death_drops_empty_row", func(t *testing.T) {
 			t.Parallel()
 			env := newLaunchEnv(t, false) // children outlive the manager
 			const sid = "01STUBADOPT000001"
-			_, res := launchServingChild(t, env, sid, "")
+			_, res := launchServingChild(t, env, sid, "", "")
 
 			env.m.Stop() // the child and its socket outlive the manager
 
@@ -1198,15 +1250,10 @@ func TestLaunchBinding(t *testing.T) {
 		cp := childFor(env, res.PID)
 		require.NotNil(t, cp)
 		assert.Equal(t, "01PREFIXED0000000001", cp.rec.SessionID)
-		body, err := os.ReadFile(stubRecordPath(env.home, res.SessionID))
-		require.NoError(t, err)
-		var rec struct {
-			PID int `json:"pid"`
-		}
-		require.NoError(t, json.Unmarshal(body, &rec))
-		require.NotEqual(t, res.PID, rec.PID)
-		assert.True(t, env.m.ownedInstance(ctl.Instance{PID: rec.PID, SessionID: res.SessionID}))
-		assert.True(t, cp.rec.spawned(rec.PID))
+		served := servingPID(t, env.home, res.SessionID)
+		require.NotEqual(t, res.PID, served)
+		assert.True(t, env.m.ownedInstance(ctl.Instance{PID: served, SessionID: res.SessionID}))
+		assert.True(t, cp.rec.spawned(served))
 		st, ok := rowFor(env.m.Sessions(), "01PREFIXED0000000001")
 		require.True(t, ok)
 		assert.Equal(t, SpawnedBySwarm, st.SpawnedBy)
@@ -2003,14 +2050,17 @@ func TestEmptyRunProof(t *testing.T) {
 		cases := []struct {
 			name        string
 			pid         int
+			spawnPID    int
 			served      bool
 			hadActivity bool
 			want        bool
 		}{
-			{"served_empty_proves", rec.PID, true, false, true},
-			{"another_pid_never_answers", rec.PID + 1, true, false, false},
-			{"had_activity_keeps", rec.PID, true, true, false},
-			{"unserved_keeps", rec.PID, false, false, false},
+			{"served_empty_proves", rec.PID, rec.PID, true, false, true},
+			{"spawn_pid_proves", rec.PID + 1, rec.PID, true, false, true},
+			{"another_pid_never_answers", rec.PID + 1, 0, true, false, false},
+			{"another_spawn_never_answers", rec.PID + 1, rec.PID + 2, true, false, false},
+			{"had_activity_keeps", rec.PID, rec.PID, true, true, false},
+			{"unserved_keeps", rec.PID, rec.PID, false, false, false},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -2018,6 +2068,7 @@ func TestEmptyRunProof(t *testing.T) {
 					digestFacts: digestFacts{SessionID: rec.SessionID, PID: tc.pid},
 					State:       ChildOnline,
 					served:      tc.served, hadActivity: tc.hadActivity,
+					spawnPID: tc.spawnPID,
 				})
 				assert.Equal(t, tc.want, m.emptyRun(cp))
 			})

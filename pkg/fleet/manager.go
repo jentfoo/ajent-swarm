@@ -277,12 +277,9 @@ func (m *Manager) ownedInstance(inst ctl.Instance) bool {
 	if m.optsOwned(inst) {
 		return true
 	}
-	m.mu.Lock()
-	cp := m.spawnedChildLocked(inst.PID)
-	m.mu.Unlock()
 	// the seat is claimed only for a process swarm provably spawned, never
 	// for one that merely inherited a dead child's pid
-	_, ok := m.liveChild(cp)
+	_, ok := m.liveChild(m.spawnedChild(inst.PID))
 	return ok
 }
 
@@ -297,6 +294,14 @@ func (m *Manager) spawnedChildLocked(pid int) *childProc {
 		return m.children[leader]
 	}
 	return nil
+}
+
+// spawnedChild answers the child row whose spawn runs the process at pid,
+// nil when no swarm child covers it.
+func (m *Manager) spawnedChild(pid int) *childProc {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.spawnedChildLocked(pid)
 }
 
 // Start begins watching the registry until Stop.
@@ -398,9 +403,9 @@ func (m *Manager) diff() error {
 		}) {
 			stopping = append(stopping, a)
 			delete(m.actors, key)
-			if st := a.status.Load(); st.emptyRun() {
+			if st := a.status.Load(); st.emptyRun() && st.spawnPID != 0 {
 				// without this stamp, a later settle finds nothing and keeps the row
-				m.markEmptyRunLocked(st.PID)
+				m.markEmptyRunLocked(st.spawnPID)
 			}
 		}
 	}

@@ -152,6 +152,7 @@ type Status struct {
 	served      bool         // the actor attached at least once, so view facts are real
 	hadActivity bool         // a message entry committed or the session gained a name
 	dialogs     []openDialog // open dialogs, oldest first, for the attention fold
+	spawnPID    int          // spawned child pid resolved at attach, 0 when not a swarm child
 }
 
 // serving reports whether the row carries live view facts: the actor
@@ -226,6 +227,7 @@ type sessionActor struct {
 	// conn is set only once prepare succeeds and cleared by closeConn
 	conn       *client.Conn
 	transcript string // transcript file this instance's hello named
+	spawnPID   int    // spawned child pid resolved at attach, 0 when not a swarm child
 	gen        uint64 // connection generation, stale messages drop by it
 	view       *view
 	pending    map[*subscription]struct{} // subscribers waiting for the first backfill
@@ -365,6 +367,11 @@ func (a *sessionActor) follow() (ctl.Instance, bool) {
 // prepare claims the seat per policy and seeds the view from backfill.
 func (a *sessionActor) prepare(conn *client.Conn, hello ctl.Hello) error {
 	a.inst.PID = hello.PID
+	// the spawn resolves at attach, while the prefix's group is up: the exit
+	// stamp and the settle proof later compare this pid alone
+	if cp := a.mgr.spawnedChild(a.inst.PID); cp != nil {
+		a.spawnPID = cp.rec.PID
+	}
 	a.transcript = hello.TranscriptPath
 	a.oneshot.Store(a.inst.Oneshot || (!hello.Interactive && !hello.Serve))
 	// spawned by swarm: force-claim as holder swarm, never a one-shot
@@ -654,9 +661,9 @@ func (a *sessionActor) exit(reason string) {
 	a.clearParked() // nothing can flush past an exit
 	a.closeConn()
 	a.publishChild(ChildExited, reason)
-	if a.view != nil && !a.view.hadActivity() {
+	if a.view != nil && !a.view.hadActivity() && a.spawnPID != 0 {
 		a.mgr.mu.Lock()
-		a.mgr.markEmptyRunLocked(a.inst.PID) // ajent drops empty transcripts at exit
+		a.mgr.markEmptyRunLocked(a.spawnPID) // ajent drops empty transcripts at exit
 		a.mgr.mu.Unlock()
 	}
 	a.log.Info("session exited", "reason", reason)
@@ -706,6 +713,7 @@ func (a *sessionActor) refreshStatus() {
 		digestFacts: digestFacts{SessionID: a.key.sessionID, PID: a.inst.PID, Oneshot: a.oneshot.Load()},
 		State:       a.state,
 		Detail:      a.detail,
+		spawnPID:    a.spawnPID,
 	}
 	if a.view != nil {
 		st.served = true // the listing and attention feeds only trust a seeded view

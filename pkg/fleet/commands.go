@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jentfoo/ajent/pkg/client"
+	"github.com/jentfoo/ajent/pkg/command"
 	"github.com/jentfoo/ajent/pkg/ctl"
 )
 
@@ -184,7 +185,15 @@ func (a *sessionActor) submitUpstream(params ctl.SubmitParams) error {
 	}
 	cctx, cancel := a.callWait()
 	defer cancel()
-	return a.conn.Submit(cctx, params)
+	err := a.conn.Submit(cctx, params)
+	if err == nil && a.view.firstPrompt == "" {
+		// an accepted prompt may still prove to be the first one: its entry has
+		// not landed yet, so queued lines must not claim the title meanwhile
+		if line := command.ParseLine(params.Line); line.Kind == command.KindPrompt {
+			a.firstPromptSent = true
+		}
+	}
+	return err
 }
 
 // handleInterrupt runs the Esc body remotely.

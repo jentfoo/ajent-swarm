@@ -466,6 +466,60 @@ func TestChainQueuedChildNaming(t *testing.T) {
 		assert.Equal(t, 0, runs())
 		assert.Equal(t, "hand picked", store.snapshot()[child.SessionID()])
 	})
+
+	t.Run("queued_child_waits_out_submit", func(t *testing.T) {
+		store := newTitleMemStore()
+		bin, prompts := promptRecordingNamerBin(t)
+		home := testutil.IsolateDir(t)
+		m := New(Options{
+			Log:            testLogger(),
+			Discover:       discoverAt(home),
+			SavedSessions:  savedAt(home),
+			PollInterval:   testPoll,
+			BackoffBase:    testBackoff,
+			BackoffMax:     testBackoffHi,
+			AjentBin:       bin,
+			TitleStore:     store,
+			ParkIdleWindow: chainWindow,
+			ChainPoll:      chainTickEvery,
+		})
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+
+		parent := fleettest.New(t, home, fleettest.Options{SessionID: "01PARENTSESSION00000A"})
+		parent.SetSnapshot(ctl.State{Session: ctl.Session{ID: parent.SessionID()}})
+		parent.WriteRegistry(t, os.Getpid(), time.Now())
+		waitForState(t, m, parent.SessionID(), ChildOnline)
+		child := chainStub(t, m, home, "01CHILDSESSION00000B")
+
+		// the child is mid first turn: its prompt landed upstream, the entry has
+		// not committed yet
+		require.NoError(t, m.Submit(t.Context(), child.SessionID(),
+			ctl.SubmitParams{Line: "child's own first ask", PendingID: "s1"}))
+
+		_, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "chained line"})
+		require.NoError(t, err)
+
+		// the queued start prompt must not claim the title over the submit
+		require.Never(t, func() bool { return prompts() != "" },
+			120*time.Millisecond, testPoll)
+
+		// the child's committed entry names the session from the real prompt
+		child.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: wireEntry(fleettest.Entry{
+			ID:   "01CHILDFIRSTMSG0001",
+			Type: session.TypeMessage,
+			Data: mustJSON(session.MessageData{
+				Message: llm.Text(llm.RoleUser, "child's own first ask"),
+			}),
+		})})
+
+		require.Eventually(t, func() bool {
+			return store.snapshot()[child.SessionID()] == "Fix login flow"
+		}, 2*time.Second, testPoll)
+		assert.Contains(t, prompts(), "child's own first ask")
+		assert.NotContains(t, prompts(), "chained line")
+	})
 }
 
 func TestChainPump(t *testing.T) {

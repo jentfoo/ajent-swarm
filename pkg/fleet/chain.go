@@ -269,12 +269,10 @@ func (m *Manager) CreateChain(ctx context.Context, parent, child string, p Chain
 	// only logs, delivery matters more than the color
 	m.inheritChainGroup(parent, child)
 
-	// the queued child names from its start prompt at once, not at handoff;
-	// the namer itself defers to a stored title
-	//nolint:contextcheck // naming rides the manager context, never the request
-	if a := m.route(child); a != nil {
-		m.maybeNameSessionFrom(a, created.ChildPrompt)
-	}
+	// the queued child names from its start prompt at once, not at handoff; the
+	// namer itself defers to a stored title, and the actor's gate keeps a first
+	// prompt the child already has ahead of the queued line
+	m.nameQueuedPrompt(child, created.ChildPrompt)
 	return created, nil
 }
 

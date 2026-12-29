@@ -171,6 +171,86 @@ func TestNamer(t *testing.T) {
 		}
 	})
 
+	t.Run("queued_line_waits_out_submit", func(t *testing.T) {
+		store := newTitleMemStore()
+		bin, prompts := promptRecordingNamerBin(t)
+		m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
+
+		f := fleettest.New(t, home, fleettest.Options{SessionID: "01QUEUEAFTERSUBMIT0"})
+		f.WriteRegistry(t, os.Getpid(), time.Now())
+		waitForState(t, m, f.SessionID(), ChildOnline)
+
+		// the direct submit lands upstream first: its entry has not committed yet
+		require.NoError(t, m.Submit(t.Context(), f.SessionID(),
+			ctl.SubmitParams{Line: "fix the login flow", PendingID: "s1"}))
+		// the queued line arrives inside that entry window: it must not claim
+		// the title the first prompt's entry can still win
+		require.NoError(t, m.QueueSubmit(t.Context(), f.SessionID(),
+			ctl.SubmitParams{Line: "unrelated later ask", PendingID: "p1"}))
+
+		require.Never(t, func() bool { return prompts() != "" },
+			120*time.Millisecond, testPoll)
+
+		// the committed first prompt names the session when it lands
+		f.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: wireEntry(fleettest.Entry{
+			ID:   "01QUEUEAFTERMSG0001",
+			Type: session.TypeMessage,
+			Data: mustJSON(session.MessageData{
+				Message: llm.Text(llm.RoleUser, "fix the login flow"),
+			}),
+		})})
+
+		require.Eventually(t, func() bool {
+			return store.snapshot()[f.SessionID()] == "Fix login flow"
+		}, 2*time.Second, testPoll)
+		assert.Contains(t, prompts(), "fix the login flow")
+		assert.NotContains(t, prompts(), "unrelated later ask")
+	})
+
+	t.Run("restored_queue_names_its_first", func(t *testing.T) {
+		store := newTitleMemStore()
+		parks := newMemParkStore()
+		bin, prompts := promptRecordingNamerBin(t)
+		home := testutil.IsolateHome(t)
+
+		// a queue parked before the restart names from its oldest line once the
+		// actor rejoins, the rule a park press applies
+		sid := "01RESTORENAME0000001"
+		_, err := parks.SavePark(t.Context(), ParkedPrompt{
+			SessionID: sid, Line: "queued first ask", QueuedAt: time.Now(),
+		})
+		require.NoError(t, err)
+		m := New(Options{
+			Discover:       discoverAt(home),
+			SavedSessions:  savedAt(home),
+			Log:            testLogger(),
+			PollInterval:   testPoll,
+			BackoffBase:    testBackoff,
+			BackoffMax:     testBackoffHi,
+			AjentBin:       bin,
+			TitleStore:     store,
+			ParkStore:      parks,
+			ParkIdleWindow: time.Hour, // hold the flush: naming must not wait for the run
+		})
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+
+		f := fleettest.New(t, home, fleettest.Options{SessionID: sid})
+		f.SetSnapshot(ctl.State{Session: ctl.Session{ID: sid}})
+		f.WriteRegistry(t, os.Getpid(), time.Now())
+		waitForState(t, m, sid, ChildOnline)
+
+		require.Eventually(t, func() bool {
+			return store.snapshot()[sid] == "Fix login flow"
+		}, 2*time.Second, testPoll)
+
+		// a park pressed after the restore cannot take the title over
+		require.NoError(t, m.QueueSubmit(t.Context(), sid,
+			ctl.SubmitParams{Line: "later ask", PendingID: "p2"}))
+		assert.Contains(t, prompts(), "queued first ask")
+		assert.NotContains(t, prompts(), "later ask")
+	})
+
 	t.Run("queued_shell_line_never_names", func(t *testing.T) {
 		store := newTitleMemStore()
 		bin, runs := fakeNamerBin(t)
@@ -539,6 +619,31 @@ func envRecordingNamerBin(t *testing.T) (string, func() map[string]string) {
 			}
 		}
 		return env
+	}
+}
+
+// promptRecordingNamerBin answers like fakeNamerBin and records the start
+// prompt each run was given, so a test can tell which prompt named.
+func promptRecordingNamerBin(t *testing.T) (string, func() string) {
+	t.Helper()
+	dir := t.TempDir()
+	out := filepath.Join(dir, "namer-prompts")
+	path := filepath.Join(dir, "ajent-fake")
+	script := "#!/bin/sh\n" +
+		"while [ $# -gt 0 ]; do\n" +
+		"  if [ \"$1\" = \"-p\" ]; then\n" +
+		"    printf '%s\\n' \"$2\" >> " + out + "\n" +
+		"  fi\n" +
+		"  shift\n" +
+		"done\n" +
+		"echo 'Fix login flow'\n"
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+	return path, func() string {
+		b, err := os.ReadFile(out)
+		if err != nil { // never ran
+			return ""
+		}
+		return string(b)
 	}
 }
 

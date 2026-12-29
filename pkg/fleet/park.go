@@ -95,11 +95,23 @@ func (a *sessionActor) handleParkSubmit(msg msgParkSubmit) {
 	a.savePark(&a.parked[len(a.parked)-1])
 	a.refreshStatus()
 	a.schedulePark()
-	// a session's first prompt can sit parked for its idle point: name from it
-	// now instead of waiting for the run that may be minutes away
-	if a.view.firstPrompt == "" {
-		if line := command.ParseLine(msg.params.Line); line.Kind == command.KindPrompt {
+	// a session's first prompt can sit parked for its idle point: the queue's
+	// oldest prompt names now instead of waiting for the run that may be minutes
+	// away, and a prompt already accepted upstream keeps the title
+	a.nameFromParked()
+}
+
+// nameFromParked lets the queue's oldest prompt claim the session title while
+// the first prompt is still open, the rule every park press applies, so parks
+// rejoining after a restart keep their place in line.
+func (a *sessionActor) nameFromParked() {
+	if !a.firstPromptOpen() {
+		return
+	}
+	for _, row := range a.parked {
+		if line := command.ParseLine(row.params.Line); line.Kind == command.KindPrompt {
 			a.mgr.maybeNameSessionFrom(a, line.Rest)
+			return
 		}
 	}
 }
@@ -303,6 +315,7 @@ func (a *sessionActor) handleRestoreParks() {
 	if len(a.parked) > 0 {
 		a.busyFloor = time.Now()
 	}
+	a.nameFromParked()
 	a.refreshStatus()
 	a.schedulePark()
 }

@@ -240,6 +240,11 @@ type sessionActor struct {
 	recallIDs   map[string]int64
 	recallOrder []string
 
+	// set while a prompt submit landed upstream with the session's first prompt
+	// still unknown: its committed entry may land after a queued line, so no
+	// queued line may claim the title meanwhile
+	firstPromptSent bool
+
 	// prompts parked until the session's provider quiets down, plus the flush
 	// timer; a release or reconnect raises the busy floor: the turn a release
 	// starts is not observable yet and a drop may hide one entirely
@@ -400,6 +405,7 @@ func (a *sessionActor) prepare(conn *client.Conn, hello ctl.Hello) error {
 	a.mgr.maybeNameSession(a)
 	a.recallBackfill(snap, branch) // a drop may have overrun a tracked submit's commit
 	a.restoreParks()               // lines queued before the restart rejoin their queue once
+	a.nameFromParked()             // the queue's oldest prompt names like a park press would
 	if len(a.parked) > 0 {
 		// a drop may hide this session's true last turn end: parks wait one
 		// full window past reconnect before they may flush
@@ -509,6 +515,10 @@ func (a *sessionActor) handle(m actorMsg) {
 		a.handleRestoreParks()
 	case msgParkDue:
 		a.handleParkDue()
+	case msgNameQueued: // the gate reads actor state, so the kick rides the mailbox
+		if a.firstPromptOpen() {
+			a.mgr.maybeNameSessionFrom(a, msg.prompt)
+		}
 	case msgInterrupt:
 		a.handleInterrupt(msg)
 	case msgModeCycle:
@@ -561,6 +571,9 @@ func (a *sessionActor) applyEvent(ev ctl.Event) {
 	}
 	a.refreshStatus()
 	if ev.Name == ctl.EventEntryAppend { // the first prompt may name the session
+		if a.view != nil && a.view.firstPrompt != "" {
+			a.firstPromptSent = false // the first prompt is known, the wait ends
+		}
 		a.mgr.maybeNameSession(a)
 	}
 	a.recallObserve(ev) // a tracked submit's row resolves or withholds here

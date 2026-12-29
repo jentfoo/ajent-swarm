@@ -33,6 +33,32 @@ const (
 // so tests can shrink it.
 var namerWait = 2 * time.Minute
 
+// firstPromptOpen reports whether the session still awaits its first prompt:
+// none committed in the view and none submitted upstream awaiting its entry.
+// A queued line may claim the title only while this holds; an unseeded view
+// proves nothing.
+func (a *sessionActor) firstPromptOpen() bool {
+	return a.view != nil && a.view.firstPrompt == "" && !a.firstPromptSent
+}
+
+// msgNameQueued carries one queued start prompt to its actor: the naming kick
+// a chain create fires, gated on state only the actor goroutine reads.
+type msgNameQueued struct{ prompt string }
+
+// nameQueuedPrompt kicks the labeler for a start prompt queued ahead of its
+// run. Best effort: a stopped or wedged actor drops the kick, and the prompt's
+// committed entry still names the session later.
+func (m *Manager) nameQueuedPrompt(sessionID, prompt string) {
+	a := m.route(sessionID)
+	if a == nil {
+		return
+	}
+	select {
+	case a.mailbox <- msgNameQueued{prompt: prompt}:
+	default:
+	}
+}
+
 // maybeNameSession schedules the one titling attempt for an unnamed session
 // that just committed its first typed prompt. Terminal-started sessions name
 // too: the label lives in swarm's own store, so ajent itself stays untouched.
@@ -44,9 +70,11 @@ func (m *Manager) maybeNameSession(a *sessionActor) {
 }
 
 // maybeNameSessionFrom titles from an explicit start prompt, the path a queued
-// first prompt takes before its run starts. One attempt per session: an
-// existing stored title or clear wins, so a rename landing while the labeler
-// runs is never overwritten. A one-shot is never titled.
+// first prompt takes before its run starts. Queued-line callers gate on
+// firstPromptOpen, so a queued line never outranks a prompt the session
+// already has. One attempt per session: an existing stored title or clear
+// wins, so a rename landing while the labeler runs is never overwritten.
+// A one-shot is never titled.
 func (m *Manager) maybeNameSessionFrom(a *sessionActor, prompt string) {
 	if m.bin == "" || m.noNaming || m.titleStore == nil || prompt == "" || a.oneshot.Load() {
 		return

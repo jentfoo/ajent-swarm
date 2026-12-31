@@ -598,7 +598,7 @@ export interface SchedulePreview {
 // with the cursor to continue back in time.
 export interface SavedEntriesPage {
   sessionId: string
-  head: string // the derived branch tip
+  head: string // the tip resume continues from
   path?: string
   entries: Entry[]
   cursor?: string

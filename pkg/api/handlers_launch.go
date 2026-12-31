@@ -68,7 +68,7 @@ func (s *apiServer) handleSavedSessions(w http.ResponseWriter, _ *http.Request) 
 }
 
 // handleSavedEntries pages one recorded transcript for offline browsing,
-// branching by a tip derived at read time.
+// branching by the tip resume would continue from.
 func (s *apiServer) handleSavedEntries(w http.ResponseWriter, r *http.Request) {
 	limit, ok := parseLimit(w, r)
 	if !ok {

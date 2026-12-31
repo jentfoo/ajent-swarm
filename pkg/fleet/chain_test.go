@@ -2355,8 +2355,8 @@ func writeSavedSession(t *testing.T, home, sessionID string, entries ...session.
 	dir, err := store.Dir(t.TempDir())
 	require.NoError(t, err)
 	var buf []byte
-	// the header predates every entry so the recorded tip resolves to the
-	// transcript's newest leaf, not the header itself
+	// the header leads the file, so the recorded tip resolves to the
+	// transcript's tail, never the header itself
 	hdr := session.Entry{ID: sessionID, Type: session.TypeSession,
 		TS: 1, Data: mustJSON(session.SessionData{Version: session.Version()})}
 	for _, e := range append([]session.Entry{hdr}, entries...) {

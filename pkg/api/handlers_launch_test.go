@@ -148,6 +148,42 @@ func launchStubTune(t *testing.T, wait time.Duration) func(*fleet.Options, strin
 	}
 }
 
+// savedSessEntry builds one session header entry for saved fixtures.
+func savedSessEntry(t *testing.T, id, name, home string, ts int64) session.Entry {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"version": 1, "cwd": home, "workspace": "/repo", "name": name,
+	})
+	require.NoError(t, err)
+	return session.Entry{ID: id, Type: session.TypeSession, TS: ts, Data: raw}
+}
+
+// savedMsgEntry builds one user text message entry for saved fixtures.
+func savedMsgEntry(t *testing.T, id, parent, text string, ts int64) session.Entry {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"message": map[string]any{
+			"role":    "user",
+			"content": []any{map[string]any{"type": "text", "data": map[string]any{"text": text}}},
+		},
+	})
+	require.NoError(t, err)
+	return session.Entry{ID: id, ParentID: parent, Type: session.TypeMessage, TS: ts, Data: raw}
+}
+
+// writeSavedTranscript appends one line per entry, the JSONL shape ajent records.
+func writeSavedTranscript(t *testing.T, path string, entries ...session.Entry) {
+	t.Helper()
+	var buf []byte
+	for _, e := range entries {
+		line, err := json.Marshal(e)
+		require.NoError(t, err)
+		buf = append(buf, line...)
+		buf = append(buf, '\n')
+	}
+	require.NoError(t, os.WriteFile(path, buf, 0o600))
+}
+
 // writeSavedFixtures lays down three transcripts: a named one holding an
 // abandoned fork the tip derivation must skip, a bare unnamed one, and one
 // whose last write is a rewind cursor.
@@ -163,45 +199,20 @@ func writeSavedFixtures(t *testing.T, home string) savedFixture {
 	}
 
 	write := func(name string, entries ...session.Entry) {
-		var buf []byte
-		for _, e := range entries {
-			line, err := json.Marshal(e)
-			require.NoError(t, err)
-			buf = append(buf, line...)
-			buf = append(buf, '\n')
-		}
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name), buf, 0o600))
+		writeSavedTranscript(t, filepath.Join(dir, name), entries...)
 	}
-	sessEntry := func(id, name string) session.Entry {
-		raw, err := json.Marshal(map[string]any{
-			"version": 1, "cwd": home, "workspace": "/repo", "name": name,
-		})
-		require.NoError(t, err)
-		return session.Entry{ID: id, Type: session.TypeSession, TS: now, Data: raw}
-	}
-	msgEntry := func(id, parent, text string, ts int64) session.Entry {
-		raw, err := json.Marshal(map[string]any{
-			"message": map[string]any{
-				"role":    "user",
-				"content": []any{map[string]any{"type": "text", "data": map[string]any{"text": text}}},
-			},
-		})
-		require.NoError(t, err)
-		return session.Entry{ID: id, ParentID: parent, Type: session.TypeMessage, TS: ts, Data: raw}
-	}
-
 	write("named.jsonl",
-		sessEntry(fix.namedID, "deploy-job"),
-		msgEntry("m1", fix.namedID, "ship it", now+1),
-		msgEntry("fork", "m1", "abandoned", now+2),
-		msgEntry("tip", "m1", "kept", now+5),
+		savedSessEntry(t, fix.namedID, "deploy-job", home, now),
+		savedMsgEntry(t, "m1", fix.namedID, "ship it", now+1),
+		savedMsgEntry(t, "fork", "m1", "abandoned", now+2),
+		savedMsgEntry(t, "tip", "m1", "kept", now+5),
 	)
-	write("plain.jsonl", sessEntry(fix.plainID, ""))
+	write("plain.jsonl", savedSessEntry(t, fix.plainID, "", home, now))
 	// ends on a rewind cursor: resume rebuilds r1's chain, the abandoned fork stays off
 	write("rewound.jsonl",
-		sessEntry(fix.rewindID, "rewound-job"),
-		msgEntry("r1", fix.rewindID, "first try", now+1),
-		msgEntry("a2", "r1", "kept answer", now+2),
+		savedSessEntry(t, fix.rewindID, "rewound-job", home, now),
+		savedMsgEntry(t, "r1", fix.rewindID, "first try", now+1),
+		savedMsgEntry(t, "a2", "r1", "kept answer", now+2),
 		session.Entry{ID: "rc", ParentID: "r1", Type: session.TypeHead, TS: now + 3},
 	)
 	return fix
@@ -245,7 +256,7 @@ func TestLaunchHandlers(t *testing.T) {
 			code, page := callJSON[fleet.SavedEntriesPage](t, client, server.URL,
 				http.MethodGet, "/api/saved-sessions/"+fix.namedID+"/entries", nil)
 			require.Equal(t, http.StatusOK, code)
-			assert.Equal(t, "tip", page.Head) // the abandoned fork loses to the live leaf
+			assert.Equal(t, "tip", page.Head) // the abandoned fork loses to the file tail
 			assert.Equal(t, []string{fix.namedID, "m1", "tip"}, entryIDs(page.Entries))
 			assert.Empty(t, page.Cursor) // the whole branch fit
 		})
@@ -281,6 +292,38 @@ func TestLaunchHandlers(t *testing.T) {
 				http.MethodGet, "/api/saved-sessions/01NOPE/entries", nil)
 			assert.Equal(t, http.StatusNotFound, code)
 		})
+	})
+
+	// a transcript holding a leaf stamped newer than its tail, the shape a
+	// concurrent writer leaves: the saved view must show the branch the
+	// listing counts and resume continues from, never the newest leaf
+	t.Run("saved_entries_follow_resume_branch", func(t *testing.T) {
+		server, client, home := newLaunchAPI(t)
+		dir := filepath.Join(home, "sessions", "proj")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		now := time.Now().UnixMilli()
+		id := "01SAVEDFORK00000001"
+		writeSavedTranscript(t, filepath.Join(dir, "forked.jsonl"),
+			savedSessEntry(t, id, "forked-job", home, now),
+			savedMsgEntry(t, "m1", id, "start here", now+1),
+			savedMsgEntry(t, "stray", "m1", "newer leaf", now+9),
+			savedMsgEntry(t, "tail", "m1", "tail text", now+2),
+		)
+
+		// the listing counts the tail's branch: two messages, m1 first
+		code, rows := callJSON[[]fleet.SavedSession](t, client, server.URL,
+			http.MethodGet, "/api/saved-sessions", nil)
+		require.Equal(t, http.StatusOK, code)
+		require.Len(t, rows, 1)
+		assert.Equal(t, 2, rows[0].Messages)
+		assert.Equal(t, "start here", rows[0].First)
+
+		// saved entries show that same branch under the same tip
+		code, page := callJSON[fleet.SavedEntriesPage](t, client, server.URL,
+			http.MethodGet, "/api/saved-sessions/"+id+"/entries", nil)
+		require.Equal(t, http.StatusOK, code)
+		assert.Equal(t, "tail", page.Head)
+		assert.Equal(t, []string{id, "m1", "tail"}, entryIDs(page.Entries))
 	})
 
 	t.Run("saved_entries_refuse_blocked_format", func(t *testing.T) {

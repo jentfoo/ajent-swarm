@@ -42,7 +42,7 @@ type SavedSession struct {
 // tip derived at read time, paged oldest-first like the live endpoint.
 type SavedEntriesPage struct {
 	SessionID string      `json:"sessionId"`
-	Head      string      `json:"head"` // the derived branch tip
+	Head      string      `json:"head"` // the tip resume continues from
 	Path      string      `json:"path,omitempty"`
 	Entries   []ctl.Entry `json:"entries"`
 	Cursor    string      `json:"cursor,omitempty"` // id of the oldest entry included
@@ -115,9 +115,10 @@ func launchNewer(rec, cur ChildRecord) bool {
 	return rec.PID > cur.PID
 }
 
-// SavedEntries reads one recorded transcript for offline browsing: the file
-// read branches by a tip derived at read time, since listings carry no head.
-// before names the previous page's oldest entry, the cursor continues back.
+// SavedEntries reads one recorded transcript for offline browsing, branching
+// by the tip resume would continue from: listings carry no head, so the read
+// derives one. before names the previous page's oldest entry, the cursor
+// continues back.
 func (m *Manager) SavedEntries(target, before string, limit int) (SavedEntriesPage, error) {
 	row, err := m.savedRow(target)
 	if err != nil {
@@ -210,46 +211,17 @@ func ambiguousSaved(target string, rows []session.Listed) error {
 		ErrAmbiguousSaved, target, len(rows), strings.Join(paths, ", "))
 }
 
-// recordedTip derives a recorded transcript's tip at read time: among the
-// entries nothing references as a parent, the one with the newest ts wins,
-// ids being ULIDs so they break exact ties in creation order. A rewind
-// leaves the abandoned fork's leaf aging while the live branch kept
-// appending, so the newest leaf converges on where the recording sits.
-// Cursors follow ajent's resolveHead rule: a trailing cursor resolves to its
-// parent, the head resume continues from. Cursors never win the scan.
+// recordedTip returns a recorded transcript's active tip: the file tail, or
+// the parent a trailing cursor names when the rewind landed no entries yet.
+// Keep in step with ajent's session.resolveHead, so the saved view shows the
+// branch its listing counts and resume continues from. A transcript can hold
+// several leaves after a rewind, and a leaf newer than the tail names a fork
+// resume would abandon.
 func recordedTip(entries []session.Entry) string {
-	if len(entries) == 0 {
-		return ""
+	if n := len(entries); n > 0 && entries[n-1].Type == session.TypeHead {
+		return entries[n-1].ParentID
 	}
-	if tail := entries[len(entries)-1]; tail.Type == session.TypeHead {
-		return tail.ParentID // the rewind was the newest write, nothing landed under it
-	}
-	parents := make(map[string]struct{}, len(entries))
-	for _, e := range entries {
-		if e.ParentID != "" {
-			parents[e.ParentID] = struct{}{}
-		}
-	}
-	var tip session.Entry
-	var has bool
-	better := func(e session.Entry) bool {
-		return !has || e.TS > tip.TS || (e.TS == tip.TS && e.ID > tip.ID)
-	}
-	for _, e := range entries {
-		if e.Type == session.TypeHead { // a cursor is a chain marker, never the tip
-			continue
-		}
-		if _, referenced := parents[e.ID]; referenced {
-			continue
-		}
-		if better(e) {
-			tip, has = e, true
-		}
-	}
-	if !has { // every entry referenced: a corrupt tree, the file tail stands in
-		tip = entries[len(entries)-1]
-	}
-	return tip.ID
+	return session.Head(entries)
 }
 
 // pageBranch windows one oldest-first branch like the live entries endpoint:

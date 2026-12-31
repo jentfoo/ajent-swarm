@@ -41,17 +41,20 @@ func TestTranscript(t *testing.T) {
 			{"rewind_abandoned_fork", []session.Entry{
 				ent("a", "", 1), ent("b", "a", 2),
 				ent("fork", "b", 3), // abandoned by a rewind, its leaf ages on
-				ent("live", "b", 9), // the branch that kept appending
+				ent("live", "b", 9), // the branch that kept appending, still the tail
 			}, "live"},
-			{"newest_leaf_of_many", []session.Entry{
+			// a leaf newer than the tail names a fork resume abandons: concurrent
+			// writers hold independent clocks, so file order alone decides
+			{"newer_fork_not_tip", []session.Entry{
 				ent("root", "", 1),
-				ent("f1", "root", 5), ent("f2", "root", 7), ent("main", "root", 6),
-			}, "f2"},
-			{"tie_breaks_by_id", []session.Entry{
+				ent("fork", "root", 9),
+				ent("main", "root", 5),
+			}, "main"},
+			{"equal_ts_tail_wins", []session.Entry{
 				ent("root", "", 1),
 				ent("01AAA", "root", 5), ent("01BBB", "root", 5),
 			}, "01BBB"},
-			{"cycle_falls_back_to_tail", []session.Entry{
+			{"cycle_serves_tail", []session.Entry{
 				ent("a", "b", 1), ent("b", "a", 2),
 			}, "b"},
 			// ajent's resolveHead rule: a trailing cursor resolves to its parent,
@@ -65,10 +68,10 @@ func TestTranscript(t *testing.T) {
 			{"trailing_cursor_unknown_parent", []session.Entry{
 				ent("a", "", 1), cur("k", "ghost", 2),
 			}, "ghost"},
-			{"mid_chain_cursor_not_tip", []session.Entry{
+			{"mid_chain_cursor", []session.Entry{
 				ent("a", "", 1), ent("b", "a", 2),
 				cur("k", "a", 3), // the rewind marker, content landed after
-				ent("d", "a", 4), // so the scan looks past it
+				ent("d", "a", 4),
 			}, "d"},
 		}
 		for _, tt := range tests {
@@ -84,7 +87,7 @@ func TestTranscript(t *testing.T) {
 		rows := []session.Entry{
 			ent("a", "", now), ent("b", "a", now+1),
 			ent("fork", "b", now+2), // abandoned by a rewind, its leaf ages on
-			ent("live", "b", now+8), // the branch that kept appending
+			ent("live", "b", now+8), // the branch that kept appending, still the tail
 		}
 
 		t.Run("empty_file_yields_no_branch", func(t *testing.T) {
@@ -94,11 +97,37 @@ func TestTranscript(t *testing.T) {
 			assert.Empty(t, recordedTip(entries))
 		})
 
-		t.Run("fork_loses_to_newer_leaf", func(t *testing.T) {
+		t.Run("fork_loses_to_tail", func(t *testing.T) {
 			writeTranscriptFixture(t, path, rows...)
 			entries, _, err := session.Read(path)
 			require.NoError(t, err)
 			assert.Equal(t, "live", recordedTip(entries))
+		})
+
+		// the head ajent recovers at resume is the contract the tip serves, so
+		// both answers must stay identical over writer-produced files
+		t.Run("tip_matches_resume_head", func(t *testing.T) {
+			writeTranscriptFixture(t, path,
+				ent("a", "", now), ent("fork", "a", now+9), ent("tail", "a", now+3))
+			entries, _, err := session.Read(path)
+			require.NoError(t, err)
+			w, err := session.Open(path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			assert.Equal(t, "tail", recordedTip(entries))
+			assert.Equal(t, w.Head(), recordedTip(entries))
+		})
+
+		t.Run("resume_head_after_rewind", func(t *testing.T) {
+			writeTranscriptFixture(t, path,
+				ent("a", "", now), ent("b", "a", now+1), cur("c", "a", now+2))
+			entries, _, err := session.Read(path)
+			require.NoError(t, err)
+			w, err := session.Open(path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = w.Close() })
+			assert.Equal(t, "a", recordedTip(entries))
+			assert.Equal(t, w.Head(), recordedTip(entries))
 		})
 
 		t.Run("torn_tail_skipped", func(t *testing.T) {
@@ -112,14 +141,6 @@ func TestTranscript(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, entries, 4)
 			assert.Equal(t, "live", recordedTip(entries))
-		})
-
-		t.Run("trailing_cursor_resolves_parent", func(t *testing.T) {
-			writeTranscriptFixture(t, path,
-				ent("a", "", now), ent("b", "a", now+1), cur("c", "a", now+2))
-			entries, _, err := session.Read(path)
-			require.NoError(t, err)
-			assert.Equal(t, "a", recordedTip(entries))
 		})
 	})
 

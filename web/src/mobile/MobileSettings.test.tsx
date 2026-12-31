@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router'
+import type { ReactElement } from 'react'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import MobileSettings from './MobileSettings'
@@ -28,9 +29,9 @@ function stubNotification(permission: 'granted' | 'denied') {
   )
 }
 
-function renderSettings() {
+function renderSettings(initialEntry = '/') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <AuthProvider>
         <SwarmProvider>
           <WorkspaceProvider>
@@ -39,6 +40,45 @@ function renderSettings() {
         </SwarmProvider>
       </AuthProvider>
     </MemoryRouter>,
+  )
+}
+
+// renderRoutedSettings mounts the screen behind its route beside a launcher
+// stand-in, so the Back pop's landing is readable.
+function renderRoutedSettings() {
+  return render(
+    <MemoryRouter initialEntries={['/']}>
+      <AuthProvider>
+        <SwarmProvider>
+          <WorkspaceProvider>
+            <Routes>
+              <Route path="/m/settings" element={<MobileSettings />} />
+              <Route path="*" element={<SettingsLauncher />} />
+            </Routes>
+          </WorkspaceProvider>
+        </SwarmProvider>
+      </AuthProvider>
+    </MemoryRouter>,
+  )
+}
+
+// PathProbe prints the router's path, so the Back pop's landing is readable.
+function PathProbe(): ReactElement {
+  const location = useLocation()
+  return <span data-testid="path">{location.pathname}</span>
+}
+
+// SettingsLauncher drives MemoryRouter onto the settings route, standing in
+// for the launcher link that leaves an in-app entry behind it.
+function SettingsLauncher(): ReactElement {
+  const navigate = useNavigate()
+  return (
+    <>
+      <PathProbe />
+      <button type="button" onClick={() => navigate('/m/settings')}>
+        open settings
+      </button>
+    </>
   )
 }
 
@@ -60,6 +100,28 @@ describe('MobileSettings', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it('offers back only after in-app navigation', async () => {
+    renderRoutedSettings()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'open settings' }))
+    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+
+    // the launcher entry sits behind the route, so Back pops instead of
+    // stacking another home entry
+    await user.click(screen.getByRole('button', { name: '← Back' }))
+    expect(await screen.findByTestId('path')).toHaveTextContent('/')
+  })
+
+  it('renders no back on a cold deep link', async () => {
+    renderSettings('/m/settings')
+
+    // a lone initial entry carries react-router's 'default' key, like a
+    // bookmark, so the header shows the title alone
+    await screen.findByRole('heading', { name: 'Settings' })
+    expect(screen.queryByRole('button', { name: '← Back' })).not.toBeInTheDocument()
   })
 
   it('toggles theme from inside settings', async () => {

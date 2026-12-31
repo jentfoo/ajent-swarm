@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 
 import { RenameEditorModal } from '../session/RenameControl'
 import { tildePath } from '../session/names'
+import { relativeTime } from '../session/rewind'
 import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMenu'
 import { CheckIcon, MoreHorizontalIcon } from '../ui/icons'
 import { GroupDot } from '../ui/GroupDot'
@@ -13,10 +14,12 @@ import { NewerFormatBadge } from '../session/NewerFormatBadge'
 import { useSessionNamer } from '../session/useSessionLabel'
 import { useResume } from '../hooks/useResume'
 import { useStop } from '../hooks/useStop'
+import { useNow } from '../hooks/useNow'
 import { useArmedConfirm } from '../hooks/useArmedConfirm'
 import { Toasts } from '../hooks/Toasts'
 import { useGroupWrites } from '../hooks/useGroupWrites'
 import { useAuth } from '../providers/auth'
+import { useSwarm } from '../providers/swarm'
 import { useWorkspace } from '../providers/workspace'
 import { chainNoticeOf, groupPositions, instanceKey, isActionable } from '../workspace/attention'
 import type { GroupStackPos } from '../workspace/attention'
@@ -58,6 +61,7 @@ export function SwitcherRows({
   // finger, lifted state so every row can highlight itself as the target
   const [drag, setDrag] = useState<{ sourceId: string; target: string | null } | null>(null)
   const { setChainDraft, setQueueDraft } = useWorkspace()
+  const { sessionsLoaded } = useSwarm()
   // grouping writes report through their own stack like the desktop rail's drops
   const { group: groupWrite, toasts } = useGroupWrites()
   // the rows feed the member counts unnamed dots report
@@ -67,9 +71,30 @@ export function SwitcherRows({
     () => new Set(rows.filter((r) => r.status !== 'ended').map((r) => r.sessionId)),
     [rows],
   )
+  // sessions listed twice carry a pid badge so the rows stay tellable apart
+  const twinIds = useMemo(() => {
+    const seen = new Set<string>()
+    const twins = new Set<string>()
+    for (const s of rows) {
+      if (seen.has(s.sessionId)) twins.add(s.sessionId)
+      seen.add(s.sessionId)
+    }
+    return twins
+  }, [rows])
+  // the wait ages beside the status badge, one coarse tick keeps it honest
+  const now = useNow(15_000)
 
+  // the roster has not committed yet: loading reads truthfully instead of
+  // claiming an empty fleet
+  if (!sessionsLoaded) {
+    return (
+      <p className="muted rows-empty" role="status" aria-busy="true">
+        Loading sessions…
+      </p>
+    )
+  }
   if (rows.length === 0) {
-    return <p className="muted rows-empty">No sessions yet. Launch one below.</p>
+    return <p className="muted rows-empty">No sessions yet. Launch one above.</p>
   }
   const sections = groupSwitcherRows(rows)
   return (
@@ -88,6 +113,8 @@ export function SwitcherRows({
                 <SwitchRow
                   key={instanceKey(row.sessionId, row.pid)}
                   row={row}
+                  now={now}
+                  twin={twinIds.has(row.sessionId)}
                   pos={positions.get(instanceKey(row.sessionId, row.pid))}
                   groupCounts={groupCounts}
                   drag={drag}
@@ -115,7 +142,13 @@ export function SwitcherRows({
       {/* the shared rename editor (session/RenameControl) rides above the
           rows as a modal, like every other surface, and as its own history
           layer on phones */}
-      {renaming !== null && <RenameLayer row={renaming} onDone={() => setRenaming(null)} />}
+      {renaming !== null && (
+        <RenameLayer
+          sessionId={renaming.sessionId}
+          label={renaming.label}
+          onDone={() => setRenaming(null)}
+        />
+      )}
       {/* one pushed settings screen, rebound to whichever row was tapped */}
       {settingsId !== null && (
         <SettingsScreen sessionId={settingsId} open onClose={() => setSettingsId(null)} />
@@ -145,20 +178,33 @@ export function SwitcherRows({
 
 // RenameLayer mounts the open editor as its own history layer, so platform
 // back peels the editor while the rows beneath stay put, the shared
-// RenameEditorModal itself stays desktop-neutral.
-function RenameLayer({ row, onDone }: { row: SwitcherRow; onDone: () => void }): ReactElement {
+// RenameEditorModal itself stays desktop-neutral. Exported for the session
+// screen's header menu, which renames the same stored title.
+export function RenameLayer({
+  sessionId,
+  label,
+  onDone,
+}: {
+  sessionId: string
+  label: string
+  onDone: () => void
+}): ReactElement {
   useOverlayBack(onDone)
-  return <RenameEditorModal sessionId={row.sessionId} initial={row.label} onDone={onDone} />
+  return <RenameEditorModal sessionId={sessionId} initial={label} onDone={onDone} />
 }
 
 // SwitchRow renders one launcher row: a shrinking text column (name, badges,
 // path, reason with its check-off) beside the trailing action edge. The group
-// dot leads the name line and the row washes in its group's hue. The row
+// dot leads the name line and the row washes in its group's hue. Twins badge
+// their pid, a state's age rides beside the status, and held seats and
+// swarm-spawned runs badge the reason line like the desktop cards. The row
 // itself opens on tap while the Open control inside gives keyboard users the
 // same activation, and the ⋯ trigger opens the shared session menu at the
 // button, carrying the row's agent settings, rename and chain entries.
 function SwitchRow({
   row,
+  now,
+  twin,
   pos,
   groupCounts,
   drag,
@@ -173,6 +219,8 @@ function SwitchRow({
   onDrop,
 }: {
   row: SwitcherRow
+  now: number // the tick the wait age reads against
+  twin: boolean // another live row serves the same session id
   pos: GroupStackPos | undefined
   groupCounts: ReadonlyMap<string, number> // unnamed dots' member counts
   drag: { sourceId: string; target: string | null } | null
@@ -251,11 +299,15 @@ function SwitchRow({
           )}
           <span className="switch-name">{row.label}</span>
           <StatusBadge status={row.status} />
+          {twin && <span className="badge">pid {row.pid ?? 0}</span>}
           {/* the glyph alone fits the row, ended or alive */}
           {row.oneshot === true && <OneshotBadge compact />}
           {/* a blocked recording explains the resume the row refuses */}
           {row.blocked === true && <NewerFormatBadge />}
           {row.queued > 0 && <span className="badge">{row.queued} queued</span>}
+          {row.since !== undefined && row.since > 0 && (
+            <span className="muted rail-wait">{relativeTime(row.since, now, { bare: true })}</span>
+          )}
         </span>
         {/* the path sub-line mirrors the desktop rail row: full tilde-folded
             workspace, hover title carries the absolute directory */}
@@ -270,6 +322,13 @@ function SwitchRow({
           ) : (
             row.reason !== '' && <span className="muted switch-reason">{row.reason}</span>
           )}
+          {/* a held seat means a takeover is needed; the free default stays quiet */}
+          {row.seatHeld && (
+            <span className={row.seatOurs ? 'badge accent' : 'badge warn'}>
+              seat: {row.seatHolder || 'held'}
+            </span>
+          )}
+          {row.spawnedBy === 'swarm' && <span className="badge accent">swarm</span>}
           {canCheckOff && (
             <button
               type="button"

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useSearchParams } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,6 +16,7 @@ import { WorkspaceProvider } from '../providers/workspace'
 
 const LIVE = '01LIVESESSION000000'
 const ENDED = '01ENDEDSESSION00000'
+const OTHER = '01OTHERSESSION0000'
 
 function liveRow() {
   return [
@@ -302,11 +303,12 @@ describe('MobileHome', () => {
     expect(screen.getByRole('button', { name: 'Resume' })).toBeDisabled()
   })
 
-  it('refreshes both listings on pull down', async () => {
+  it('refreshes the listings and digest on pull down', async () => {
     // the pull's saved re-read holds until released, so the refreshing state
     // is observable rather than a transient flash
     let savedCalls = 0
     let sessionCalls = 0
+    let attentionCalls = 0
     let release!: () => void
     const gate = new Promise<void>((r) => {
       release = r
@@ -322,7 +324,10 @@ describe('MobileHome', () => {
         sessionCalls++
         return Response.json(liveRow())
       }
-      if (path === '/api/attention') return Response.json([])
+      if (path === '/api/attention') {
+        attentionCalls++
+        return Response.json([])
+      }
       if (path === '/api/models/options') return Response.json([])
       if (path === '/api/saved-sessions') {
         savedCalls++
@@ -337,15 +342,17 @@ describe('MobileHome', () => {
     // wait it out rather than racing the two replies under load
     await vi.waitFor(() => expect(savedCalls).toBe(1))
     const sessionsBefore = sessionCalls
+    const attentionBefore = attentionCalls
 
     const home = document.querySelector('.mobile-home') as HTMLElement
     fireEvent.touchStart(home, { touches: [{ clientY: 400 }] })
     fireEvent.touchMove(home, { touches: [{ clientY: 480 }] })
     fireEvent.touchEnd(home, { touches: [], changedTouches: [{ clientY: 480 }] })
 
-    // both listings re-read immediately rather than waiting out a cadence
+    // all three reads re-fire immediately rather than waiting out a cadence
     await vi.waitFor(() => expect(savedCalls).toBe(2))
     expect(sessionCalls).toBeGreaterThan(sessionsBefore)
+    expect(attentionCalls).toBeGreaterThan(attentionBefore)
     expect(screen.getByText('Refreshing…')).toBeInTheDocument()
 
     // the status floats out of flow instead of opening a line above the
@@ -359,6 +366,251 @@ describe('MobileHome', () => {
 
     act(() => release())
     await waitFor(() => expect(screen.queryByText('Refreshing…')).not.toBeInTheDocument())
+  })
+
+  it('resumes a saved recording typed by id', async () => {
+    fetcher.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/me')
+        return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+      if (path === '/api/sessions' && init?.method === 'POST') {
+        expect(JSON.parse(String(init.body))).toEqual({
+          workspace: '/home/you/project',
+          mode: 'resume',
+          target: ENDED,
+        })
+        return Response.json({ sessionId: '01RESUMED000000000', pid: 7 })
+      }
+      if (path === '/api/sessions') return Response.json(liveRow())
+      if (path === '/api/attention' || path === '/api/models/options') return Response.json([])
+      if (path === '/api/saved-sessions') {
+        return Response.json([{ id: ENDED, target: ENDED, workspace: '/home/you/old' }])
+      }
+      throw new Error(`unexpected fetch ${String(url)}`)
+    })
+
+    renderHome()
+    await screen.findByText('fix login flow')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Launch…' }))
+
+    await user.type(screen.getByLabelText('Session id or name (optional)'), ENDED)
+    await user.click(screen.getByTestId('launch-new'))
+
+    await vi.waitFor(() => {
+      const launches = fetcher.mock.calls.filter(
+        ([u, init]) => String(u) === '/api/sessions' && init?.method === 'POST',
+      )
+      expect(launches).toHaveLength(1)
+    })
+  })
+
+  it('creates or resumes by name', async () => {
+    fetcher.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/me')
+        return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+      if (path === '/api/sessions' && init?.method === 'POST') {
+        expect(JSON.parse(String(init.body))).toEqual({
+          workspace: '/home/you/project',
+          mode: 'session',
+          target: 'nightly',
+        })
+        return Response.json({ sessionId: '01NEWSESSION0000000', pid: 7 })
+      }
+      if (path === '/api/sessions') return Response.json(liveRow())
+      if (path === '/api/attention' || path === '/api/models/options') return Response.json([])
+      if (path === '/api/saved-sessions') return Response.json([])
+      throw new Error(`unexpected fetch ${String(url)}`)
+    })
+
+    renderHome()
+    await screen.findByText('fix login flow')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Launch…' }))
+
+    await user.type(screen.getByLabelText('Session id or name (optional)'), 'nightly')
+    await user.click(screen.getByTestId('launch-new'))
+
+    await vi.waitFor(() => {
+      const launches = fetcher.mock.calls.filter(
+        ([u, init]) => String(u) === '/api/sessions' && init?.method === 'POST',
+      )
+      expect(launches).toHaveLength(1)
+    })
+  })
+
+  it('refuses a blocked typed id', async () => {
+    fetcher.mockImplementation(async (url: string | URL) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/me')
+        return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+      if (path === '/api/sessions') return Response.json(liveRow())
+      if (path === '/api/attention' || path === '/api/models/options') return Response.json([])
+      if (path === '/api/saved-sessions') {
+        return Response.json([
+          {
+            id: ENDED,
+            target: ENDED,
+            workspace: '/home/you/old',
+            updatedMs: 0,
+            messages: 1,
+            blocked: true,
+            live: false,
+          },
+        ])
+      }
+      throw new Error(`unexpected fetch ${String(url)}`)
+    })
+
+    renderHome()
+    await screen.findByText('fix login flow')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Launch…' }))
+
+    await user.type(screen.getByLabelText('Session id or name (optional)'), ENDED)
+
+    // the refusal names itself and stands the launch down before any POST
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Recorded in a newer format, so this session cannot be resumed.',
+    )
+    expect(screen.getByTestId('launch-new')).toBeDisabled()
+    expect(
+      fetcher.mock.calls.some(
+        ([u, init]) => String(u) === '/api/sessions' && init?.method === 'POST',
+      ),
+    ).toBe(false)
+  })
+
+  it('caps the saved list and narrows it by the target', async () => {
+    const recorded = Array.from({ length: 12 }, (_, i) => ({
+      id: `01SAVED${String(i).padStart(12, '0')}`,
+      target: `01SAVED${String(i).padStart(12, '0')}`,
+      workspace: '/home/you/old',
+    }))
+    fetcher.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/me')
+        return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+      if (path === '/api/sessions' && init?.method === 'POST') {
+        return Response.json({ sessionId: '01RESUMED000000000', pid: 7 })
+      }
+      if (path === '/api/sessions') return Response.json(liveRow())
+      if (path === '/api/attention' || path === '/api/models/options') return Response.json([])
+      if (path === '/api/saved-sessions') return Response.json(recorded)
+      throw new Error(`unexpected fetch ${String(url)}`)
+    })
+
+    renderHome()
+    await screen.findByText('fix login flow')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Launch…' }))
+
+    // the empty target caps the list and says what it hid
+    const savedRows = () =>
+      within(screen.getByLabelText('Saved sessions')).getAllByRole('button', { name: 'Resume' })
+    expect(await screen.findAllByRole('button', { name: 'Resume' })).toHaveLength(11) // the ended row's inline resume rides along
+    expect(savedRows()).toHaveLength(10)
+    expect(
+      screen.getByText(
+        'Showing the 10 most recent of 12 recorded sessions; type an id or name above to narrow.',
+      ),
+    ).toBeInTheDocument()
+
+    // typing narrows past the cap
+    await user.type(screen.getByLabelText('Session id or name (optional)'), recorded[3]!.id)
+    expect(savedRows()).toHaveLength(1)
+    expect(screen.queryByText(/most recent of/)).not.toBeInTheDocument()
+  })
+
+  it('filters the rows by name and workspace', async () => {
+    fetcher.mockImplementation(async (url: string | URL) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/me')
+        return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+      if (path === '/api/sessions')
+        return Response.json([
+          { ...liveRow()[0]!, workspace: '/home/you/project' },
+          { ...liveRow()[0]!, sessionId: OTHER, title: 'other work', workspace: '/srv/other' },
+        ])
+      if (path === '/api/attention' || path === '/api/models/options') return Response.json([])
+      if (path === '/api/saved-sessions') return Response.json([])
+      throw new Error(`unexpected fetch ${String(url)}`)
+    })
+
+    renderHome()
+    await screen.findByText('fix login flow')
+    expect(screen.getByText('other work')).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('searchbox', { name: 'Filter sessions' }), '/srv')
+
+    expect(screen.queryByText('fix login flow')).not.toBeInTheDocument()
+    expect(screen.getByText('other work')).toBeInTheDocument()
+    // the count trails the keystrokes through its announce debounce
+    expect(await screen.findByText('1 of 2 sessions')).toBeInTheDocument()
+  })
+
+  it('offers Clear filters on a miss', async () => {
+    renderHome()
+    await screen.findByText('fix login flow')
+
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('searchbox', { name: 'Filter sessions' }), 'zzz')
+
+    expect(screen.getByText('No sessions match “zzz”.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+    expect(screen.getByText('fix login flow')).toBeInTheDocument()
+    expect(screen.getByText('ended')).toBeInTheDocument()
+  })
+
+  it('narrows the rows through the group strip', async () => {
+    fetcher.mockImplementation(async (url: string | URL) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/me')
+        return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+      if (path === '/api/sessions')
+        return Response.json([
+          { ...liveRow()[0]!, groupId: 'grp_1', groupName: 'the task', groupColor: 2 },
+          {
+            ...liveRow()[0]!,
+            sessionId: OTHER,
+            title: 'other work',
+            groupId: 'grp_1',
+            groupName: 'the task',
+            groupColor: 2,
+          },
+          { ...liveRow()[1]!, sessionId: '01LOOSE000000000' },
+        ])
+      if (path === '/api/attention' || path === '/api/models/options') return Response.json([])
+      if (path === '/api/saved-sessions') return Response.json([])
+      throw new Error(`unexpected fetch ${String(url)}`)
+    })
+
+    renderHome()
+    await screen.findByText('fix login flow')
+    expect(screen.getByText('other work')).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    // the strip's own dot, not the row dots wearing the same group name
+    const stripDot = () =>
+      within(document.querySelector('.rail-filter')!).getByRole('button', { name: 'the task' })
+    await user.click(stripDot())
+
+    // the strip narrows to the dot's members, the loose row waits behind it
+    expect(screen.getByText('fix login flow')).toBeInTheDocument()
+    expect(screen.getByText('other work')).toBeInTheDocument()
+    expect(screen.queryByText('ended')).not.toBeInTheDocument()
+
+    // All restores the whole launcher
+    await user.click(screen.getByRole('button', { name: 'All' }))
+    expect(screen.getByText('ended')).toBeInTheDocument()
+
+    // pressing the active dot again clears it too
+    await user.click(stripDot())
+    expect(screen.queryByText('ended')).not.toBeInTheDocument()
+    await user.click(stripDot())
+    expect(screen.getByText('ended')).toBeInTheDocument()
   })
 
   it('keeps short pulls from refreshing', async () => {

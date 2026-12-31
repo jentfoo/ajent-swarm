@@ -1266,6 +1266,18 @@ label {
     min-width: 44px;
     min-height: 44px;
   }
+  /* discard confirms, run-detail actions, chain targets, checkbox rows, the
+     rename editor, agent-settings toggles and the ended banner's resume meet
+     the touch floor */
+  .dialog-actions button,
+  .chain-target-row,
+  .check-row,
+  .weekday-chip,
+  .rename-actions button,
+  .setting-row button,
+  .mobile-session .banner button {
+    min-height: 44px;
+  }
 }
 
 /* live stream */
@@ -2897,6 +2909,37 @@ label {
   padding: calc(var(--unit) * 2) calc(var(--unit) * 3);
   overflow-y: auto;
 }
+/* the preview's find trigger floats inside this wrapper rather than over the
+   scroll port itself, so the anchor and pin math above never sees it */
+.transcript-preview-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.transcript-preview-wrap .transcript-preview {
+  flex: 1;
+  min-height: 0;
+}
+/* the find row rides above the scroll port: a sticky lane holding the trigger
+   at rest and the open surface while it runs, taps passing through the lane
+   itself to whatever sits beneath */
+.preview-find {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  padding: calc(var(--unit) * 1) calc(var(--unit) * 2);
+  pointer-events: none;
+}
+.preview-find > * {
+  pointer-events: auto;
+}
+.preview-find .find-open,
+.preview-find .find-bar {
+  position: static;
+}
 
 /* the editor fills small screens, so mobile gets a full-screen form. Dialogs
    center inside the backdrop, which rides the published keyboard inset like
@@ -3200,6 +3243,19 @@ label {
 }
 .mobile-home h2 button {
   min-height: 44px; /* touch floor: the launch/hide toggle */
+}
+/* the launcher's group strip keeps the rail's look but scrolls sideways, its
+   dots and All meeting the touch floor the row dots' hit areas ride */
+.mobile-home .rail-filter {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  margin-bottom: calc(var(--unit) * 2);
+  min-height: 44px;
+}
+.mobile-home .rail-filter-all {
+  min-height: 44px;
 }
 .mobile-links {
   display: flex;
@@ -3517,13 +3573,14 @@ label {
   padding-top: calc(env(safe-area-inset-top, 0px) + var(--unit) * 2);
 }
 /* the ended session reads as a bounded flex screen like .mobile-session: the
-   header stands still and the recorded transcript is the one scroller */
+   header stands still and the recorded transcript is the one scroller, its
+   find wrapper stretching with it */
 .ended-screen {
   display: flex;
   flex-direction: column;
   height: 100%;
 }
-.ended-screen .transcript-preview {
+.ended-screen .transcript-preview-wrap {
   flex: 1;
   min-height: 0;
 }
@@ -3561,6 +3618,11 @@ label {
 /* full-screen settings */
 .mobile-settings h2 {
   font-size: var(--fs-title);
+}
+/* the settings header rides the pushed screens' row but the page scrolls
+   under it, so the sticky top bar never competes with a sticky header */
+.mobile-settings .pushed-header {
+  position: static;
 }
 /* every top-level settings card, so sections read as separate rows */
 .settings-card {

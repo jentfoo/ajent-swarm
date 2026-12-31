@@ -513,7 +513,8 @@ type JobRowProps = {
   onFire: () => void
 }
 
-// JobExcerpt renders one clipped row line with the full text as its tooltip.
+// JobExcerpt renders one clipped row line with the full text as its tooltip,
+// the desktop table cell's presentation.
 function JobExcerpt({ className, excerpt }: { className: string; excerpt: Excerpt }) {
   return (
     <div className={`muted small-note ${className}`} title={excerpt.title}>
@@ -628,7 +629,8 @@ function JobCard({ job, facts, firing, onToggle, onFire }: JobRowProps) {
         )}
       </span>
       <div className="muted small-note">{facts.path}</div>
-      {facts.prompt && <JobExcerpt className="run-prompt-cell" excerpt={facts.prompt} />}
+      {/* the card renders the full text unclipped, no tooltip to reach for */}
+      {facts.prompt && <p className="run-card-text">{facts.prompt.title}</p>}
       {/* the schedule cell's badge-or-summary beside the next-run slot, with a
           label since phones have no column headers to read them from */}
       <div className="job-card-when">
@@ -636,7 +638,7 @@ function JobCard({ job, facts, firing, onToggle, onFire }: JobRowProps) {
         <span className="muted">Next run: {facts.nextRunText}</span>
       </div>
       {facts.errorExcerpt && (
-        <JobExcerpt className="run-error-excerpt" excerpt={facts.errorExcerpt} />
+        <p className="muted small-note run-card-text">{facts.errorExcerpt.title}</p>
       )}
       {/* switch-actions carries the 44px floors and wrap; the toggle joins it
           so every card control sits in one touch-sized action row */}

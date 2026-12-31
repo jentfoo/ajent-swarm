@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import MobileSessionScreen from './MobileSessionScreen'
 import MobileShell from './MobileShell'
+import { DraftSurfaces } from '../DraftSurfaces'
 import type { ReactElement } from 'react'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
 import { resetDrafts } from '../session/draftStore'
-import { stubCoarsePointer } from '../test/matchMedia'
+import { stubCoarsePointer, stubPhoneLayout } from '../test/matchMedia'
 import { MockWebSocket } from '../test/mockWebSocket'
 
 // The mobile single-session screen over the real stream client: compact
@@ -23,18 +24,18 @@ const VIEW = '01MOBILEVIEW00000'
 const OTHER = '01MOBILEVIEW00001'
 
 class FetchRouter {
-  handler = vi.fn((url: string | URL, _init?: RequestInit): Response | Promise<Response> => {
+  handler = vi.fn((url: string | URL, init?: RequestInit): Response | Promise<Response> => {
     const key = String(url)
       .replace(/^https?:\/\/[^/]+/, '')
       .split('?')[0]
     const respond = this.routes.get(key)
     if (!respond) throw new Error(`unexpected fetch ${String(url)}`)
-    return respond()
+    return respond(init)
   })
 
-  private routes = new Map<string, () => Response | Promise<Response>>()
+  private routes = new Map<string, (init?: RequestInit) => Response | Promise<Response>>()
 
-  on(url: string, respond: () => Response | Promise<Response>): this {
+  on(url: string, respond: (init?: RequestInit) => Response | Promise<Response>): this {
     this.routes.set(url, respond)
     return this
   }
@@ -142,8 +143,8 @@ describe('MobileSessionScreen', () => {
     vi.unstubAllGlobals()
   })
 
-  // PathProbe shows the route the router landed on, so navigation assertions
-  // read the URL instead of guessing what a bare MemoryRouter did.
+  // PathProbe shows the route the router landed on, mounted beside the routes
+  // so navigation assertions read the URL even when a route reuses the screen
   function PathProbe(): ReactElement {
     const location = useLocation()
     return <span data-testid="path">{location.pathname}</span>
@@ -155,7 +156,6 @@ describe('MobileSessionScreen', () => {
     const routes = (
       <Routes>
         <Route path="/s/:sessionId" element={<MobileSessionScreen />} />
-        <Route path="*" element={<PathProbe />} />
       </Routes>
     )
     return render(
@@ -164,6 +164,8 @@ describe('MobileSessionScreen', () => {
           <SwarmProvider>
             <WorkspaceProvider>
               {inShell ? <MobileShell>{routes}</MobileShell> : routes}
+              <DraftSurfaces />
+              <PathProbe />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -216,6 +218,7 @@ describe('MobileSessionScreen', () => {
                 <Route path="/" element={<p>launcher</p>} />
                 <Route path="/s/:sessionId" element={<MobileSessionScreen />} />
               </Routes>
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -234,6 +237,7 @@ describe('MobileSessionScreen', () => {
               <Routes>
                 <Route path="/s/:sessionId" element={<MobileSessionScreen />} />
               </Routes>
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -509,11 +513,17 @@ describe('MobileSessionScreen', () => {
       'Steer the running turn',
     )
 
-    // the header menu keeps the global route alone
+    // the header menu keeps the session-wide verbs alone: a one-shot steers
+    // and exits, so the chain entries and the verb screens stand down
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Session actions' }))
     expect(await screen.findByRole('menu')).toBeInTheDocument()
-    expect(screen.getAllByRole('menuitem').map((el) => el.textContent)).toEqual(['Global settings'])
+    expect(
+      screen
+        .getAllByRole('menuitem')
+        .map((el) => el.textContent)
+        .sort(),
+    ).toEqual(['Copy session id', 'Global settings', 'Group…', 'Pin', 'Rename…'])
   })
 
   it('stops a working turn from beside send rather than the header', async () => {
@@ -1003,6 +1013,73 @@ describe('MobileSessionScreen', () => {
     expect(screen.queryByText('Connecting to the session stream…')).not.toBeInTheDocument()
   })
 
+  it('resumes an ended session from its banner', async () => {
+    fetcher.on('/api/sessions', (init) =>
+      init?.method === 'POST'
+        ? Response.json({ sessionId: '01RESUMED000000000', pid: 42 })
+        : Response.json([
+            {
+              sessionId: VIEW,
+              state: 'exited',
+              detail: 'exit status 1',
+              workspace: '/home/you/project',
+              seatHeld: false,
+              seatOurs: false,
+              running: false,
+              idle: true,
+              openInteractions: 0,
+              spawnedBy: 'swarm',
+            },
+          ]),
+    )
+    renderScreen()
+    await openSocket() // opened but silent: an ended session serves no stream
+    expect(await screen.findByText(/Session ended: exit status 1\./)).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Resume' }))
+
+    // the roster's recorded facts resume the run, the view follows the new id
+    await vi.waitFor(() => {
+      const launches = fetcher.handler.mock.calls.filter(
+        ([u, init]) => String(u) === '/api/sessions' && init?.method === 'POST',
+      )
+      expect(launches).toHaveLength(1)
+      expect(JSON.parse(String(launches[0]![1]?.body))).toEqual({
+        workspace: '/home/you/project',
+        mode: 'resume',
+        target: VIEW,
+      })
+    })
+    expect(await screen.findByTestId('path')).toHaveTextContent('/s/01RESUMED000000000')
+  })
+
+  it('names the missing workspace on an ended banner', async () => {
+    fetcher.on('/api/sessions', () =>
+      Response.json([
+        {
+          sessionId: VIEW,
+          state: 'exited',
+          detail: 'exit status 1',
+          seatHeld: false,
+          seatOurs: false,
+          running: false,
+          idle: true,
+          openInteractions: 0,
+          spawnedBy: 'swarm',
+        },
+      ]),
+    )
+    renderScreen()
+    await openSocket() // opened but silent: an ended session serves no stream
+
+    // the banner explains the refusal instead of offering a dead control
+    expect(
+      await screen.findByText('No recorded workspace, so this session cannot be resumed.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+  })
+
   it('banners a replayed exit without the phase settling', async () => {
     renderScreen()
     const ws = await openSocket()
@@ -1209,7 +1286,18 @@ describe('MobileSessionScreen', () => {
         .getAllByRole('menuitem')
         .map((el) => el.textContent)
         .sort(),
-    ).toEqual(['Agent settings', 'Global settings', 'Rewind', 'Tools'])
+    ).toEqual([
+      'Agent settings',
+      'Chain after…',
+      'Chain new session…',
+      'Copy session id',
+      'Global settings',
+      'Group…',
+      'Pin',
+      'Rename…',
+      'Rewind',
+      'Tools',
+    ])
   })
 
   it('opens global settings from the header menu', async () => {
@@ -1224,6 +1312,211 @@ describe('MobileSessionScreen', () => {
     const user = userEvent.setup()
     await openHeaderMenu(user, 'Global settings')
     expect(await screen.findByTestId('path')).toHaveTextContent('/m/settings')
+  })
+
+  it('chains a new session from the header menu', async () => {
+    // the follow-up form reads the launch facts beside the roster
+    fetcher.on('/api/models/options', () => Response.json([]))
+    fetcher.on('/api/saved-sessions', () => Response.json([]))
+    stubPhoneLayout()
+    renderScreen()
+    const ws = await openSocket()
+    act(() => {
+      ws.message({ type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+    })
+    await screen.findByRole('button', { name: /sonnet/ })
+
+    const user = userEvent.setup()
+    await openHeaderMenu(user, 'Chain new session…')
+
+    // the shared draft lands and the pushed follow-up form takes over
+    expect(
+      await screen.findByRole('dialog', { name: 'Chain new session after 01MOBILE…' }),
+    ).toBeInTheDocument()
+  })
+
+  it('chains after a picker target from the header menu', async () => {
+    fetcher.on('/api/sessions', () =>
+      Response.json([
+        {
+          sessionId: VIEW,
+          state: 'online',
+          seatHeld: false,
+          seatOurs: false,
+          running: false,
+          idle: true,
+          openInteractions: 0,
+          spawnedBy: 'external',
+        },
+        {
+          sessionId: OTHER,
+          title: 'other',
+          state: 'online',
+          seatHeld: false,
+          seatOurs: false,
+          running: false,
+          idle: true,
+          openInteractions: 0,
+          spawnedBy: 'external',
+        },
+      ]),
+    )
+    stubPhoneLayout()
+    renderScreen()
+    const ws = await openSocket()
+    act(() => {
+      ws.message({ type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+    })
+    await screen.findByRole('button', { name: /sonnet/ })
+
+    const user = userEvent.setup()
+    await openHeaderMenu(user, 'Chain after…')
+
+    // the pushed picker lists the other live row; picking it lands the draft
+    // and the chain editor screen takes over
+    const picker = await screen.findByRole('dialog', { name: 'Chain after this session' })
+    const targets = within(picker).getAllByRole('listitem')
+    expect(targets[1]).toHaveTextContent('other')
+    await user.click(within(targets[1]!).getByRole('button'))
+    expect(
+      await screen.findByRole('dialog', { name: 'Chain other after 01MOBILE…' }),
+    ).toBeInTheDocument()
+  })
+
+  it('hides the chain entries on an ended session', async () => {
+    fetcher.on('/api/sessions', () =>
+      Response.json([
+        {
+          sessionId: VIEW,
+          state: 'exited',
+          detail: 'exit status 1',
+          seatHeld: false,
+          seatOurs: false,
+          running: false,
+          idle: true,
+          openInteractions: 0,
+          spawnedBy: 'external',
+        },
+      ]),
+    )
+    renderScreen()
+    await openSocket() // opened but silent: an ended session serves no stream
+    expect(await screen.findByText(/Session ended: exit status 1\./)).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Session actions' }))
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).queryByRole('menuitem', { name: 'Chain new session…' })).toBeNull()
+    expect(within(menu).queryByRole('menuitem', { name: 'Chain after…' })).toBeNull()
+    // the session-wide verbs stay
+    expect(within(menu).getByRole('menuitem', { name: 'Rename…' })).toBeInTheDocument()
+  })
+
+  it('groups from the header menu', async () => {
+    stubPhoneLayout()
+    renderScreen()
+    const ws = await openSocket()
+    act(() => {
+      ws.message({ type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+    })
+    await screen.findByRole('button', { name: /sonnet/ })
+
+    const user = userEvent.setup()
+    await openHeaderMenu(user, 'Group…')
+
+    // the ungrouped session lands on the shared group sheet
+    expect(await screen.findByRole('dialog', { name: 'Session group' })).toBeInTheDocument()
+  })
+
+  it('renames from the header menu into swarm storage', async () => {
+    let title = 'nightly sweep'
+    const roster = () =>
+      Response.json([
+        {
+          sessionId: VIEW,
+          title,
+          state: 'online',
+          seatHeld: false,
+          seatOurs: false,
+          running: false,
+          idle: true,
+          openInteractions: 0,
+          spawnedBy: 'external',
+        },
+      ])
+    fetcher.on('/api/sessions', roster)
+    fetcher.on(`/api/sessions/${VIEW}/title`, (init) => {
+      title = (JSON.parse(String(init?.body)) as { title: string }).title
+      return new Response(null, { status: 204 })
+    })
+    renderScreen()
+    const ws = await openSocket()
+    act(() => {
+      ws.message({ type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+    })
+    expect(await screen.findByText('nightly sweep')).toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await openHeaderMenu(user, 'Rename…')
+    const input = await screen.findByDisplayValue('nightly sweep')
+    await user.clear(input)
+    await user.type(input, 'renamed in place')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    // the save rode the stored title and the listing refresh re-labels the view
+    await vi.waitFor(() => {
+      const titles = fetcher.handler.mock.calls.filter(
+        ([u, init]) => String(u) === `/api/sessions/${VIEW}/title` && init?.method === 'POST',
+      )
+      expect(titles).toHaveLength(1)
+      expect(JSON.parse(String(titles[0]![1]?.body))).toEqual({ title: 'renamed in place' })
+    })
+    expect(await screen.findByText('renamed in place')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Rename session' })).not.toBeInTheDocument()
+  })
+
+  it('pins and unpins from the header menu', async () => {
+    renderScreen()
+    const ws = await openSocket()
+    act(() => {
+      ws.message({ type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+    })
+    await screen.findByRole('button', { name: /sonnet/ })
+
+    const user = userEvent.setup()
+    await openHeaderMenu(user, 'Pin')
+
+    // the pin persisted per browser, so the menu flips its label
+    await user.click(screen.getByRole('button', { name: 'Session actions' }))
+    expect(await screen.findByRole('menuitem', { name: 'Unpin' })).toBeInTheDocument()
+    await user.click(screen.getByRole('menuitem', { name: 'Unpin' }))
+    await user.click(screen.getByRole('button', { name: 'Session actions' }))
+    expect(await screen.findByRole('menuitem', { name: 'Pin' })).toBeInTheDocument()
+  })
+
+  it('copies the session id', async () => {
+    // userEvent installs its own clipboard stub on setup, so ours lands after
+    const user = userEvent.setup()
+    const writeText = vi.fn(() => Promise.resolve())
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    try {
+      renderScreen()
+      const ws = await openSocket()
+      act(() => {
+        ws.message({ type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+      })
+      await screen.findByRole('button', { name: /sonnet/ })
+
+      await openHeaderMenu(user, 'Copy session id')
+
+      expect(writeText).toHaveBeenCalledWith(VIEW)
+      expect(await screen.findByText('Session id copied')).toBeInTheDocument()
+    } finally {
+      Reflect.deleteProperty(navigator, 'clipboard')
+    }
   })
 
   it('drops the shell top bar and keeps one session header', async () => {

@@ -321,12 +321,11 @@ describe('JobsHome', () => {
     expect(screen.getByText('failed')).toBeInTheDocument() // status beside the label
     expect(document.querySelector('.jobs-table')).toBeNull()
 
-    // the excerpts keep their tooltips, like the table cells they stand in for
-    expect(card.querySelector('.run-prompt-cell')).toHaveAttribute('title', 'sweep the logs')
-    expect(card.querySelector('.run-error-excerpt')).toHaveAttribute(
-      'title',
-      'submit refused: dialog holds input',
-    )
+    // the card renders the full text unclipped, no tooltip to reach for
+    expect(card.querySelector('.run-card-text')).toHaveTextContent('sweep the logs')
+    expect(card.querySelector('.run-card-text')).not.toHaveAttribute('title')
+    expect(card.querySelector('.run-error-excerpt')).toBeNull()
+    expect(card.textContent).toContain('submit refused: dialog holds input')
 
     // every action is reachable from the card, including an explicit Edit that
     // replaces tapping the row's name link
@@ -336,6 +335,20 @@ describe('JobsHome', () => {
     const user = userEvent.setup()
     await user.click(screen.getByRole('link', { name: 'Edit nightly sweep' }))
     expect(await screen.findByText('Edit “nightly sweep”')).toBeInTheDocument()
+  })
+
+  it('wraps a long prompt in full on phone cards', async () => {
+    stubPhoneLayout()
+    const prompt =
+      'sweep every log under /var/log, drop the rotated ones, and summarize the outliers for ' +
+      'the nightly report, then write the digest into the shared notes file before the standup'
+    jobsReply = { rows: [{ ...job, prompt }] }
+    renderJobs()
+
+    const card = await screen.findByTestId('job-5')
+    // the whole prompt renders, nothing clips to an excerpt cell
+    expect(card).toHaveTextContent(prompt)
+    expect(card.querySelector('.run-prompt-cell')).toBeNull()
   })
 
   it('badges queued jobs on phone cards with their idle wait', async () => {

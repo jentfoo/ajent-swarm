@@ -139,6 +139,12 @@ describe('theme touch layout rules', () => {
     expect(css).toContain('.job-tabs a, .session-header .btn {')
     expect(css).toContain('.editor-actions button { min-height: 44px;')
   })
+
+  it('floors dialog actions, chain targets and checkbox rows on phones', () => {
+    expect(css).toContain(
+      '.dialog-actions button, .chain-target-row, .check-row, .weekday-chip, .rename-actions button, .setting-row button, .mobile-session .banner button { min-height: 44px;',
+    )
+  })
 })
 
 describe('theme menu body', () => {

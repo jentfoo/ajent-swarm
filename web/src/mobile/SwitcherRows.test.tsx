@@ -289,6 +289,29 @@ describe('SwitcherRows', () => {
     )
   }
 
+  it('shows a loading line before the roster lands', async () => {
+    let release!: (r: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (url: string | URL) =>
+          new Promise<Response>((resolve) => {
+            if (String(url) === '/api/sessions') release = resolve
+          }),
+      ),
+    )
+
+    renderRows([])
+    // the pending listing reads as loading, never as an empty fleet
+    const loading = await screen.findByText('Loading sessions…')
+    expect(loading).toHaveAttribute('role', 'status')
+    expect(loading).toHaveAttribute('aria-busy', 'true')
+
+    // an empty fleet once the listing commits, the launcher sits above
+    release(Response.json([]))
+    expect(await screen.findByText('No sessions yet. Launch one above.')).toBeInTheDocument()
+  })
+
   it('renames through the long-press menu into swarm storage', async () => {
     const fetchSpy = vi.fn(async (url: string | URL, _init?: RequestInit) => {
       if (String(url).endsWith('/title')) {
@@ -301,6 +324,7 @@ describe('SwitcherRows', () => {
     const onOpen = vi.fn()
 
     renderRows([row()], onOpen)
+    await screen.findByText('project')
     await pressLong(screen.getByRole('listitem'))
 
     // the hold opened the menu (not the row) and suppressed the release tap
@@ -661,6 +685,60 @@ describe('SwitcherRows', () => {
       within(menu).queryByRole('menuitem', { name: 'Agent settings…' }),
     ).not.toBeInTheDocument()
     expect(within(menu).getByRole('menuitem', { name: 'Rename…' })).toBeInTheDocument()
+  })
+
+  it('shows the wait time beside the status', async () => {
+    stubFacts()
+    const { container } = renderRows([
+      row({ status: 'input', section: 'needs', since: Date.now() - 2 * 3_600_000 }),
+      row({ sessionId: '01B', label: 'other' }),
+    ])
+    await screen.findByText('project')
+
+    // the state's age rides the status badge, one per row that has one
+    const waits = container.querySelectorAll('.rail-wait')
+    expect(waits).toHaveLength(1)
+    expect(waits[0]).toHaveTextContent('2h')
+  })
+
+  it('badges twin rows with their pid', async () => {
+    stubFacts()
+    const { container } = renderRows([
+      row({ sessionId: 'twin', pid: 101, label: 'twin one' }),
+      row({ sessionId: 'twin', pid: 202, label: 'twin two' }),
+      row({ sessionId: '01C', label: 'lone' }),
+    ])
+    await screen.findByText('twin one')
+
+    const pids = [...container.querySelectorAll('.switch-top .badge')].filter((el) =>
+      el.textContent?.startsWith('pid '),
+    )
+    expect(pids.map((el) => el.textContent)).toEqual(['pid 101', 'pid 202'])
+  })
+
+  it('badges a held seat and swarm-spawned rows', async () => {
+    stubFacts()
+    const { container } = renderRows([
+      row({ seatHeld: true, seatHolder: 'swarm', seatOurs: false, spawnedBy: 'swarm' }),
+      row({ sessionId: '01B', label: 'other', seatHeld: true, seatHolder: '', seatOurs: true }),
+      row({ sessionId: '01C', label: 'plain' }),
+    ])
+    await screen.findByText('project')
+
+    // the holder's name rides the seat badge, ours reads accent, theirs warn
+    const seats = [...container.querySelectorAll('.switch-bottom .badge')].filter((el) =>
+      el.textContent?.startsWith('seat: '),
+    )
+    expect(seats[0]).toHaveTextContent('seat: swarm')
+    expect(seats[0]).toHaveClass('warn')
+    expect(seats[1]).toHaveTextContent('seat: held')
+    expect(seats[1]).toHaveClass('accent')
+
+    // the swarm-spawned mark rides its own accent badge
+    const swarm = [...container.querySelectorAll('.switch-bottom .badge.accent')].filter(
+      (el) => el.textContent === 'swarm',
+    )
+    expect(swarm).toHaveLength(1)
   })
 
   it('heads each non-empty section with its count', async () => {

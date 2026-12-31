@@ -506,6 +506,45 @@ describe('buildSwitcherRows', () => {
     expect(rows.find((r) => r.sessionId === '04-plain')!.oneshot).toBeUndefined()
   })
 
+  it('carries since, seat and spawn facts onto rows', () => {
+    const rows = buildSwitcherRows(
+      [
+        session({
+          sessionId: '01-live',
+          seatHeld: true,
+          seatHolder: 'swarm',
+          seatOurs: false,
+          spawnedBy: 'swarm',
+        }),
+        session({
+          sessionId: '02-ended',
+          state: ChildState.Exited,
+          exitedAt: 1,
+          seatHeld: true,
+          seatHolder: 'other',
+          seatOurs: true,
+          spawnedBy: 'external',
+        }),
+      ],
+      labelFor,
+      [{ ...item('awaiting'), sessionId: '01-live', since: 55 }],
+    )
+    const live = rows.find((r) => r.sessionId === '01-live')!
+    expect(live.since).toBe(55)
+    expect(live.seatHeld).toBe(true)
+    expect(live.seatHolder).toBe('swarm')
+    expect(live.seatOurs).toBe(false)
+    expect(live.spawnedBy).toBe('swarm')
+
+    // the exited tail keeps the same facts, the banner's resume reads them
+    const ended = rows.find((r) => r.sessionId === '02-ended')!
+    expect(ended.since).toBeUndefined()
+    expect(ended.seatHeld).toBe(true)
+    expect(ended.seatHolder).toBe('other')
+    expect(ended.seatOurs).toBe(true)
+    expect(ended.spawnedBy).toBe('external')
+  })
+
   it('keeps a partially ended group colored on its exited rows', () => {
     const rows = buildSwitcherRows(
       [

@@ -66,6 +66,20 @@ describe('AuthGate', () => {
       if (path === '/api/models/options' || path === '/api/saved-sessions') {
         return Promise.resolve(Response.json([]))
       }
+      // the single-session view's snapshot for a deep-linked session
+      const snapshot = /\/api\/sessions\/([^/]+)\/snapshot/.exec(path)
+      if (snapshot) {
+        return Promise.resolve(
+          Response.json({
+            session: { id: decodeURIComponent(snapshot[1]!) },
+            head: '',
+            model: { key: '', short: '', window: 0, caps: {} },
+            permission: 'auto',
+            running: false,
+            idle: true,
+          }),
+        )
+      }
       return Promise.reject(new Error(`unexpected fetch ${path}`))
     })
   }
@@ -107,6 +121,19 @@ describe('AuthGate', () => {
     expect(await screen.findByLabelText('Working directory')).toBeVisible()
     await waitFor(() => expect(screen.getByTestId('search').textContent).toBe('?keep=yes'))
     expect(screen.getByTestId('url')).toHaveTextContent(/^\/$/)
+  })
+
+  it.each([
+    ['focused mode target', '/focused?session=01ABC', '/s/01ABC'],
+    ['tile mode list', '/tile?open=01A,01B', '/s/01A'],
+    ['tile mode bare', '/tile', '/'],
+  ])('lands a desktop workspace deep link on its session (%s)', async (_name, start, landing) => {
+    stubPhoneLayout()
+    renderSignedIn(start)
+
+    // the workspace modes collapse into the phone's own session view, the
+    // targeted session riding along; nothing targeted collapses home
+    await waitFor(() => expect(screen.getByTestId('url')).toHaveTextContent(landing))
   })
 
   it('leads a first-run visit to /login into bootstrap', async () => {

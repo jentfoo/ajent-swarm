@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
+import { childEnded } from '../api/types'
 import { sessionBusy } from '../state/eventApplier'
 import {
   attendBadgeLabels,
@@ -11,6 +12,7 @@ import {
 } from '../workspace/attention'
 import { ChainStrip } from '../session/ChainStrip'
 import { Composer } from '../session/Composer'
+import { EndedResume } from '../session/EndedResume'
 import { SeatBadge } from '../session/SeatBadge'
 import { Notices } from '../session/Notices'
 import { StatusBadge } from '../session/StatusBadge'
@@ -31,10 +33,13 @@ import { useCanGoBack } from '../hooks/useCanGoBack'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useSessionChannel } from '../hooks/useSessionChannel'
 import { useSwarm } from '../providers/swarm'
+import { writeClipboard } from '../session/writeClipboard'
 import { ModelMenu } from '../ui/ModelMenu'
 import { ChevronLeftIcon, MoreHorizontalIcon } from '../ui/icons'
 import { OverlayMenu } from '../ui/OverlayMenu'
 import { useWorkspace } from '../providers/workspace'
+import { ChainPickerScreen } from './ChainScreens'
+import { RenameLayer } from './SwitcherRows'
 import { RewindSheet } from './RewindSheet'
 import { SettingsScreen } from './SettingsScreen'
 import { ToolsScreen } from './ToolsScreen'
@@ -65,7 +70,18 @@ export default function MobileSessionScreen(): ReactElement {
 function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElement {
   const navigate = useNavigate()
   const { state, phase, loadOlder, dispatch } = useSessionChannel(sessionId)
-  const { acknowledgeDialog, acknowledgeTurn, itemFor, needs, needsInputCount } = useWorkspace()
+  const {
+    acknowledgeDialog,
+    acknowledgeTurn,
+    itemFor,
+    needs,
+    needsInputCount,
+    setQueueDraft,
+    setChainDraft,
+    setGroupDraft,
+    pinnedSessionIds,
+    togglePinnedSession,
+  } = useWorkspace()
   const { sessions } = useSwarm()
   const snap = state.snapshot
   // the roster row keeps the exit facts an ended deep link's stream never will
@@ -90,6 +106,8 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
   const [showTools, setShowTools] = useState(false)
   const [showRewind, setShowRewind] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [chainPicking, setChainPicking] = useState(false)
+  const [renaming, setRenaming] = useState(false)
 
   const working = sessionBusy(snap)
   // a one-shot steers and exits: no rewind, tools or settings controls, its
@@ -175,6 +193,19 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         )}
         <HeaderMenu
           steering={oneshot}
+          ended={childEnded(row?.state ?? '')}
+          pinned={pinnedSessionIds.includes(sessionId)}
+          onPin={() => togglePinnedSession(sessionId)}
+          onQueueNew={() => setQueueDraft({ parentId: sessionId })}
+          onChainAfter={() => setChainPicking(true)}
+          onGroup={() => setGroupDraft({ sessionId })}
+          onRename={() => setRenaming(true)}
+          onCopyId={() => {
+            void writeClipboard(sessionId).then(
+              () => pushToast('Session id copied'),
+              () => pushToast('Copy failed.', 'error'),
+            )
+          }}
           onRewind={() => setShowRewind(true)}
           onTools={() => setShowTools(true)}
           onSettings={() => setShowSettings(true)}
@@ -185,8 +216,14 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
       {ended.show ? (
         <div className="banner warn" role="status">
           {ended.text}{' '}
-          <Link to={`/m/read/${encodeURIComponent(sessionId)}`}>Read the transcript</Link> or resume
-          from the launcher.
+          <EndedResume
+            sessionId={sessionId}
+            workspace={snap.workspace || row?.workspace || ''}
+            model={snap.model.key || row?.model}
+            commandPrefix={row?.commandPrefix}
+            onToast={pushToast}
+          />{' '}
+          <Link to={`/m/read/${encodeURIComponent(sessionId)}`}>Read the transcript</Link>
         </div>
       ) : (
         // the ended banner outranks a transient phase, like desktop
@@ -278,6 +315,28 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         onToast={pushToast}
       />
 
+      {/* the chain target picker pushes like the launcher's, picking one lands
+          the shared draft and the editor screen takes over */}
+      {chainPicking && (
+        <ChainPickerScreen
+          parentId={sessionId}
+          onClose={() => setChainPicking(false)}
+          onPick={(childId) => {
+            setChainPicking(false)
+            setChainDraft({ parentId: sessionId, childId })
+          }}
+          onQueueNew={() => {
+            setChainPicking(false)
+            setQueueDraft({ parentId: sessionId })
+          }}
+        />
+      )}
+      {/* the rename editor rides its own history layer, the same stored-title
+          edit the launcher rows open */}
+      {renaming && (
+        <RenameLayer sessionId={sessionId} label={label} onDone={() => setRenaming(false)} />
+      )}
+
       <Toasts
         toasts={toasts}
         onDismiss={dismissToast}
@@ -289,19 +348,36 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
 }
 
 // HeaderMenu collapses the header's secondary actions behind one entry point:
-// Rewind, Tools and agent settings open from the menu, the global settings
-// screen is a route, so the sticky row keeps a single line while every target
-// keeps its touch floor. A one-shot serves none of the three, so its menu
-// keeps the global route alone. The menu carries the trigger's own name, a
-// popup never inherits it.
+// pin, the chain entries, group, rename and copy id sit beside rewind, tools
+// and agent settings, the global settings screen is a route, so the sticky row
+// keeps a single line while every target keeps its touch floor. A one-shot
+// steers and serves none of rewind, tools, agent settings or the chain
+// entries, an ended run keeps only the session-wide verbs. The menu carries
+// the trigger's own name, a popup never inherits it.
 function HeaderMenu({
   steering = false,
+  ended,
+  pinned,
+  onPin,
+  onQueueNew,
+  onChainAfter,
+  onGroup,
+  onRename,
+  onCopyId,
   onRewind,
   onTools,
   onSettings,
   onGlobalSettings,
 }: {
   steering?: boolean
+  ended: boolean
+  pinned: boolean
+  onPin: () => void
+  onQueueNew: () => void
+  onChainAfter: () => void
+  onGroup: () => void
+  onRename: () => void
+  onCopyId: () => void
   onRewind: () => void
   onTools: () => void
   onSettings: () => void
@@ -339,6 +415,12 @@ function HeaderMenu({
       </button>
       {open && (
         <OverlayMenu anchorRef={triggerRef} label="Session actions" onClose={() => setOpen(false)}>
+          {item(pinned ? 'Unpin' : 'Pin', onPin)}
+          {!ended && !steering && item('Chain new session…', onQueueNew)}
+          {!ended && !steering && item('Chain after…', onChainAfter)}
+          {item('Group…', onGroup)}
+          {item('Rename…', onRename)}
+          {item('Copy session id', onCopyId)}
           {!steering && item('Rewind', onRewind)}
           {!steering && item('Tools', onTools)}
           {!steering && item('Agent settings', onSettings)}

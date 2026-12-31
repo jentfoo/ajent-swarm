@@ -9,6 +9,7 @@ import MobileHome from './mobile/MobileHome'
 import MobileSessionScreen from './mobile/MobileSessionScreen'
 import MobileSettings from './mobile/MobileSettings'
 import EndedSessionScreen from './mobile/EndedSessionScreen'
+import { WorkspaceDeepLink } from './mobile/WorkspaceDeepLink'
 import BootstrapScreen from './screens/BootstrapScreen'
 import JobsHome from './screens/JobsHome'
 import LoginScreen, { fromLocation } from './screens/LoginScreen'
@@ -86,9 +87,10 @@ export default function AuthGate(): ReactElement {
           <Route path="/jobs/runs" element={<RunsHistory />} />
           <Route path="/jobs/:jobId" element={<JobsHome />} />
           {/* desktop deep links stay reachable: the workspace modes collapse
-              into the single-session phone view */}
-          <Route path="/focused" element={<Navigate to="/" replace />} />
-          <Route path="/tile" element={<Navigate to="/" replace />} />
+              into the phone's own session view, carrying their targeted
+              session with them */}
+          <Route path="/focused" element={<WorkspaceDeepLink />} />
+          <Route path="/tile" element={<WorkspaceDeepLink />} />
           <Route path="/sessions" element={<Navigate to="/" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

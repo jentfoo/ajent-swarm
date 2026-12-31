@@ -1,5 +1,7 @@
 import type { ReactElement } from 'react'
+import { useNavigate } from 'react-router'
 
+import { useCanGoBack } from '../hooks/useCanGoBack'
 import { useAuth } from '../providers/auth'
 import type { NotificationPermission } from '../providers/notifications'
 import { useSwarm } from '../providers/swarm'
@@ -10,14 +12,25 @@ import { GlobalModelSelects } from '../shell/GlobalModelSelects'
 // MobileSettings is the full-screen global settings entry point: theme lives
 // inside it rather than in mobile chrome, beside swarm's own settings and the
 // notification permission. The per-session agent settings live on each session
-// screen, so there is no session picker here.
+// screen, so there is no session picker here. The header reuses the pushed
+// screens' row: its Back pops only after in-app navigation, a cold deep link
+// renders the title alone.
 export default function MobileSettings(): ReactElement {
+  const navigate = useNavigate()
+  const canGoBack = useCanGoBack()
   const { theme, setTheme } = useSwarm()
   const { username, logout, logoutError, loggingOut } = useAuth()
 
   return (
     <div className="mobile-settings">
-      <h2>Settings</h2>
+      <header className="pushed-header">
+        {canGoBack && (
+          <button type="button" onClick={() => navigate(-1)}>
+            ← Back
+          </button>
+        )}
+        <h2>Settings</h2>
+      </header>
 
       <section aria-label="Appearance" className="card settings-card">
         <div className="setting-row">

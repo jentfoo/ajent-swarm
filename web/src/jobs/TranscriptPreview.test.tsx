@@ -280,6 +280,68 @@ describe('TranscriptPreview', () => {
     replyOlder(olderB)
     expect(await screen.findByText('deep b entry')).toBeInTheDocument()
   })
+
+  it('finds a query and steps through its hits', async () => {
+    firstPages.sFind = {
+      sessionId: 'sFind',
+      head: 'f2',
+      entries: [
+        messageEntry('f1', 'user', 'hello there'),
+        messageEntry('f2', 'assistant', 'hi there'),
+      ],
+      cursor: '',
+    }
+    const user = userEvent.setup()
+    render(<TranscriptPreview sessionId="sFind" />)
+    await screen.findByText('hi there')
+
+    await user.click(screen.getByRole('button', { name: 'Find in transcript' }))
+    await user.type(screen.getByRole('textbox', { name: 'Find query' }), 'there')
+
+    // both hits count, the first is active, the snippet names the region
+    expect(await screen.findByText('1/2')).toBeInTheDocument()
+    expect(entryEl('f1').closest('.find-target')).not.toBeNull()
+    expect(document.querySelector('.find-text mark')).toHaveTextContent('there')
+
+    // Next walks to the second hit's row
+    await user.click(screen.getByRole('button', { name: 'Next match' }))
+    expect(screen.getByText('2/2')).toBeInTheDocument()
+    expect(entryEl('f2').closest('.find-target')).not.toBeNull()
+    expect(entryEl('f1').closest('.find-target')).toBeNull()
+  })
+
+  it('closes find and clears the mark', async () => {
+    const user = userEvent.setup()
+    render(<TranscriptPreview sessionId="sA" />)
+    await screen.findByText('hi friend')
+
+    await user.click(screen.getByRole('button', { name: 'Find in transcript' }))
+    await user.type(screen.getByRole('textbox', { name: 'Find query' }), 'friend')
+    expect(entryEl('e2').closest('.find-target')).not.toBeNull()
+
+    // Escape closes the surface and the row marker goes with it
+    await user.keyboard('{Escape}')
+    expect(await screen.findByRole('button', { name: 'Find in transcript' })).toBeInTheDocument()
+    expect(screen.queryByRole('searchbox', { name: 'Find query' })).not.toBeInTheDocument()
+    expect(document.querySelector('.find-target')).toBeNull()
+  })
+
+  it('resets find on a session switch', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<TranscriptPreview sessionId="sA" />)
+    await screen.findByText('hi friend')
+
+    await user.click(screen.getByRole('button', { name: 'Find in transcript' }))
+    await user.type(screen.getByRole('textbox', { name: 'Find query' }), 'friend')
+    expect(entryEl('e2').closest('.find-target')).not.toBeNull()
+
+    // the swap presents the other session with find closed, no stale mark
+    rerender(<TranscriptPreview sessionId="sB" />)
+    expect(await screen.findByText('branch entry')).toBeInTheDocument()
+    expect(screen.queryByRole('searchbox', { name: 'Find query' })).not.toBeInTheDocument()
+    expect(document.querySelector('.find-target')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Find in transcript' })).toBeInTheDocument()
+  })
 })
 
 // The scroll-owner contract's other half: RunDetail hands its modal card over

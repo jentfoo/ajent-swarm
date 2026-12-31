@@ -52,6 +52,12 @@ export interface SwitcherRow {
   blocked?: boolean // newer-format recording, folded in from the saved listing
   model?: string // launch facts the resume path hands back
   commandPrefix?: string
+  since?: number // unix ms the digest's state started, the alive row's wait
+  // seat and spawn facts folded from the listing, alive and ended alike
+  seatHeld?: boolean
+  seatHolder?: string
+  seatOurs?: boolean
+  spawnedBy?: 'swarm' | 'external'
   chainedOn?: string // the session this row waits behind, drives Working anchoring
   // group facts, the listing's first and the digest's while the listing lags;
   // a row without a group omits all three
@@ -101,6 +107,10 @@ export function buildSwitcherRows(
         oneshot: s.oneshot,
         model: s.model,
         commandPrefix: s.commandPrefix,
+        seatHeld: s.seatHeld,
+        seatHolder: s.seatHolder,
+        seatOurs: s.seatOurs,
+        spawnedBy: s.spawnedBy,
         groupId: s.groupId,
         groupName: s.groupName,
         groupColor: s.groupColor,
@@ -133,6 +143,11 @@ export function buildSwitcherRows(
         oneshot: s.oneshot ?? item?.oneshot,
         checkOff: item !== undefined && isActionable(item.kind),
         chainedOn: item?.chainedOn,
+        since: item?.since,
+        seatHeld: s.seatHeld,
+        seatHolder: s.seatHolder,
+        seatOurs: s.seatOurs,
+        spawnedBy: s.spawnedBy,
         // the listing leads, the digest stands in while it lags behind
         groupId: s.groupId ?? item?.groupId,
         groupName: s.groupName ?? item?.groupName,

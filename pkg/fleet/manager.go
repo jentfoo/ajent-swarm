@@ -257,6 +257,18 @@ func (m *Manager) spawnedChild(pid int) *childProc {
 	return m.spawnedChildLocked(pid)
 }
 
+// childForPIDLocked answers one session's child record whose spawn runs the
+// process at pid, nil when no row does or it names another session. A row that
+// already carries an exit still answers, so an ended instance reads
+// differently from an unknown one. mu must be held.
+func (m *Manager) childForPIDLocked(sessionID string, pid int) *childProc {
+	cp := m.spawnedChildLocked(pid)
+	if cp == nil || cp.rec.SessionID != sessionID {
+		return nil
+	}
+	return cp
+}
+
 // Start begins watching the registry until Stop.
 func (m *Manager) Start(ctx context.Context) {
 	m.ctx, m.cancel = context.WithCancel(ctx)
@@ -636,6 +648,25 @@ func (m *Manager) actorForLocked(sessionID string) *sessionActor {
 	return m.bestTwinLocked(sessionID, func(a *sessionActor) int {
 		return actorRank(a.status.Load().State)
 	})
+}
+
+// actorForPIDLocked answers the tracked actor of one session whose status
+// names pid, the twin a per-instance stop must bind, nil when none does.
+// mu must be held.
+func (m *Manager) actorForPIDLocked(sessionID string, pid int) *sessionActor {
+	if pid <= 0 {
+		return nil
+	}
+	a := m.bestTwinLocked(sessionID, func(a *sessionActor) int {
+		if a.status.Load().PID == pid {
+			return 0
+		}
+		return 1
+	})
+	if a == nil || a.status.Load().PID != pid {
+		return nil
+	}
+	return a
 }
 
 // actorForKey returns one tracked actor by key, nil when untracked.

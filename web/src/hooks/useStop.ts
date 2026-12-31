@@ -6,11 +6,13 @@ import { useSwarm } from '../providers/swarm'
 
 // useStop is the one session-stop path: POST the stop endpoint (it escalates
 // on its own, /exit first then signals for swarm children), then refresh the
-// roster so rows re-badge now. Every stop button shares this busy and error
-// story, so a request-shape change lands in one place.
+// roster so rows re-badge now. A pid targets one explicit instance, the twin
+// card or row that pid names; without one every live twin of the session goes
+// down. Every stop button shares this busy and error story, so a request-shape
+// change lands in one place.
 export function useStop(): {
   // overlapping calls are dropped while one is in flight
-  stop: (sessionId: string) => Promise<void>
+  stop: (sessionId: string, pid?: number) => Promise<void>
   stoppingId: string | null // target of the stop in flight, if any
   error: string
 } {
@@ -22,13 +24,13 @@ export function useStop(): {
   const inflightRef = useRef(false)
 
   const stop = useCallback(
-    async (sessionId: string): Promise<void> => {
+    async (sessionId: string, pid?: number): Promise<void> => {
       if (inflightRef.current) return
       inflightRef.current = true
       setStoppingId(sessionId)
       setError('')
       try {
-        await sessionAPI.stop(sessionId)
+        await sessionAPI.stop(sessionId, pid)
         void refreshSessions() // rows re-badge now, not on the next poll
       } catch (err) {
         setError(describeError(err, 'Stop failed.'))

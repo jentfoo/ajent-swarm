@@ -323,8 +323,9 @@ function RowActions({
   const { resume, resumingId, error } = useResume()
   const { stop, stoppingId, error: stopError } = useStop()
   // the same armed guard the cards' stop buttons carry: the first click asks,
-  // a second within the window stops
-  const confirm = useArmedConfirm(() => void stop(row.sessionId), {
+  // a second within the window stops. The row's own instance goes down, the
+  // pid naming it among twins.
+  const confirm = useArmedConfirm(() => void stop(row.sessionId, row.pid), {
     disabled: stoppingId !== null,
   })
 

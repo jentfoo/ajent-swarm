@@ -438,12 +438,15 @@ func (m *Manager) publishChildEvent(sessionID string, frame ChildFrame) {
 	}
 }
 
-// StopSession ends a session: /exit through the control connection first (a
-// one-shot's interrupt instead, the aborted turn ends the run), then SIGTERM
-// and SIGKILL for children swarm spawned. Externals it did not spawn get the
-// control verb only, swarm never signals them. ctx bounds only the control
-// calls. Stopping an already-exited session succeeds quietly, no other path
-// tears children down (KillOnExit excepted).
+// StopSession ends a session: every live instance sharing the session id, one
+// resolved target each. Each target takes /exit through its own control
+// connection first (a one-shot's interrupt instead, the aborted turn ends the
+// run), then SIGTERM and SIGKILL for children swarm spawned. Externals the
+// service did not spawn get the control verb only, swarm never signals them.
+// ctx bounds only the control calls. Stopping an already-exited session
+// succeeds quietly, no other path tears children down (KillOnExit excepted).
+// Success waits for every live twin: a refused or unended one names itself in
+// the error.
 func (m *Manager) StopSession(ctx context.Context, sessionID string) (err error) {
 	// a confirmed stop settles its chains, a refused one leaves them armed:
 	// the pumps park first so no handoff races the stop itself
@@ -458,68 +461,134 @@ func (m *Manager) StopSession(ctx context.Context, sessionID string) (err error)
 	return m.stopSession(ctx, sessionID)
 }
 
+// stopSession stops every live instance of the session, one target at a time,
+// and reports the failures together: the set is done only when no live twin
+// remains.
 func (m *Manager) stopSession(ctx context.Context, sessionID string) error {
-	a := m.route(sessionID)
-	pid := 0
+	targets, known := m.stopTargets(sessionID)
+	if len(targets) == 0 {
+		if !known {
+			return ErrUnknownSession
+		}
+		return nil // every instance already ended
+	}
+	var errs []error
+	for _, t := range targets {
+		if err := m.stopTarget(ctx, t); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// StopInstance ends one explicit instance of a session, the twin its pid
+// names: /exit through that instance's own control connection first (a
+// one-shot's interrupt instead, the aborted turn ends the run), then SIGTERM
+// and SIGKILL for children swarm spawned. The control call and every signal
+// bind the one process the pid names, so no twin takes another's exit or
+// signal. Chains pause for the attempt and land only when no live instance of
+// the session remains, so a surviving twin keeps them armed. ctx bounds only
+// the control calls. Stopping an already-exited instance succeeds quietly.
+func (m *Manager) StopInstance(ctx context.Context, sessionID string, pid int) (err error) {
+	if pid <= 0 {
+		return errors.New("instance stop needs the pid of the twin to stop")
+	}
+	paused := m.pauseChainsForSession(sessionID)
+	defer func() {
+		// a twin still serving keeps the chains armed: the session outlived
+		// this one instance
+		if err == nil && m.sessionEnded(sessionID) {
+			m.landPausedChains(paused, sessionID)
+			return
+		}
+		m.resumePausedChains(paused)
+	}()
+	return m.stopInstance(ctx, sessionID, pid)
+}
+
+// stopInstance resolves one instance's actor and child record through the same
+// pid, so both name one process, then ends it.
+func (m *Manager) stopInstance(ctx context.Context, sessionID string, pid int) error {
 	m.mu.Lock()
-	cp := m.childBySession[sessionID]
+	t := stopTarget{sessionID: sessionID, pid: pid, a: m.actorForPIDLocked(sessionID, pid)}
+	cp := m.childForPIDLocked(sessionID, pid)
 	// a recorded exit ends the child's story: the pid may answer for a process
 	// that merely reused it, so the row is never a signal target
-	if cp != nil && !cp.rec.ExitedAt.IsZero() {
-		if a == nil {
-			m.mu.Unlock()
-			return nil
-		}
-		cp = nil
-	}
+	ended := false
 	if cp != nil {
-		pid = cp.rec.PID
-		cp.stopping = true
-	} else if a != nil {
-		pid = a.status.Load().PID
+		if cp.rec.ExitedAt.IsZero() {
+			cp.stopping = true
+			t.cp = cp
+		} else {
+			ended = true
+		}
 	}
 	m.mu.Unlock()
-	if a == nil && cp == nil {
-		return ErrUnknownSession
-	}
 
+	if t.a == nil {
+		if ended {
+			return nil // the row's recorded exit already ended this instance
+		}
+		if t.cp == nil {
+			return ErrUnknownSession
+		}
+	}
+	return m.stopTarget(ctx, t)
+}
+
+// stopTarget is one resolved stop instance: the actor serving the process at
+// pid, the child record whose spawn covers it, or both. The parts always name
+// one process, so a control command can never pair with another twin's signal.
+type stopTarget struct {
+	sessionID string
+	pid       int
+	a         *sessionActor // nil for a child no tracked instance serves
+	cp        *childProc    // nil for an external or already-recorded instance
+}
+
+// stopTarget ends one resolved instance: /exit through its own control
+// connection first (a one-shot's interrupt instead, the aborted turn ends the
+// run), then SIGTERM and SIGKILL for children swarm spawned. Externals the
+// service did not spawn get the control verb only, swarm never signals them.
+// ctx bounds only the control calls.
+func (m *Manager) stopTarget(ctx context.Context, t stopTarget) error {
 	var exited bool
-	if a != nil {
-		err, _ := mailboxCall(ctx, a, func(reply chan error) actorMsg { return msgStop{reply: reply} })
+	if t.a != nil {
+		err, _ := mailboxCall(ctx, t.a, func(reply chan error) actorMsg { return msgStop{reply: reply} })
 		var ce *ctl.Error
 		if errors.As(err, &ce) {
 			return err // a coded refusal reaches the caller: a held seat is never displaced
 		}
 		if err != nil {
-			m.log.Warn("stop: control call failed", "session", sessionID, "err", err)
+			m.log.Warn("stop: control call failed", "session", t.sessionID, "pid", t.pid, "err", err)
 		} else {
 			exited = true
 		}
 	}
 
-	if cp == nil {
+	if t.cp == nil {
 		if !exited {
 			// the /exit reply can lose a select race against the session exiting on that line, so
 			// confirm the end before refusing: an already-exited stop succeeds quietly
-			if m.awaitEnded(a, nil, pid, m.exitGrace) {
+			if m.awaitEnded(t.a, nil, t.pid, m.exitGrace) {
 				return nil
 			}
 			return fmt.Errorf("session %s cannot be stopped: its control connection is down"+
-				" and it is not a swarm child", sessionID)
+				" and it is not a swarm child", t.sessionID)
 		}
-		if m.awaitEnded(a, nil, pid, m.exitGrace+m.termGrace) {
+		if m.awaitEnded(t.a, nil, t.pid, m.exitGrace+m.termGrace) {
 			return nil
 		}
 		return fmt.Errorf("session %s did not exit after %s; it is not a swarm child,"+
-			" so no signal was sent", sessionID, stopLine)
+			" so no signal was sent", t.sessionID, stopLine)
 	}
 
 	// the child may have died since its row was read and its pid been reused:
 	// no signal may reach whatever holds the pid now
-	if m.childLost(cp) {
+	if m.childLost(t.cp) {
 		m.log.Info("stop: pid no longer names the child, no signal sent",
-			"session", sessionID, "pid", pid)
-		m.markStopped(cp, "gone")
+			"session", t.sessionID, "pid", t.pid)
+		m.markStopped(t.cp, "gone")
 		return nil
 	}
 
@@ -527,31 +596,91 @@ func (m *Manager) stopSession(ctx context.Context, sessionID string) error {
 	if exited {
 		grace = m.exitGrace
 	}
-	if m.awaitEnded(a, cp, pid, grace) {
-		m.markStopped(cp, "stopped by swarm")
+	if m.awaitEnded(t.a, t.cp, t.pid, grace) {
+		m.markStopped(t.cp, "stopped by swarm")
 		return nil
 	}
 	// without start times a live pid cannot be proven to still name the
 	// child, so the signal fallback refuses rather than risk a stranger
-	if !procStartSupported() && !pidGone(pid) {
+	if !procStartSupported() && !pidGone(t.pid) {
 		return fmt.Errorf("session %s cannot be stopped: this platform cannot prove"+
-			" pid %d is still the child, so no signal was sent", sessionID, pid)
+			" pid %d is still the child, so no signal was sent", t.sessionID, t.pid)
 	}
-	if !m.signalChild(cp, syscall.SIGTERM) {
+	if !m.signalChild(t.cp, syscall.SIGTERM) {
 		return nil
 	}
-	if m.awaitEnded(a, cp, pid, m.termGrace) {
-		m.markStopped(cp, "stopped by swarm")
+	if m.awaitEnded(t.a, t.cp, t.pid, m.termGrace) {
+		m.markStopped(t.cp, "stopped by swarm")
 		return nil
 	}
-	if !m.signalChild(cp, syscall.SIGKILL) {
+	if !m.signalChild(t.cp, syscall.SIGKILL) {
 		return nil
 	}
-	if m.awaitEnded(a, cp, pid, killGrace) {
-		m.markStopped(cp, "stopped by swarm")
+	if m.awaitEnded(t.a, t.cp, t.pid, killGrace) {
+		m.markStopped(t.cp, "stopped by swarm")
 		return nil
 	}
-	return fmt.Errorf("child %d outlived SIGKILL", pid)
+	return fmt.Errorf("child %d outlived SIGKILL", t.pid)
+}
+
+// stopTargets snapshots one session's stop set, one target per live process:
+// each tracked actor binds the child record its own pid resolves to, and a
+// live child no actor covers stands alone. The second answer reports whether
+// the session is tracked at all, so an all-ended set reads as quiet success
+// instead of an unknown session.
+func (m *Manager) stopTargets(sessionID string) ([]stopTarget, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []stopTarget
+	covered := make(map[*childProc]struct{})
+	known := false
+	for key, a := range m.actors {
+		if key.sessionID != sessionID {
+			continue
+		}
+		known = true
+		t := stopTarget{sessionID: sessionID, a: a, pid: a.status.Load().PID}
+		if cp := m.childForPIDLocked(sessionID, t.pid); cp != nil && cp.rec.ExitedAt.IsZero() {
+			cp.stopping = true // the death is swarm's doing, however it lands
+			t.cp = cp
+			covered[cp] = struct{}{}
+		}
+		out = append(out, t)
+	}
+	for _, cp := range m.children {
+		if cp.rec.SessionID != sessionID {
+			continue
+		}
+		known = true
+		if !cp.rec.ExitedAt.IsZero() {
+			continue // a recorded exit ends the child's story, the row is no target
+		}
+		if _, ok := covered[cp]; ok {
+			continue // the actor's own target already carries this child
+		}
+		cp.stopping = true
+		out = append(out, stopTarget{sessionID: sessionID, pid: cp.rec.PID, cp: cp})
+	}
+	return out, known
+}
+
+// sessionEnded reports whether no instance of the session still runs: every
+// tracked actor has exited and every child record carries an exit.
+func (m *Manager) sessionEnded(sessionID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, a := range m.actors {
+		if key.sessionID != sessionID || a.status.Load().State == ChildExited {
+			continue
+		}
+		return false
+	}
+	for _, cp := range m.children {
+		if cp.rec.SessionID == sessionID && cp.rec.ExitedAt.IsZero() {
+			return false
+		}
+	}
+	return true
 }
 
 // liveChild returns cp's record and whether it still names a process swarm
@@ -600,9 +729,9 @@ func (m *Manager) signalChild(cp *childProc, sig syscall.Signal) bool {
 	return true
 }
 
-// awaitEnded polls for the end of a session: a reaped child, an actor that
-// saw session.exit, or a pid that provably died for children without a
-// waitable handle.
+// awaitEnded polls for the end of one stopped instance: its child reaped, its
+// actor that saw session.exit while still serving the stopped pid, or a pid
+// that provably died for children without a waitable handle.
 func (m *Manager) awaitEnded(a *sessionActor, cp *childProc, pid int, within time.Duration) bool {
 	timer := time.NewTimer(within)
 	defer timer.Stop()
@@ -610,8 +739,12 @@ func (m *Manager) awaitEnded(a *sessionActor, cp *childProc, pid int, within tim
 		if reaped(cp) || ((cp == nil || cp.adopted) && pidGone(pid)) {
 			return true
 		}
-		if a != nil && a.status.Load().State == ChildExited {
-			return true
+		// the pid stays part of the proof: an actor that followed another twin
+		// reports that twin's end, never this instance's
+		if a != nil {
+			if st := a.status.Load(); st.State == ChildExited && (pid == 0 || st.PID == pid) {
+				return true
+			}
 		}
 		select {
 		case <-timer.C:

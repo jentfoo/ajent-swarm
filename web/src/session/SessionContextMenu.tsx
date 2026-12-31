@@ -176,7 +176,8 @@ function MenuBody({
     setError('')
     try {
       // the endpoint escalates on its own: /exit first, then signals for
-      // swarm children, so one call is the direct stop
+      // swarm children. The menu speaks for the session, so every live twin
+      // of it goes down, never one twin's exit beside another's signal.
       await sessionAPI.stop(menu.sessionId)
       onClose()
       void refreshSessions() // rows re-badge now, not on the next poll

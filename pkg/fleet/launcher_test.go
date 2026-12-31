@@ -1451,6 +1451,143 @@ func TestStopSession(t *testing.T) {
 	})
 }
 
+func TestStopTwinRouting(t *testing.T) {
+	t.Parallel()
+
+	// newStopFleet starts a manager tuned for stop tests: fast graces, the
+	// home's own registry for discovery.
+	newStopFleet := func(t *testing.T) (*Manager, string) {
+		t.Helper()
+		home := testutil.IsolateDir(t)
+		m := New(Options{
+			Log:           testLogger(),
+			Discover:      discoverAt(home),
+			SavedSessions: savedAt(home),
+			PollInterval:  testPoll,
+			BackoffBase:   testBackoff,
+			BackoffMax:    testBackoffHi,
+			ExitGrace:     40 * time.Millisecond,
+			TermGrace:     40 * time.Millisecond,
+			Store:         newMemStore(),
+		})
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+		return m, home
+	}
+
+	// exitSubmits counts the /exit submits one stub received, so the tests can
+	// tell which twin a stop talked to.
+	exitSubmits := func(t *testing.T, f *fleettest.Stub) int {
+		t.Helper()
+		n := 0
+		for _, req := range f.Received() {
+			if req.Method != ctl.MethodSubmit {
+				continue
+			}
+			var p ctl.SubmitParams
+			require.NoError(t, json.Unmarshal(req.Params, &p))
+			if p.Line == stopLine {
+				n++
+			}
+		}
+		return n
+	}
+
+	t.Run("session_stop_exits_each_twin", func(t *testing.T) {
+		t.Parallel()
+		m, home := newStopFleet(t)
+		older, newer := twinStubs(t, home, "01TWINSTOPEXIT00001", "twin-stop-a.jsonl", "twin-stop-b.jsonl")
+		exitOnSubmit(older)
+		exitOnSubmit(newer)
+		publishTwins(t, m, older, newer)
+
+		// the whole set goes down, each twin through its own control channel:
+		// exactly one /exit per twin, never one twin carrying both
+		require.NoError(t, m.StopSession(t.Context(), older.SessionID()))
+		assert.Equal(t, 1, exitSubmits(t, older))
+		assert.Equal(t, 1, exitSubmits(t, newer))
+		waitForState(t, m, older.SessionID(), ChildExited)
+	})
+
+	t.Run("instance_stop_leaves_twin_alone", func(t *testing.T) {
+		t.Parallel()
+		m, home := newStopFleet(t)
+		const id = "01TWINSTOPONE000001"
+		older, newer := twinStubs(t, home, id, "twin-stop-a.jsonl", "twin-stop-b.jsonl")
+		exitOnSubmit(older)
+		publishTwins(t, m, older, newer)
+
+		// the explicit instance binds the twin its pid names alone
+		require.NoError(t, m.StopInstance(t.Context(), id, 6501))
+		assert.Equal(t, 1, exitSubmits(t, older))
+		assert.Equal(t, 0, exitSubmits(t, newer))
+		waitForState(t, m, id, ChildOnline) // the surviving twin's row stays live
+
+		// an instance no actor serves and no child row covers is unknown
+		err := m.StopInstance(t.Context(), id, 9999)
+		require.ErrorIs(t, err, ErrUnknownSession)
+		require.Error(t, m.StopInstance(t.Context(), id, 0))
+	})
+
+	t.Run("instance_stop_never_signals_other_twin", func(t *testing.T) {
+		skipWithoutProcStart(t)
+		t.Parallel()
+		m, home := newStopFleet(t)
+		const id = "01TWINSTOPCHILD001"
+		stub := fleettest.New(t, home, fleettest.Options{
+			SessionID: id, Token: "tok-oldest", PID: 6501, Transcript: "twin-stop-a.jsonl",
+		})
+		exitOnSubmit(stub)
+		stub.WriteRegistry(t, os.Getpid(), time.Now())
+		waitForState(t, m, id, ChildOnline)
+
+		// the other twin is a live swarm child row, the row a session-id child
+		// lookup alone would route this stop's signals to
+		pid := strangerProcess(t)
+		cp := seedChild(m, ChildRecord{PID: pid, SessionID: id, Workspace: "/w", StartedAt: liveStart(t, pid)})
+
+		// the instance stop submits the stub twin's /exit and never reaches the
+		// child twin's process group
+		require.NoError(t, m.StopInstance(t.Context(), id, 6501))
+		assert.Equal(t, 1, exitSubmits(t, stub))
+		assert.False(t, pidGone(pid))
+		m.mu.Lock()
+		note := cp.rec.ExitNote
+		m.mu.Unlock()
+		assert.Empty(t, note) // the child twin's row carries no stop
+
+		// the session stop owns the whole set: the child twin's own target
+		// takes it down, and no success lands while it remains
+		require.NoError(t, m.StopSession(t.Context(), id))
+		assert.Eventually(t, func() bool { return pidGone(pid) }, 3*time.Second, testPoll)
+	})
+
+	t.Run("session_stop_signals_every_child", func(t *testing.T) {
+		skipWithoutProcStart(t)
+		t.Parallel()
+		m := New(Options{
+			Log:          testLogger(),
+			PollInterval: time.Hour,
+			Discover:     func() ([]ctl.Instance, error) { return nil, nil },
+			Store:        newMemStore(),
+		})
+		m.Start(t.Context())
+		t.Cleanup(m.Stop)
+		const id = "01TWINSTOPPAIR0001"
+
+		// two live swarm children share the session, the session index holds
+		// only the second, so a lone child lookup would leave one running
+		first := strangerProcess(t)
+		seedChild(m, ChildRecord{PID: first, SessionID: id, Workspace: "/w", StartedAt: liveStart(t, first)})
+		second := strangerProcess(t)
+		seedChild(m, ChildRecord{PID: second, SessionID: id, Workspace: "/w", StartedAt: liveStart(t, second)})
+
+		require.NoError(t, m.StopSession(t.Context(), id))
+		assert.Eventually(t, func() bool { return pidGone(first) }, 3*time.Second, testPoll)
+		assert.Eventually(t, func() bool { return pidGone(second) }, 3*time.Second, testPoll)
+	})
+}
+
 func TestSignalChild(t *testing.T) {
 	skipWithoutProcStart(t)
 	t.Parallel()

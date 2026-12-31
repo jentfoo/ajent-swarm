@@ -410,6 +410,13 @@ func TestLaunchHandlers(t *testing.T) {
 				http.MethodPost, "/api/sessions/01NOPE/stop", nil)
 			assert.Equal(t, http.StatusNotFound, code)
 		})
+
+		t.Run("unknown_instance_stop_is_404", func(t *testing.T) {
+			// a pid narrows the stop to one explicit instance, the twin it names
+			code, _ := callJSON[struct{}](t, client, server.URL,
+				http.MethodPost, "/api/sessions/01NOPE/stop", stopRequest{PID: 6501})
+			assert.Equal(t, http.StatusNotFound, code)
+		})
 	})
 
 	t.Run("launch_pending_responses", func(t *testing.T) {

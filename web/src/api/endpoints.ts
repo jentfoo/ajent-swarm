@@ -129,7 +129,10 @@ export const sessions = {
     params.set('limit', String(limit))
     return get<EntriesPage>(`${withID(id, '/entries')}?${params}`, { signal })
   },
-  stop: (id: string) => post<void>(withID(id, '/stop')),
+  // stop ends the session, every live twin included; a pid narrows the stop to
+  // one explicit instance, so a twin card never takes another twin's exit
+  stop: (id: string, pid?: number) =>
+    post<void>(withID(id, '/stop'), pid === undefined ? undefined : { pid }),
   takeControl: (id: string) => post<void>(withID(id, '/take-control')),
   submit: (id: string, line: string, pendingId?: string) =>
     post<SubmitReply>(withID(id, '/submit'), { line, pendingId }),

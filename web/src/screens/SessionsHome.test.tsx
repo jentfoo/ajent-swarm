@@ -861,6 +861,29 @@ describe('SessionsHome', () => {
     expect(await screen.findByText('tiled 01A,01A')).toBeInTheDocument()
   })
 
+  it('stops the twin instance its own card names', async () => {
+    sessionsReply = [
+      session({ sessionId: '01A', pid: 101 }),
+      session({ sessionId: '01A', pid: 202, running: true, idle: false }),
+    ]
+    renderHome()
+    const user = userEvent.setup()
+
+    // each twin card stops its own instance: the pid rides the request, so a
+    // card never takes another twin's exit
+    const cards = await vi.waitFor(() => {
+      const found = sessionCards()
+      expect(found).toHaveLength(2)
+      return found
+    })
+    await user.click(within(cards[1]).getByRole('button', { name: 'Stop' }))
+    await user.click(within(cards[1]).getByRole('button', { name: 'Stop?' }))
+
+    await vi.waitFor(() => expect(stopPosts()).toHaveLength(1))
+    const init = stopPosts()[0][1] as RequestInit | undefined
+    expect(JSON.parse(String(init?.body))).toEqual({ pid: 202 })
+  })
+
   it('narrows cards case-insensitively across every fact', async () => {
     sessionsReply = [
       session({ sessionId: '01AAA', title: 'Nightly Sweep' }),

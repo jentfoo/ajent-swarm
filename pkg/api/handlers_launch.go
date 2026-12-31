@@ -39,10 +39,29 @@ func (s *apiServer) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// stopRequest carries the optional instance selector: a pid above zero stops
+// that one twin, an absent one stops every live instance of the session.
+type stopRequest struct {
+	PID int `json:"pid,omitempty"`
+}
+
 // handleStop ends a session through the stop path: /exit first, then signals
-// for children swarm spawned.
+// for children swarm spawned. A pid in the body narrows the stop to one
+// explicit instance, the twin that pid names, so a twin card never takes
+// another twin's exit; without one every live instance of the session goes
+// down and success waits for all of them.
 func (s *apiServer) handleStop(w http.ResponseWriter, r *http.Request) {
-	err := s.fleet.StopSession(r.Context(), r.PathValue("id"))
+	var req stopRequest
+	if !readOptionalRequest(w, r, &req) {
+		return
+	}
+	id := r.PathValue("id")
+	var err error
+	if req.PID > 0 {
+		err = s.fleet.StopInstance(r.Context(), id, req.PID)
+	} else {
+		err = s.fleet.StopSession(r.Context(), id)
+	}
 	if err == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return

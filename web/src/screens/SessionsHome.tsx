@@ -547,7 +547,8 @@ function SessionCard({
 // ActionsBar holds the quick actions: open, agent settings and stop for live
 // cards, resume for ended ones. The settings menu edits this card's session,
 // so no separate picker is needed anywhere. A live one-shot keeps Open alone:
-// it exits with its turn and serves no settings verb.
+// it exits with its turn and serves no settings verb. Twin rows carry their
+// own pid, so a card's stop ends that one instance alone.
 function ActionsBar({ status: s }: { status: SessionStatus }) {
   const ended = childEnded(s.state)
   const oneshot = s.oneshot === true
@@ -560,7 +561,7 @@ function ActionsBar({ status: s }: { status: SessionStatus }) {
         <ResumeButton status={s} />
       ) : (
         <>
-          {!oneshot && <StopButton sessionId={s.sessionId} />}
+          {!oneshot && <StopButton sessionId={s.sessionId} pid={s.pid} />}
           {!oneshot && <AgentSettingsMenu sessionId={s.sessionId} />}
         </>
       )}
@@ -570,9 +571,12 @@ function ActionsBar({ status: s }: { status: SessionStatus }) {
 
 // StopButton is the explicit exit control on every live card, armed before
 // it fires: the first click asks "Stop?", a second within the window stops.
-function StopButton({ sessionId }: { sessionId: string }) {
+// The card's own instance goes down, the pid naming it among twins.
+function StopButton({ sessionId, pid }: { sessionId: string; pid?: number }) {
   const { stop, stoppingId, error } = useStop()
-  const confirm = useArmedConfirm(() => void stop(sessionId), { disabled: stoppingId !== null })
+  const confirm = useArmedConfirm(() => void stop(sessionId, pid), {
+    disabled: stoppingId !== null,
+  })
 
   return (
     <>

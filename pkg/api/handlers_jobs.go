@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -64,11 +65,35 @@ func (s *apiServer) handleJobPreview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, schedulePreview{Times: times, WorkspaceError: wsErr})
 }
 
-// jobRequest is the POST and PUT body for a job. Enabled rides separately so
-// an omitted field keeps its current value instead of silently disabling.
+// jobSlot decodes nextRunAt's three wire forms: the key absent, an explicit
+// null or an explicit instant. A plain *time.Time cannot tell an omission
+// from a null, and the difference decides whether an update may move or
+// clear a stored fire.
+type jobSlot struct {
+	set bool       // the key appeared in the body
+	at  *time.Time // non-nil only for an explicit instant
+}
+
+func (s *jobSlot) UnmarshalJSON(data []byte) error {
+	s.set = true
+	if string(data) == "null" {
+		return nil
+	}
+	var t time.Time
+	if err := json.Unmarshal(data, &t); err != nil {
+		return err
+	}
+	s.at = &t
+	return nil
+}
+
+// jobRequest is the POST and PUT body for a job. Enabled and nextRunAt ride
+// separately so an omitted field keeps its current value instead of silently
+// disabling the job or moving its stored fire.
 type jobRequest struct {
 	store.Job
-	Enabled *bool `json:"enabled,omitempty"`
+	Enabled   *bool   `json:"enabled,omitempty"`
+	NextRunAt jobSlot `json:"nextRunAt"` // tri-state, shadows the embedded slot
 }
 
 // applyEnabled resolves the request's enabled tri-state onto one job: an
@@ -83,11 +108,26 @@ func (req jobRequest) applyEnabled(dst *store.Job, fallback bool) {
 	}
 }
 
-// scheduleChanged reports whether anything that positions the next fire moved.
+// applySlot resolves the request's nextRunAt tri-state onto one job: an
+// explicit instant or null wins, otherwise the stored slot rides in, so a
+// client that never addresses the fire cannot move it.
+func (req jobRequest) applySlot(dst *store.Job, fallback *time.Time) {
+	switch {
+	case req.NextRunAt.set:
+		dst.NextRunAt = req.NextRunAt.at
+	default:
+		dst.NextRunAt = fallback
+	}
+}
+
+// scheduleChanged reports whether anything that positions the next fire moved:
+// the cadence fields, the weekday restriction or the slot itself. Omitted
+// request slots resolve to the stored one first, so a slot difference is an
+// explicitly sent one and counts as a rearm.
 func scheduleChanged(a, b store.Job) bool {
 	if a.ScheduleKind != b.ScheduleKind ||
 		a.IntervalSeconds != b.IntervalSeconds ||
-		a.DailyTime != b.DailyTime || a.TZ != b.TZ {
+		a.DailyTime != b.DailyTime || a.TZ != b.TZ || a.Weekdays != b.Weekdays {
 		return true
 	}
 	switch {
@@ -122,6 +162,7 @@ func (s *apiServer) handleJobCreate(w http.ResponseWriter, r *http.Request) {
 	j.CreatedAt = time.Now()
 	j.Queued = false // queued rows come from the queue endpoint only
 	req.applyEnabled(&j, true)
+	req.applySlot(&j, nil) // creates have no stored slot to keep
 
 	if err := sched.ValidateJob(&j); err != nil {
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
@@ -179,8 +220,8 @@ func (s *apiServer) handleJobGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, j)
 }
 
-// handleJobUpdate replaces one job's fields. Schedule edits recompute the
-// next fire, other edits keep it.
+// handleJobUpdate replaces one job's fields. A schedule edit or an explicit
+// slot recomputes the next fire, other edits keep the stored one.
 func (s *apiServer) handleJobUpdate(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r)
 	current, err := s.sched.JobByID(r.Context(), id)
@@ -197,6 +238,9 @@ func (s *apiServer) handleJobUpdate(w http.ResponseWriter, r *http.Request) {
 	j.CreatedAt = current.CreatedAt
 	j.Queued = current.Queued // the marker is server-owned, like the row's id
 	req.applyEnabled(&j, current.Enabled)
+	// an omitted slot resolves to the stored one, so only an explicit slot or
+	// a schedule edit below can move a recurring fire
+	req.applySlot(&j, current.NextRunAt)
 	// a queued row's slot is server-owned too: the request's value never
 	// lands, edits keep the queued-at anchor, and re-enabling one whose slot
 	// already fired restarts the wait

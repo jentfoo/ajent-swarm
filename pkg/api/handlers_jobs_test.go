@@ -543,6 +543,165 @@ func TestJobHandlers(t *testing.T) {
 		})
 	})
 
+	t.Run("slot_preservation", func(t *testing.T) {
+		env, client := newSchedEnv(t)
+
+		t.Run("prompt_edit_keeps_due_slot", func(t *testing.T) {
+			created := env.createJob(t, client, "held", map[string]any{
+				"runWhenIdle": true, // the idle hold keeps a due slot waiting
+			})
+			due := time.Now().Add(-time.Minute).Truncate(time.Second)
+			// the due slot is stored directly, the shape a held row carries; the
+			// trigger loop never runs in this env, so it waits for the edit
+			j, err := env.sched.JobByID(t.Context(), created.ID)
+			require.NoError(t, err)
+			j.NextRunAt = &due
+			require.NoError(t, env.store.UpdateJob(t.Context(), j))
+
+			code, updated := callJSON[store.Job](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{
+					"name":            created.Name,
+					"workspace":       env.dir,
+					"scheduleKind":    store.ScheduleInterval,
+					"intervalSeconds": 3600,
+					"prompt":          "changed", // no slot key: an omission never moves one
+				})
+			require.Equal(t, http.StatusOK, code)
+			require.NotNil(t, updated.NextRunAt)
+			assert.True(t, updated.NextRunAt.Equal(due))
+
+			j, err = env.sched.JobByID(t.Context(), created.ID)
+			require.NoError(t, err)
+			require.NotNil(t, j.NextRunAt) // stored, not just replied
+			assert.True(t, j.NextRunAt.Equal(due))
+		})
+
+		t.Run("weekday_edit_reschedules", func(t *testing.T) {
+			created := env.createJob(t, client, "mondays", map[string]any{
+				"scheduleKind": store.ScheduleDaily,
+				"dailyTime":    "09:00",
+				"tz":           "UTC",
+				"weekdays":     "mon",
+			})
+			require.NotNil(t, created.NextRunAt)
+			require.Equal(t, time.Monday, created.NextRunAt.UTC().Weekday())
+
+			code, updated := callJSON[store.Job](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{
+					"name":         created.Name,
+					"workspace":    env.dir,
+					"scheduleKind": store.ScheduleDaily,
+					"dailyTime":    "09:00",
+					"tz":           "UTC",
+					"weekdays":     "tue", // moved, still no slot key
+				})
+			require.Equal(t, http.StatusOK, code)
+			require.NotNil(t, updated.NextRunAt)
+			assert.Equal(t, time.Tuesday, updated.NextRunAt.UTC().Weekday())
+		})
+
+		t.Run("once_edit_keeps_slot", func(t *testing.T) {
+			slot := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+			created := env.createJob(t, client, "onced", map[string]any{
+				"scheduleKind": store.ScheduleOnce,
+				"nextRunAt":    slot.Format(time.RFC3339),
+			})
+			require.NotNil(t, created.NextRunAt)
+
+			code, updated := callJSON[store.Job](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{
+					"name":         created.Name,
+					"workspace":    env.dir,
+					"scheduleKind": store.ScheduleOnce,
+					"prompt":       "changed", // no echo: the stored slot survives
+				})
+			require.Equal(t, http.StatusOK, code)
+			require.NotNil(t, updated.NextRunAt)
+			assert.True(t, updated.NextRunAt.Equal(slot))
+		})
+
+		t.Run("explicit_slot_recurring_recomputes", func(t *testing.T) {
+			created := env.createJob(t, client, "rearm", nil)
+			require.NotNil(t, created.NextRunAt)
+
+			// an explicit slot is a rearm request: the cadence answers, the
+			// sent value never lands verbatim
+			sent := time.Now().Add(30 * time.Minute).UTC().Truncate(time.Second)
+			code, updated := callJSON[store.Job](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{
+					"name":            created.Name,
+					"workspace":       env.dir,
+					"scheduleKind":    store.ScheduleInterval,
+					"intervalSeconds": 3600,
+					"nextRunAt":       sent.Format(time.RFC3339),
+				})
+			require.Equal(t, http.StatusOK, code)
+			require.NotNil(t, updated.NextRunAt)
+			assert.False(t, updated.NextRunAt.Equal(sent))
+			assert.WithinDuration(t, *created.NextRunAt, *updated.NextRunAt, 5*time.Second)
+		})
+
+		t.Run("echoed_slot_recurring_keeps", func(t *testing.T) {
+			created := env.createJob(t, client, "echoed", nil)
+			require.NotNil(t, created.NextRunAt)
+
+			code, updated := callJSON[store.Job](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{
+					"name":            created.Name,
+					"workspace":       env.dir,
+					"scheduleKind":    store.ScheduleInterval,
+					"intervalSeconds": 3600,
+					"nextRunAt":       created.NextRunAt, // the row's own slot echoes back
+				})
+			require.Equal(t, http.StatusOK, code)
+			require.NotNil(t, updated.NextRunAt)
+			assert.True(t, updated.NextRunAt.Equal(*created.NextRunAt))
+		})
+
+		t.Run("explicit_null_rearms_once", func(t *testing.T) {
+			created := env.createJob(t, client, "cleared", map[string]any{
+				"scheduleKind": store.ScheduleOnce,
+				"nextRunAt": time.Now().Add(time.Hour).UTC().Truncate(time.Second).
+					Format(time.RFC3339),
+			})
+			require.NotNil(t, created.NextRunAt)
+
+			// an explicit null is a rearm: the armed row takes the fixed
+			// re-arm slot instead of silently losing its fire
+			code, updated := callJSON[store.Job](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{
+					"name":         created.Name,
+					"workspace":    env.dir,
+					"scheduleKind": store.ScheduleOnce,
+					"nextRunAt":    nil,
+				})
+			require.Equal(t, http.StatusOK, code)
+			require.NotNil(t, updated.NextRunAt)
+			assert.WithinDuration(t, sched.ReArmOnce(time.Now()), *updated.NextRunAt, time.Minute)
+		})
+
+		t.Run("malformed_slot_is_400", func(t *testing.T) {
+			created := env.createJob(t, client, "junkslot", nil)
+
+			code, _ := callJSON[struct{}](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{
+					"name":            created.Name,
+					"workspace":       env.dir,
+					"scheduleKind":    store.ScheduleInterval,
+					"intervalSeconds": 3600,
+					"nextRunAt":       "not a time",
+				})
+			assert.Equal(t, http.StatusBadRequest, code)
+		})
+	})
+
 	t.Run("manual_fire_endpoint", func(t *testing.T) {
 		env, client := newSchedEnv(t)
 
@@ -903,4 +1062,46 @@ func TestJobHandlers(t *testing.T) {
 			assert.JSONEq(t, "[]", string(body))
 		}
 	})
+}
+
+func TestScheduleChanged(t *testing.T) {
+	t.Parallel()
+
+	slot := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	later := slot.Add(time.Hour)
+	// base is the stored row; every case edits a fresh copy of it, pointers
+	// reassigned never written through
+	base := store.Job{
+		ScheduleKind: store.ScheduleDaily,
+		DailyTime:    "09:00",
+		TZ:           "UTC",
+		Weekdays:     "mon",
+		NextRunAt:    &slot,
+	}
+	edit := func(f func(j *store.Job)) store.Job {
+		j := base
+		f(&j)
+		return j
+	}
+
+	tests := []struct {
+		name string
+		b    store.Job // the request side, compared against base
+		want bool
+	}{
+		{"identical", base, false},
+		{"kind_moves", edit(func(j *store.Job) { j.ScheduleKind = store.ScheduleInterval }), true},
+		{"interval_moves", edit(func(j *store.Job) { j.IntervalSeconds = 3600 }), true},
+		{"daily_time_moves", edit(func(j *store.Job) { j.DailyTime = "18:30" }), true},
+		{"tz_moves", edit(func(j *store.Job) { j.TZ = "Europe/Berlin" }), true},
+		{"weekdays_move", edit(func(j *store.Job) { j.Weekdays = "tue" }), true},
+		{"slot_moves", edit(func(j *store.Job) { j.NextRunAt = &later }), true},
+		{"slot_cleared", edit(func(j *store.Job) { j.NextRunAt = nil }), true},
+		{"slot_same_instant", edit(func(j *store.Job) { j.NextRunAt = &slot }), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, scheduleChanged(base, tc.b))
+		})
+	}
 }

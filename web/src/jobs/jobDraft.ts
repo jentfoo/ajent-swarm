@@ -196,10 +196,11 @@ export function draftsEqual(a: JobDraft, b: JobDraft): boolean {
 }
 
 // toPayload builds the request body a save or preview sends. Recurring jobs
-// never send nextRunAt, so an update recomputes their slot. Once jobs echo
-// their stored slot until the picker moves, so an unrelated edit keeps the
-// exact fire time including seconds. Editing rides createdAt along for
-// previews to anchor interval slots exactly as the saved row will.
+// never send nextRunAt: the server keeps their stored fire unless the
+// schedule fields themselves change. Once jobs echo their stored slot until
+// the picker moves, so an unrelated edit keeps the exact fire time including
+// seconds. Editing rides createdAt along for previews to anchor interval
+// slots exactly as the saved row will.
 export function toPayload(draft: JobDraft, id?: number): Partial<Job> {
   const payload: Partial<Job> = {
     name: draft.name.trim(),

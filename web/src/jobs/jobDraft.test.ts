@@ -273,7 +273,7 @@ describe('toPayload', () => {
     const draft = draftFromJob(stored)
     const payload = toPayload(draft, stored.id)
     expect(payload.id).toBe(7)
-    // recurring rows never carry nextRunAt, so an update recomputes the slot
+    // recurring rows never carry nextRunAt: the server keeps the stored slot
     expect('nextRunAt' in payload).toBe(false)
   })
 })

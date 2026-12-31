@@ -1,15 +1,15 @@
-// Package ajentconfig is swarm's one door to ajent's own user configuration
-// file, the machine-wide layer every ajent process reads at start: the
+// Package ajentconfig is swarm's one door to ajent's own configuration: the
 // startup gate on the control socket and the two role model keys the global
 // settings pick. Reads and writes go through ajent's config package, so the
-// file keeps its key order, unknown keys and hand-edit relaxation exactly as
-// an ajent /settings save leaves it.
+// user file keeps its key order, unknown keys and hand-edit relaxation exactly
+// as an ajent /settings save leaves it.
 package ajentconfig
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -26,6 +26,10 @@ const (
 // modelInheritKey is the keyword ajent reads as the session model beside the
 // empty string. Keep in step with ajent's config.ModelInherits.
 const modelInheritKey = "default"
+
+// envControlEnabled is the variable ajent derives from control.enabled.
+// Keep in step with ajent's config.EnvLayer derivation.
+const envControlEnabled = "AJENT_CONTROL_ENABLED"
 
 // RoleModels holds the user layer's role model keys. An empty key means the
 // role follows the session model.
@@ -89,23 +93,31 @@ func WriteRoleModel(key, value string) error {
 }
 
 // CheckControlEnabled gates startup on ajent's control socket: the registry it
-// feeds is swarm's only window into sessions. A missing file reads as
-// disabled, the default is off, and a file that cannot parse fails with its
-// path so the operator knows what to fix.
+// feeds is swarm's only window into sessions. The verdict resolves ajent's
+// effective configuration, the user file with the AJENT_* environment layer
+// merged above it. A missing file reads as unset, the default is off, and a
+// file that cannot parse fails with its path so the operator knows what to fix.
 func CheckControlEnabled() error {
 	path, raw, err := read()
 	if err != nil {
 		return err
 	}
+	// the environment layer rides above the user file in ajent's resolution
+	// order; an unparseable env value warns in ajent and skips its binding, so
+	// discarding the warnings leaves the same verdict ajent reaches
+	envLayer, _ := config.EnvLayer(os.Getenv)
+	merged, err := config.Merge(config.Layer{Name: "user", Path: path, Data: raw}, envLayer)
+	if err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
 	var set config.Settings
-	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
-		if err = json.Unmarshal(trimmed, &set); err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
+	if err = json.Unmarshal(merged.Bytes(), &set); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
 	}
 	if !set.Control.Enabled {
 		return fmt.Errorf("ajent's control socket is disabled; "+
-			"set \"control\": {\"enabled\": true} in %s", path)
+			"set \"control\": {\"enabled\": true} in %s or export %s=true",
+			path, envControlEnabled)
 	}
 	return nil
 }

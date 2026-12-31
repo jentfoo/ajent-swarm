@@ -1,7 +1,6 @@
 package ajentconfig
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,20 +228,15 @@ func TestCheckControlEnabled(t *testing.T) {
 	// IsolateHome pins AJENT_HOME via t.Setenv, so no t.Parallel here
 	home := testutil.IsolateHome(t)
 	path := filepath.Join(home, "config.json")
-	write := func(t *testing.T, body string) {
-		t.Helper()
-		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
-	}
 
 	tests := []struct {
 		name    string
-		body    string // written when non-empty
-		missing bool
+		body    string // written when non-empty, empty means the file is absent
+		env     string // AJENT_CONTROL_ENABLED, empty reads as unset
 		wantErr string
 	}{
 		{
 			name:    "missing_file_is_disabled",
-			missing: true,
 			wantErr: "control socket is disabled",
 		},
 		{
@@ -268,16 +262,57 @@ func TestCheckControlEnabled(t *testing.T) {
 			body:    `{ "control": `,
 			wantErr: "parse",
 		},
+		{
+			name:    "non_object_document_fails_parse",
+			body:    `["control"]`,
+			wantErr: "parse",
+		},
+		{
+			name:    "disabled_error_hints_env",
+			wantErr: envControlEnabled,
+		},
+		{
+			name: "env_enables_without_a_file",
+			env:  "true",
+		},
+		{
+			name: "env_enable_beats_disabled_file",
+			body: `{ "control": { "enabled": false } }`,
+			env:  "true",
+		},
+		{
+			name:    "env_disable_beats_enabled_file",
+			body:    `{ "control": { "enabled": true } }`,
+			env:     "false",
+			wantErr: "control socket is disabled",
+		},
+		{
+			name:    "env_disable_without_a_file",
+			env:     "false",
+			wantErr: "control socket is disabled",
+		},
+		{
+			// the bogus value skips its binding, so the enabled file decides
+			name: "env_unparseable_keeps_file_enabled",
+			body: `{ "control": { "enabled": true } }`,
+			env:  "bogus",
+		},
+		{
+			// the bogus value never enables the missing file's socket
+			name:    "env_unparseable_stays_disabled",
+			env:     "bogus",
+			wantErr: "control socket is disabled",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.missing {
-				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-					require.NoError(t, err)
-				}
+			// pinned either way, so a host AJENT_CONTROL_ENABLED cannot leak in
+			t.Setenv(envControlEnabled, tt.env)
+			if tt.body == "" {
+				_ = os.Remove(path) // a missing file reads as unset
 			} else {
-				write(t, tt.body)
+				require.NoError(t, os.WriteFile(path, []byte(tt.body), 0o600))
 			}
 			err := CheckControlEnabled()
 			if tt.wantErr != "" {

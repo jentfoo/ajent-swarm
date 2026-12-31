@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jentfoo/ajent-swarm/pkg/ajentconfig"
 	"github.com/jentfoo/ajent-swarm/pkg/api"
 	"github.com/jentfoo/ajent-swarm/pkg/auth"
 	"github.com/jentfoo/ajent-swarm/pkg/fleet"
@@ -105,7 +106,7 @@ func serve(opts Options, stderr io.Writer) int {
 		return fail(err)
 	}
 
-	if err = checkControlEnabled(); err != nil {
+	if err = ajentconfig.CheckControlEnabled(); err != nil {
 		return fail(err)
 	}
 

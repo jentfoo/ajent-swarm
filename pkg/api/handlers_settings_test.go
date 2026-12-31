@@ -3,6 +3,8 @@ package api
 import (
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,7 +13,14 @@ import (
 
 	fleettest "github.com/jentfoo/ajent-swarm/pkg/fleet/fleettest"
 	"github.com/jentfoo/ajent/pkg/ctl"
+	"github.com/jentfoo/ajent/pkg/paths"
 )
+
+// roleModelsReply reads the two role model fields off a settings document.
+type roleModelsReply struct {
+	SubagentModel   string `json:"subagentModel"`
+	ClassifierModel string `json:"classifierModel"`
+}
 
 func TestSettingsHandlers(t *testing.T) {
 	t.Run("global_settings_endpoints", func(t *testing.T) {
@@ -71,6 +80,90 @@ func TestSettingsHandlers(t *testing.T) {
 			code, _ := put[struct{}](h, "/api/settings",
 				map[string]any{"titleModel": "namer-model", "autoGroup": true})
 			assert.Equal(t, http.StatusBadRequest, code)
+
+			// a role model never rides along another setting either
+			code, _ = put[struct{}](h, "/api/settings",
+				map[string]any{"subagentModel": "a/haiku", "classifierModel": "a/haiku"})
+			assert.Equal(t, http.StatusBadRequest, code)
+		})
+
+		t.Run("role_models_land_in_ajent_config", func(t *testing.T) {
+			h := newSessionAPI(t) // the harness isolates AJENT_HOME
+			path := filepath.Join(os.Getenv(paths.EnvHome), "config.json")
+			require.NoError(t, os.WriteFile(path, []byte(
+				"{\n  // note\n  \"control\": {\"enabled\": true},\n}\n"), 0o600))
+
+			// an unset config reads as the session model for both roles
+			code, got := get[roleModelsReply](h, "/api/settings")
+			require.Equal(t, http.StatusOK, code)
+			assert.Empty(t, got.SubagentModel)
+			assert.Empty(t, got.ClassifierModel)
+
+			// the write lands in ajent's own user layer, trimmed, beside the
+			// keys already there and without a live session to ride
+			code, got = put[roleModelsReply](h, "/api/settings",
+				map[string]string{"subagentModel": " anthropic/haiku "})
+			require.Equal(t, http.StatusOK, code)
+			assert.Equal(t, "anthropic/haiku", got.SubagentModel)
+			assert.Empty(t, got.ClassifierModel)
+			code, got = put[roleModelsReply](h, "/api/settings",
+				map[string]string{"classifierModel": "openai/gpt-5"})
+			require.Equal(t, http.StatusOK, code)
+			assert.Equal(t, "anthropic/haiku", got.SubagentModel)
+			assert.Equal(t, "openai/gpt-5", got.ClassifierModel)
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{
+				"control": {"enabled": true},
+				"subagent": {"model": "anthropic/haiku"},
+				"permissions": {"classifierModel": "openai/gpt-5"}
+			}`, string(raw))
+
+			// empty removes the key, so the role follows the session model again
+			code, got = put[roleModelsReply](h, "/api/settings", map[string]string{"subagentModel": ""})
+			require.Equal(t, http.StatusOK, code)
+			assert.Empty(t, got.SubagentModel)
+			assert.Equal(t, "openai/gpt-5", got.ClassifierModel)
+			raw, err = os.ReadFile(path)
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), "\"subagent\"")
+
+			// a hand edit between two dialogs shows without a restart
+			require.NoError(t, os.WriteFile(path, []byte(
+				`{"subagent": {"model": "local/tuned"}}`), 0o600))
+			code, got = get[roleModelsReply](h, "/api/settings")
+			require.Equal(t, http.StatusOK, code)
+			assert.Equal(t, "local/tuned", got.SubagentModel)
+			assert.Empty(t, got.ClassifierModel)
+		})
+
+		t.Run("role_model_too_long_bad_request", func(t *testing.T) {
+			h := newSessionAPI(t)
+
+			code, body := put[errorBody](h, "/api/settings",
+				map[string]string{"classifierModel": strings.Repeat("m", maxModelRunes+1)})
+			require.Equal(t, http.StatusBadRequest, code)
+			assert.Equal(t, "classifierModel is too long", body.Message)
+		})
+
+		t.Run("unreadable_ajent_config_reports_role_models_only", func(t *testing.T) {
+			h := newSessionAPI(t)
+			path := filepath.Join(os.Getenv(paths.EnvHome), "config.json")
+			require.NoError(t, os.WriteFile(path, []byte(`{"subagent": {"model": `), 0o600))
+
+			// the other settings stay readable, the role pickers learn why not
+			code, got := get[struct {
+				roleModelsReply
+				AutoGroup       bool   `json:"autoGroup"`
+				RoleModelsError string `json:"roleModelsError"`
+			}](h, "/api/settings")
+			require.Equal(t, http.StatusOK, code)
+			assert.True(t, got.AutoGroup)
+			assert.Empty(t, got.SubagentModel)
+			assert.Contains(t, got.RoleModelsError, "parse")
+
+			code, _ = put[struct{}](h, "/api/settings", map[string]string{"subagentModel": "a/haiku"})
+			assert.Equal(t, http.StatusInternalServerError, code)
 		})
 
 		t.Run("auto_group_flips_through_the_api", func(t *testing.T) {

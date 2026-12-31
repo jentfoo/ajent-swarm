@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jentfoo/ajent-swarm/pkg/ajentconfig"
 	fleettest "github.com/jentfoo/ajent-swarm/pkg/fleet/fleettest"
 	"github.com/jentfoo/ajent-swarm/pkg/testutil"
 	"github.com/jentfoo/ajent/pkg/client"
@@ -934,6 +935,10 @@ func TestLauncher(t *testing.T) {
 
 		home := testutil.IsolateHome(t)
 		require.NoError(t, os.WriteFile(filepath.Join(home, "models.json"), []byte(integrationModels), 0o600))
+		// the global role models live in ajent's own user layer, written the way
+		// the settings endpoint writes them, so the launch proves ajent reads them
+		require.NoError(t, ajentconfig.WriteRoleModel(ajentconfig.KeySubagentModel, "test-model"))
+		require.NoError(t, ajentconfig.WriteRoleModel(ajentconfig.KeyClassifierModel, "test-model"))
 
 		ws := filepath.Join(home, "workspace")
 		require.NoError(t, os.MkdirAll(ws, 0o700))
@@ -993,6 +998,68 @@ func TestLauncher(t *testing.T) {
 			stopped, err := env.m.AgentsStop(t.Context(), res.SessionID, ctl.AgentsStopParams{All: true})
 			require.NoError(t, err)
 			assert.Zero(t, stopped.Stopped)
+		})
+
+		t.Run("role_model_settings_round_trip", func(t *testing.T) {
+			// ajent's role rows ride the settings proxy untouched. Both roles
+			// start on the user layer's model, read at process start. Then ""
+			// pins the role to the session model as a session override, null
+			// drops that override so the user layer applies again, and a key
+			// must resolve
+			rows, err := env.m.Settings(t.Context(), res.SessionID)
+			require.NoError(t, err)
+			sub := settingRowOf(rows.Rows, "subagent.model")
+			classifier := settingRowOf(rows.Rows, "permissions.classifierModel")
+			if sub == nil || classifier == nil {
+				t.Skip("the launched ajent predates the role model rows")
+			}
+			assert.True(t, classifier.Editable)
+			for _, row := range []ctl.SettingRow{*sub, *classifier} {
+				assert.Equal(t, "user", row.Source)
+				assert.JSONEq(t, `"test-model"`, string(row.Value))
+			}
+
+			pinned, err := env.m.SettingSet(t.Context(), res.SessionID, ctl.SettingsSetParams{
+				Key: "subagent.model", Value: json.RawMessage(`""`),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "session", pinned.Row.Source)
+			assert.JSONEq(t, `""`, string(pinned.Row.Value))
+
+			reset, err := env.m.SettingSet(t.Context(), res.SessionID, ctl.SettingsSetParams{
+				Key: "subagent.model", Value: json.RawMessage(`null`),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "user", reset.Row.Source)
+			assert.JSONEq(t, `"test-model"`, string(reset.Row.Value))
+
+			keyed, err := env.m.SettingSet(t.Context(), res.SessionID, ctl.SettingsSetParams{
+				Key: "permissions.classifierModel", Value: json.RawMessage(`"test-model"`),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "session", keyed.Row.Source)
+			assert.JSONEq(t, `"test-model"`, string(keyed.Row.Value))
+
+			_, err = env.m.SettingSet(t.Context(), res.SessionID, ctl.SettingsSetParams{
+				Key: "permissions.classifierModel", Value: json.RawMessage(`"no-such-model"`),
+			})
+			var ce *ctl.Error
+			require.ErrorAs(t, err, &ce)
+			assert.Equal(t, ctl.CodeNotFound, ce.Code)
+
+			// a global change after launch reaches the running session on
+			// /reload, the adoption the settings hint promises
+			require.NoError(t, ajentconfig.WriteRoleModel(ajentconfig.KeySubagentModel, "test-model-2"))
+			require.NoError(t, env.m.Submit(t.Context(), res.SessionID, ctl.SubmitParams{Line: "/reload"}))
+			require.Eventually(t, func() bool {
+				after, err := env.m.Settings(t.Context(), res.SessionID)
+				if err != nil {
+					return false
+				}
+				row := settingRowOf(after.Rows, "subagent.model")
+				return row != nil && string(row.Value) == `"test-model-2"`
+			}, 10*time.Second, testPoll)
+			require.NoError(t, ajentconfig.WriteRoleModel(ajentconfig.KeySubagentModel, "test-model"))
 		})
 
 		t.Run("stop_exits_and_reaps", func(t *testing.T) {
@@ -1062,6 +1129,14 @@ func TestLauncher(t *testing.T) {
 // launcher integration tests, unit runs stay hermetic without it.
 const integrationBin = "AJENT_SWARM_TEST_AJENT"
 
+// settingRowOf finds one settings row by key, nil when the listing lacks it.
+func settingRowOf(rows []ctl.SettingRow, key string) *ctl.SettingRow {
+	if i := slices.IndexFunc(rows, func(r ctl.SettingRow) bool { return r.Key == key }); i >= 0 {
+		return &rows[i]
+	}
+	return nil
+}
+
 // integrationModels seeds a minimal provider so ajent serve starts without
 // walking a human through provider setup.
 const integrationModels = `{
@@ -1071,7 +1146,7 @@ const integrationModels = `{
       "api": "openai-completions",
       "baseUrl": "http://127.0.0.1:1/v1",
       "apiKey": "dummy",
-      "models": [{"id": "test-model", "contextWindow": 8192}]
+      "models": [{"id": "test-model", "contextWindow": 8192}, {"id": "test-model-2", "contextWindow": 8192}]
     }
   }
 }

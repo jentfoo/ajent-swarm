@@ -52,7 +52,9 @@ starts at `web/src/main.tsx` → `App.tsx` → providers.
 - `pkg/auth`: one unix user with a bcrypt password, sha256-hashed `swt_` bearer tokens, session
   cookie. One-way bootstrap gate until the first password is set.
 - Leaves: `pkg/logrotate`, `pkg/bounded`, `pkg/web` (serves the embedded SPA), `pkg/testutil`
-  (isolates `AJENT_HOME`), `pkg/fleettest` (stub ajent control server for tests).
+  (isolates `AJENT_HOME`), `pkg/fleettest` (stub ajent control server for tests),
+  `pkg/ajentconfig` (the one reader and writer of ajent's user config: the control-socket
+  startup gate and the role model keys).
 
 ### Frontend (`web/`, Vite + React 19)
 

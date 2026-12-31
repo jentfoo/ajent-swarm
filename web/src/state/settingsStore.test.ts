@@ -1,7 +1,14 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { resetSettingsForTest, setAutoGroup, setTitleModel, useSettings } from './settingsStore'
+import {
+  resetSettingsForTest,
+  setAutoGroup,
+  setClassifierModel,
+  setSubagentModel,
+  setTitleModel,
+  useSettings,
+} from './settingsStore'
 
 // The shared settings cache: a failed read leaves the defaults guesses, a
 // later one-field write surfaces the server's whole document, a settled
@@ -289,5 +296,99 @@ describe('settingsStore', () => {
     })
     expect(second.result.current.autoGroup).toBe(false)
     expect(second.result.current.titleModel).toBe('')
+  })
+
+  it('a role model write settles its own field alone', async () => {
+    const putBodies: Array<Record<string, unknown>> = []
+    vi.stubGlobal(
+      'fetch',
+      settingsBackend(
+        () =>
+          Response.json({ titleModel: 'namer', subagentModel: '', classifierModel: 'a/sonnet' }),
+        (body) => {
+          putBodies.push(body)
+          // the server echoes the whole document with the written field applied
+          return Response.json({
+            titleModel: 'namer',
+            subagentModel: 'a/haiku',
+            classifierModel: 'a/sonnet',
+            ...body,
+          })
+        },
+      ),
+    )
+    const { result } = renderHook(() => useSettings())
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+
+    await act(async () => {
+      await setSubagentModel('a/haiku')
+    })
+    // one field rides the request, its reply lands it and nothing else moves
+    expect(putBodies).toEqual([{ subagentModel: 'a/haiku' }])
+    expect(result.current.subagentModel).toBe('a/haiku')
+    expect(result.current.classifierModel).toBe('a/sonnet')
+    expect(result.current.titleModel).toBe('namer')
+    expect(result.current.savingSubagentModel).toBe(false)
+    expect(result.current.subagentModelError).toBe('')
+
+    await act(async () => {
+      await setClassifierModel('')
+    })
+    expect(putBodies[1]).toEqual({ classifierModel: '' })
+    expect(result.current.classifierModel).toBe('')
+  })
+
+  it('an unreadable ajent config stands apart from the load error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      settingsBackend(
+        () =>
+          Response.json({
+            titleModel: 'namer',
+            autoGroup: true,
+            roleModelsError: 'parse ~/.ajent/config.json: unexpected end of JSON input',
+          }),
+        () => Response.json({}),
+      ),
+    )
+    const { result } = renderHook(() => useSettings())
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+
+    // the document's own fields are server-sourced, the role values are not
+    expect(result.current.loadError).toBe('')
+    expect(result.current.titleModel).toBe('namer')
+    expect(result.current.roleModelsError).toBe(
+      'parse ~/.ajent/config.json: unexpected end of JSON input',
+    )
+    expect(result.current.subagentModel).toBe('')
+    expect(result.current.classifierModel).toBe('')
+  })
+
+  it('a role model reply after an unreadable config reveals both roles', async () => {
+    let fixed = false
+    vi.stubGlobal(
+      'fetch',
+      settingsBackend(
+        () =>
+          Response.json({
+            titleModel: '',
+            roleModelsError: fixed ? undefined : 'parse ~/.ajent/config.json: bad',
+          }),
+        () => {
+          fixed = true
+          return Response.json({ subagentModel: 'a/haiku', classifierModel: 'a/sonnet' })
+        },
+      ),
+    )
+    const { result } = renderHook(() => useSettings())
+    await waitFor(() => expect(result.current.roleModelsError).not.toBe(''))
+
+    await act(async () => {
+      await setClassifierModel('a/sonnet')
+    })
+    // the write's own document answered every role value, so the error retires
+    expect(result.current.roleModelsError).toBe('')
+    expect(result.current.classifierModel).toBe('a/sonnet')
+    expect(result.current.subagentModel).toBe('a/haiku')
   })
 })

@@ -2,7 +2,7 @@ import type { ReactElement } from 'react'
 
 import { HamburgerDialog } from '../session/AgentSettingsMenu'
 import { AutoGroupToggle } from '../ui/AutoGroupToggle'
-import { TitleModelSelect } from './TitleModelSelect'
+import { GlobalModelSelects } from './GlobalModelSelects'
 
 // GlobalSettingsMenu is the top-bar hamburger: swarm's own settings, which
 // need no session behind them. Per-session agent settings moved into the chat
@@ -12,7 +12,7 @@ export function GlobalSettingsMenu(): ReactElement {
     <HamburgerDialog label="Global settings">
       <h3 className="modal-title">Global settings</h3>
       <AutoGroupToggle />
-      <TitleModelSelect />
+      <GlobalModelSelects />
       <p className="muted" style={{ margin: 0, fontSize: 'var(--fs-small)' }}>
         Per-session agent settings live in each chat's header menu.
       </p>

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { SettingsMenu } from '../session/SettingsMenu'
+import type { SettingRow } from '../api/types'
 
 // The shared settings.get/settings.set menu, exercised over mocked endpoints:
 // rows render with their sources, booleans toggle in place, and text edits
@@ -172,12 +173,13 @@ describe('SettingsMenu', () => {
     let release!: (r: Response) => void
     vi.stubGlobal(
       'fetch',
-      vi.fn(
-        () =>
-          new Promise<Response>((resolve) => {
-            release = resolve
-          }),
-      ),
+      vi.fn((url: string | URL) => {
+        // the registry answers at once, the settings read is the one held
+        if (String(url).endsWith('/models')) return Promise.resolve(Response.json({ models: [] }))
+        return new Promise<Response>((resolve) => {
+          release = resolve
+        })
+      }),
     )
 
     render(<SettingsMenu sessionId="01S" />)
@@ -232,5 +234,206 @@ describe('SettingsMenu', () => {
         value: 'anthropic/haiku',
       })
     })
+  })
+
+  // the registry every role row test lists
+  const ROLE_REGISTRY = {
+    active: 'a/sonnet',
+    models: [
+      { key: 'a/sonnet', short: 'sonnet', window: 0, caps: {} },
+      { key: 'a/haiku', short: 'haiku', window: 0, caps: {} },
+    ],
+  }
+
+  // roleBackend routes the registry once and answers /setting from the
+  // scripted rows, so a reply can move a row's source. roleLabels keeps each
+  // reply's label the one ajent words its row with.
+  const roleLabels: Record<string, string> = {
+    'subagent.model': 'Sub-agent model',
+    'permissions.classifierModel': 'Permission classifier model',
+  }
+
+  function roleBackend(rows: SettingRow[], onSet?: (body: Record<string, unknown>) => SettingRow) {
+    return vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/sessions/01S/settings') return Response.json({ rows })
+      if (path === '/api/sessions/01S/models') return Response.json(ROLE_REGISTRY)
+      if (path === '/api/sessions/01S/setting') {
+        const body = JSON.parse(String(init?.body)) as { key: string; value: unknown }
+        const row =
+          onSet?.(body) ??
+          ({
+            label: roleLabels[body.key] ?? body.key,
+            key: body.key,
+            value: body.value === null ? 'a/sonnet' : body.value,
+            source: body.value === null ? 'user' : 'session',
+            editable: true,
+          } as SettingRow)
+        return Response.json({ row })
+      }
+      throw new Error(`unexpected fetch ${String(url)}`)
+    })
+  }
+
+  it('edits role model rows as registry selections, session-only', async () => {
+    const fetchSpy = roleBackend([
+      {
+        label: 'Sub-agent model',
+        key: 'subagent.model',
+        value: '',
+        source: 'default',
+        editable: true,
+      },
+      {
+        label: 'Permission classifier model',
+        key: 'permissions.classifierModel',
+        value: 'a/sonnet',
+        source: 'user',
+        editable: true,
+      },
+    ])
+    vi.stubGlobal('fetch', fetchSpy)
+
+    render(<SettingsMenu sessionId="01S" />)
+    const sub = await screen.findByRole('combobox', { name: 'Sub-agent model' })
+    const classifier = screen.getByRole('combobox', { name: 'Permission classifier model' })
+    // the registry landed: both selects list it beside the session model
+    await waitFor(() => expect(sub.querySelectorAll('option')).toHaveLength(3))
+    expect(sub).toHaveValue('') // unset reads as the session model
+    const inherit = sub.querySelectorAll('option')[0]!
+    expect(inherit).toHaveTextContent('Session model')
+    expect(inherit).toBeEnabled()
+    expect(classifier).toHaveValue('a/sonnet')
+    // nothing overrides at the session layer yet, so no reset
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+
+    const user = userEvent.setup()
+    await user.selectOptions(classifier, 'a/haiku')
+    await vi.waitFor(() => {
+      const calls = fetchSpy.mock.calls.filter(([u]) => String(u).endsWith('/setting'))
+      expect(calls).toHaveLength(1)
+      // the pick rides the row's key with no persist: this session only
+      expect(JSON.parse(String(calls[0]![1]?.body))).toEqual({
+        key: 'permissions.classifierModel',
+        value: 'a/haiku',
+      })
+    })
+    // the reply's session source reveals the reset beside the applied value
+    expect(await screen.findByRole('button', { name: 'Reset' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Permission classifier model' })).toHaveValue(
+      'a/haiku',
+    )
+
+    // the inherit entry pins the role to the session model through ""
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Sub-agent model' }), '')
+    await vi.waitFor(() => {
+      const calls = fetchSpy.mock.calls.filter(([u]) => String(u).endsWith('/setting'))
+      expect(calls).toHaveLength(2)
+      expect(JSON.parse(String(calls[1]![1]?.body))).toEqual({
+        key: 'subagent.model',
+        value: '',
+      })
+    })
+  })
+
+  it('resets a session override so the config layers apply', async () => {
+    const fetchSpy = roleBackend([
+      {
+        label: 'Sub-agent model',
+        key: 'subagent.model',
+        value: '',
+        source: 'session', // pinned to the session model earlier
+        editable: true,
+      },
+      {
+        label: 'Permission classifier model',
+        key: 'permissions.classifierModel',
+        value: '',
+        source: 'default',
+        editable: true,
+      },
+    ])
+    vi.stubGlobal('fetch', fetchSpy)
+
+    render(<SettingsMenu sessionId="01S" />)
+    const reset = await screen.findByRole('button', { name: 'Reset' })
+    expect(screen.getByRole('combobox', { name: 'Sub-agent model' })).toHaveValue('')
+
+    await userEvent.setup().click(reset)
+    await vi.waitFor(() => {
+      const calls = fetchSpy.mock.calls.filter(([u]) => String(u).endsWith('/setting'))
+      expect(calls).toHaveLength(1)
+      // null drops the override, ajent's reset
+      expect(JSON.parse(String(calls[0]![1]?.body))).toEqual({ key: 'subagent.model', value: null })
+    })
+    // the reply's user source shows the configured model and retires the reset
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Sub-agent model' })).toHaveValue('a/sonnet'),
+    )
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the inherit entry unpickable on an older ajent', async () => {
+    // the older build lists subagent.model but no classifier row, and refuses
+    // "" and null on a role row
+    const fetchSpy = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const path = String(url).split('?')[0]
+      if (path === '/api/sessions/01S/settings') {
+        return Response.json({
+          rows: [
+            {
+              label: 'Sub-agent model',
+              key: 'subagent.model',
+              value: 'a/haiku',
+              source: 'session',
+              editable: true,
+            },
+          ],
+        })
+      }
+      if (path === '/api/sessions/01S/models') return Response.json(ROLE_REGISTRY)
+      throw new Error(`unexpected fetch ${String(url)} ${String(init?.method)}`)
+    })
+    vi.stubGlobal('fetch', fetchSpy)
+
+    render(<SettingsMenu sessionId="01S" />)
+    const select = await screen.findByRole('combobox', { name: 'Sub-agent model' })
+    await waitFor(() => expect(select.querySelectorAll('option')).toHaveLength(3))
+    expect(select).toHaveValue('a/haiku')
+    const inherit = select.querySelectorAll('option')[0]!
+    expect(inherit).toHaveTextContent('Session model')
+    expect(inherit).toBeDisabled()
+    // a session override still offers no reset the older build would refuse
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  })
+
+  it('flags a role model the registry no longer lists', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL) => {
+        const path = String(url).split('?')[0]
+        if (path === '/api/sessions/01S/settings') {
+          return Response.json({
+            rows: [
+              {
+                label: 'Sub-agent model',
+                key: 'subagent.model',
+                value: 'a/gone',
+                source: 'user',
+                editable: true,
+              },
+            ],
+          })
+        }
+        if (path === '/api/sessions/01S/models') return Response.json(ROLE_REGISTRY)
+        throw new Error(`unexpected fetch ${String(url)}`)
+      }),
+    )
+
+    render(<SettingsMenu sessionId="01S" />)
+    const select = await screen.findByRole('combobox', { name: 'Sub-agent model' })
+    await waitFor(() => expect(select.querySelectorAll('option')).toHaveLength(4))
+    expect(select).toHaveValue('a/gone')
+    expect(screen.getByText('a/gone (missing)')).toBeInTheDocument()
   })
 })

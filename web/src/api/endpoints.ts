@@ -12,6 +12,7 @@ import type {
   EntriesPage,
   FilesReply,
   GlobalSettings,
+  GlobalSettingsUpdate,
   Group,
   GroupPauseReply,
   GroupPatch,
@@ -89,10 +90,12 @@ export const tools = {
   options: (signal?: AbortSignal) => get<ToolState[]>('/api/tools/options', { signal }),
 }
 
-// Swarm-level settings, persisted in swarm's database across restarts.
+// Swarm-level settings, persisted in swarm's database across restarts. The
+// two role models ride ajent's own user config instead, every ajent process
+// on the machine reads them at start.
 export const settings = {
   get: (signal?: AbortSignal) => get<GlobalSettings>('/api/settings', { signal }),
-  set: (next: Partial<GlobalSettings>) => put<GlobalSettings>('/api/settings', next),
+  set: (next: GlobalSettingsUpdate) => put<GlobalSettings>('/api/settings', next),
   // resumeAutoGroup clears one directory's auto-group pause, grouping the
   // named session now when it still runs.
   resumeAutoGroup: (workspace: string, sessionId?: string) =>

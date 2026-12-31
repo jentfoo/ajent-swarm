@@ -566,6 +566,14 @@ func requireCoded(h *sessionHarness, status int, wantCode string, got int, body 
 	assert.Equal(h.t, wantCode, body.Error)
 }
 
+// mustJSON re-encodes one decoded params map for whole-body comparison.
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	return raw
+}
+
 // receivedParams collects every recorded request of one method, decoded.
 func receivedParams[T any](h *sessionHarness, f *fleettest.Stub, method string) []T {
 	h.t.Helper()

@@ -626,10 +626,27 @@ export interface ModelListing {
 // GlobalSettings is GET /api/settings, swarm's own persisted settings: the
 // model the one-shot session titler runs with, empty for the default, and
 // whether launches group by workspace. An absent field reads as on, the
-// server default.
+// server default. The two role models every ajent session on this machine
+// starts with (sub-agent and permission classifier) ride ajent's own user
+// config instead of swarm's store, empty for the session model. An older
+// server omits them, which reads as unset. roleModelsError says why the two
+// could not be read, so their pickers stand down with the reason while the
+// rest stays live.
 export interface GlobalSettings {
   titleModel: string
   autoGroup?: boolean
+  subagentModel?: string
+  classifierModel?: string
+  roleModelsError?: string
+}
+
+// GlobalSettingsUpdate is the PUT /api/settings body: exactly one field per
+// request, each write stands alone so a failure can never half-apply a batch.
+export interface GlobalSettingsUpdate {
+  titleModel?: string
+  autoGroup?: boolean
+  subagentModel?: string
+  classifierModel?: string
 }
 
 export interface ToolSetReply {

@@ -85,6 +85,26 @@ describe('MobileSettings', () => {
     ])
   })
 
+  it('offers the role models directly below the titling model', async () => {
+    renderSettings()
+
+    const labels = (await screen.findAllByRole('combobox')).map((s) => s.getAttribute('aria-label'))
+    expect(labels).toEqual([
+      'Session titling model',
+      'Sub-agent model',
+      'Permission classifier model',
+    ])
+    // each role picker defaults to the session model over the registry union
+    const sub = screen.getByLabelText('Sub-agent model')
+    await vi.waitFor(() => expect(sub).toBeEnabled())
+    expect(sub).toHaveValue('')
+    expect([...sub.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+      'Session model (default)',
+      'sonnet',
+      'haiku',
+    ])
+  })
+
   it('saves a titling model through the settings endpoint', async () => {
     const fetchSpy = vi.fn(async (url: string | URL, init?: RequestInit) => {
       const path = String(url).split('?')[0]

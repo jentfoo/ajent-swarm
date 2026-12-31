@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -110,6 +111,29 @@ func TestControlHandlers(t *testing.T) {
 		code, _ = post[struct{}](h, "/api/sessions/"+f.SessionID()+"/setting",
 			map[string]any{"value": true})
 		assert.Equal(t, http.StatusBadRequest, code)
+
+		// a role model's three values ride the wire verbatim: a key, "" to
+		// follow the session model and null to drop the override, never persist
+		f.Result(ctl.MethodSettingsSet, ctl.SettingsSetResult{Row: ctl.SettingRow{
+			Label: "Sub-agent model", Key: "subagent.model", Value: []byte(`""`), Source: "session", Editable: true,
+		}})
+		code, _ = post[struct{}](h, "/api/sessions/"+f.SessionID()+"/setting",
+			map[string]any{"key": "subagent.model", "value": ""})
+		require.Equal(t, http.StatusOK, code)
+		code, _ = post[struct{}](h, "/api/sessions/"+f.SessionID()+"/setting",
+			map[string]any{"key": "subagent.model", "value": nil})
+		require.Equal(t, http.StatusOK, code)
+		code, _ = post[struct{}](h, "/api/sessions/"+f.SessionID()+"/setting",
+			map[string]any{"key": "permissions.classifierModel", "value": "a/haiku"})
+		require.Equal(t, http.StatusOK, code)
+		params := receivedParams[map[string]json.RawMessage](h, f, ctl.MethodSettingsSet)
+		require.Len(t, params, 4)
+		assert.JSONEq(t, `"light"`, string(params[0]["value"]))
+		assert.JSONEq(t, `""`, string(params[1]["value"]))
+		assert.JSONEq(t, `null`, string(params[2]["value"]))
+		// the whole body: the key and value alone, persist never rides along
+		assert.JSONEq(t, `{"key":"permissions.classifierModel","value":"a/haiku"}`,
+			string(mustJSON(t, params[3])))
 	})
 
 	t.Run("title_writes_swarm_storage", func(t *testing.T) {

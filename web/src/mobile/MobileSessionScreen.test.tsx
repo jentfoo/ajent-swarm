@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -605,6 +605,111 @@ describe('MobileSessionScreen', () => {
     const user = userEvent.setup()
     await openHeaderMenu(user, 'Agent settings')
     expect(await screen.findByRole('dialog', { name: 'Agent settings' })).toBeInTheDocument()
+  })
+
+  it('edits role models in the pushed settings screen', async () => {
+    // the shared settings menu behind the pushed screen: both role rows list
+    // the session's registry beside "Session model", a pick stays
+    // session-only, and a session override carries Reset in its action slot
+    const labels: Record<string, string> = {
+      'subagent.model': 'Sub-agent model',
+      'permissions.classifierModel': 'Permission classifier model',
+    }
+    fetcher
+      .on(`/api/sessions/${VIEW}/settings`, () =>
+        Response.json({
+          rows: [
+            {
+              label: labels['subagent.model'],
+              key: 'subagent.model',
+              value: '',
+              source: 'default',
+              editable: true,
+            },
+            {
+              label: labels['permissions.classifierModel'],
+              key: 'permissions.classifierModel',
+              value: 'anthropic/claude-haiku',
+              source: 'session',
+              editable: true,
+            },
+          ],
+        }),
+      )
+      .on(`/api/sessions/${VIEW}/models`, () =>
+        Response.json({
+          active: 'anthropic/claude-sonnet',
+          models: [
+            { key: 'anthropic/claude-sonnet', short: 'sonnet', window: 200_000, caps: {} },
+            { key: 'anthropic/claude-haiku', short: 'haiku', window: 200_000, caps: {} },
+          ],
+        }),
+      )
+      .on(`/api/sessions/${VIEW}/setting`, () => {
+        // the reply mirrors the request's row, a null reset drops the override
+        const call = fetcher.handler.mock.calls.at(-1)!
+        const body = JSON.parse(String(call[1]?.body)) as { key: string; value: unknown }
+        return Response.json({
+          row: {
+            label: labels[body.key],
+            key: body.key,
+            value: body.value === null ? 'anthropic/claude-sonnet' : body.value,
+            source: body.value === null ? 'user' : 'session',
+            editable: true,
+          },
+        })
+      })
+    renderScreen()
+    const ws = await openSocket()
+    act(() => {
+      ws.message({ type: 'init', sessionId: VIEW, state: snapshotFor(VIEW), entries: [] })
+    })
+    await screen.findByRole('button', { name: /sonnet/ })
+
+    const user = userEvent.setup()
+    await openHeaderMenu(user, 'Agent settings')
+    const dialog = await screen.findByRole('dialog', { name: 'Agent settings' })
+
+    const sub = await within(dialog).findByRole('combobox', { name: 'Sub-agent model' })
+    await vi.waitFor(() => expect(sub.querySelectorAll('option')).toHaveLength(3))
+    expect(sub).toHaveValue('')
+    // the narrow layout tracks source order: label, control, then the action
+    const classifierRow = document.querySelector(
+      '[data-setting-key="permissions.classifierModel"]',
+    )!
+    expect(classifierRow.children[0]).toHaveClass('setting-label')
+    expect(classifierRow.children[1]!.tagName).toBe('SELECT')
+    expect(classifierRow.children[2]).toHaveTextContent('Reset')
+    expect(within(dialog).queryByRole('button', { name: 'Reset' })).toBe(classifierRow.children[2])
+
+    await user.selectOptions(sub, 'anthropic/claude-haiku')
+    const settingCalls = () =>
+      fetcher.handler.mock.calls.filter(
+        ([u, init]) => String(u).endsWith('/setting') && init?.method === 'POST',
+      )
+    await vi.waitFor(() => expect(settingCalls()).toHaveLength(1))
+    expect(JSON.parse(String(settingCalls()[0]![1]?.body))).toEqual({
+      key: 'subagent.model',
+      value: 'anthropic/claude-haiku',
+    })
+
+    await user.click(
+      within(document.querySelector('[data-setting-key="permissions.classifierModel"]')!).getByRole(
+        'button',
+        { name: 'Reset' },
+      ),
+    )
+    await vi.waitFor(() => expect(settingCalls()).toHaveLength(2))
+    expect(JSON.parse(String(settingCalls()[1]![1]?.body))).toEqual({
+      key: 'permissions.classifierModel',
+      value: null,
+    })
+    // the reset retired the override, so the row reads the configured model
+    await vi.waitFor(() =>
+      expect(
+        within(dialog).getByRole('combobox', { name: 'Permission classifier model' }),
+      ).toHaveValue('anthropic/claude-sonnet'),
+    )
   })
 
   it('presents rewind as the shared candidate list that prefills', async () => {

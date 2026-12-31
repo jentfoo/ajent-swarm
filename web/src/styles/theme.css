@@ -4053,6 +4053,12 @@ label {
 .settings-chain-entry button + button {
   margin-top: calc(var(--unit) * 1);
 }
+/* the role model note under the global model pickers, spaced off the rows
+   above and whatever note the host menu adds below */
+.models-hint {
+  margin: calc(var(--unit) * 2) 0;
+  font-size: var(--fs-small);
+}
 
 /* --- session groups --- */
 

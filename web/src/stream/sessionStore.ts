@@ -83,10 +83,15 @@ export class SessionStore {
 
   // trackAll pins one entry per live roster session so its frames keep
   // flowing for the attention digest with no view mounted. Sessions that left
-  // the roster unpin; unreferenced ones drop their subscription entirely.
+  // the roster unpin; unreferenced ones drop their subscription entirely. A
+  // held session the roster lists again re-arms: the roster only carries
+  // serving sessions, so the same id relaunching lifts an earlier exit.
   trackAll(sessionIds: readonly string[]): void {
     const wanted = new Set(sessionIds)
-    for (const id of wanted) this.ensureEntry(id).pinned = true
+    for (const id of wanted) {
+      this.ensureEntry(id).pinned = true
+      this.stream.rejoin(id)
+    }
     for (const [id, entry] of [...this.entries]) {
       if (!wanted.has(id)) {
         entry.pinned = false

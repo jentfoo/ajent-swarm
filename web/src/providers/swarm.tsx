@@ -128,7 +128,8 @@ export function SwarmProvider({ children }: { children: ReactNode }) {
   // for unviewed sessions too: a hidden tab clears its title badge off events
   // instead of waiting out throttled timers. Tracked entries skip snapshots.
   // Ended rows stay out: a dead session serves no frames, and dropping it
-  // clears the stream's retry budget for a later relaunch of the same id.
+  // clears the stream's retry budget for a later relaunch of the same id. A
+  // relaunch re-lists the row, and trackAll re-arms the held stream in reply.
   useEffect(() => {
     if (sessionsLoaded)
       store.trackAll(sessions.filter((s) => !childEnded(s.state)).map((s) => s.sessionId))

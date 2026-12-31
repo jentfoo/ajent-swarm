@@ -383,6 +383,45 @@ describe('SwarmStream subscriptions', () => {
     lastSocket().message(initFrameFor('gone'))
     expect(stream.sessionPhase('gone')).toBe('live')
   })
+
+  it('rejoin skips live lost and unheld sessions', async () => {
+    stream.subscribe('s1', () => {})
+    stream.subscribe('s2', () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    const ws = lastSocket()
+    ws.open()
+    ws.message(initFrameFor('s1'))
+    ws.message({ type: 'child', sessionId: 's2', state: 'gone' })
+    expect(stream.sessionPhase('s1')).toBe('live')
+    expect(stream.sessionPhase('s2')).toBe('lost')
+
+    // a live seat needs nothing, a retired seat is the fleet's to rehost onto
+    // a relaunch's actor, and a never-held session has nothing to re-arm
+    const before = ws.sent.length
+    stream.rejoin('s1')
+    stream.rejoin('s2')
+    stream.rejoin('s3')
+    expect(ws.sent).toHaveLength(before)
+    expect(stream.sessionPhase('s1')).toBe('live')
+    expect(stream.sessionPhase('s2')).toBe('lost')
+    expect(stream.sessionPhase('s3')).toBe('connecting') // the empty default
+  })
+
+  it('rejoin skips an exit the socket holds', async () => {
+    stream.subscribe('s1', () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    const ws = lastSocket()
+    ws.open()
+    ws.message(initFrameFor('s1'))
+    ws.message({ type: 'child', sessionId: 's1', state: 'exited' })
+    expect(stream.sessionPhase('s1')).toBe('ended')
+
+    // the seat is still seated on this socket: the fleet rehosts it onto a
+    // relaunch's actor and greets it with a fresh init, no rejoin needed
+    stream.rejoin('s1')
+    expect(stream.sessionPhase('s1')).toBe('ended')
+    expect(ws.sent).toHaveLength(1)
+  })
 })
 
 describe('SwarmStream reconnects', () => {
@@ -535,7 +574,53 @@ describe('SwarmStream reconnects', () => {
     const second = lastSocket()
     expect(second).not.toBe(first)
     second.open()
-    expect(second.sent).toEqual([]) // a definitive end never rejoins
+    expect(second.sent).toEqual([]) // an exit holds the seat, rejoin re-arms it
+  })
+
+  it('rejoins an ended session after reconnect', async () => {
+    stream.subscribe('s1', () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    const first = lastSocket()
+    first.open()
+    first.message(initFrameFor('s1'))
+    first.message({ type: 'child', sessionId: 's1', state: 'exited' })
+    expect(stream.sessionPhase('s1')).toBe('ended')
+
+    first.close()
+    await vi.advanceTimersByTimeAsync(100)
+    const second = lastSocket()
+    second.open()
+    expect(second.sent).toEqual([]) // the reconnect alone keeps the seat parked
+
+    // the roster lists the same id again once it relaunches: rejoin lifts the
+    // exit and the fresh init replaces the held final view
+    stream.rejoin('s1')
+    expect(stream.sessionPhase('s1')).toBe('connecting')
+    expect(JSON.parse(second.sent[0])).toEqual({ type: 'subscribe', sessionId: 's1' })
+    second.message(initFrameFor('s1'))
+    expect(stream.sessionPhase('s1')).toBe('live')
+  })
+
+  it('rejoin reconnects a closed socket', async () => {
+    stream.subscribe('s1', () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    const first = lastSocket()
+    first.open()
+    first.message(initFrameFor('s1'))
+    first.message({ type: 'child', sessionId: 's1', state: 'exited' })
+    first.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stream.connectionState()).toBe('closed')
+
+    // the seat died with the socket: the roster's rejoin out-races the
+    // backoff and the join rides the fresh socket
+    stream.rejoin('s1')
+    expect(stream.sessionPhase('s1')).toBe('connecting')
+    const second = lastSocket()
+    second.open()
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(JSON.parse(second.sent[0])).toEqual({ type: 'subscribe', sessionId: 's1' })
+    expect(stream.connectionState()).toBe('open')
   })
 
   it('rejoins a session a late exit frame named', async () => {
@@ -691,6 +776,25 @@ describe('SwarmStream auth cutoff', () => {
     document.dispatchEvent(new Event('visibilitychange'))
     await vi.advanceTimersByTimeAsync(1_000)
 
+    expect(MockWebSocket.instances).toHaveLength(1)
+  })
+
+  it('rejoin respects an unauthorized park', async () => {
+    stream = newStream(async () => false)
+
+    stream.subscribe('s1', () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    const first = lastSocket()
+    first.open()
+    first.message(initFrameFor('s1'))
+    first.message({ type: 'child', sessionId: 's1', state: 'exited' })
+    first.close()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(stream.connectionState()).toBe('unauthorized')
+
+    // the roster re-lists the session, but only connect() lifts the park
+    stream.rejoin('s1')
+    expect(stream.sessionPhase('s1')).toBe('connecting')
     expect(MockWebSocket.instances).toHaveLength(1)
   })
 

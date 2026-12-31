@@ -8,7 +8,8 @@
 // when the tab becomes visible again, since backgrounded mobile tabs drop
 // sockets and throttle timers. A child coming back online resyncs too: a
 // replacement instance renumbers seq from one, so held state needs a fresh
-// init.
+// init. An exited session keeps its seat off the wire across reconnects,
+// and rejoin re-arms it once the roster lists the same id again.
 import { childEnded, ChildState } from '../api/types'
 import type { ServerFrame } from '../api/types'
 
@@ -84,6 +85,10 @@ export class SwarmStream {
   // Bumped on disconnect, a reconnect's post-probe continuation compares and
   // aborts so a late verdict cannot undo the cleanup.
   private disconnectEpoch = 0
+  // Seat generation: bumped whenever every wire seat dies, so a phase stamped
+  // under an older generation names a seat a reconnect dropped, see rejoin.
+  private socketEpoch = 0
+  private phaseEpochs = new Map<string, number>()
   private watchdog: ReturnType<typeof setInterval> | null = null
   private lastFrameAt = 0
   // per-session resubscribe backoff after a refused subscribe
@@ -137,6 +142,7 @@ export class SwarmStream {
       // still arrive and must find no session state to land on.
       this.listeners.delete(sessionId)
       this.phases.delete(sessionId)
+      this.phaseEpochs.delete(sessionId)
       this.phaseListeners.delete(sessionId)
       // A reopened view starts over: fresh budget for its subscribe retries.
       this.resubAttempts.delete(sessionId)
@@ -161,6 +167,25 @@ export class SwarmStream {
     if (!this.listeners.has(sessionId)) return
     if (this.phases.get(sessionId) === 'ended') return
     if (this.isOpen()) this.sendFrame({ type: 'sync', sessionId })
+  }
+
+  // rejoin re-arms one held session the roster lists again: an earlier exit
+  // keeps the seat off the wire across reconnects, so a relaunch under the
+  // same id must lift it. A seat the current socket still carries waits for
+  // the fleet's rebind instead, and a genuinely dead session's roster row
+  // never returns to ask.
+  rejoin(sessionId: string): void {
+    if (!this.listeners.has(sessionId)) return
+    if (this.phases.get(sessionId) !== 'ended') return
+    if ((this.phaseEpochs.get(sessionId) ?? 0) >= this.socketEpoch) return
+    this.cancelResubscribe(sessionId)
+    this.resubAttempts.delete(sessionId) // the relaunch is a fresh run, spent retries do not carry
+    this.setPhase(sessionId, 'connecting')
+    if (this.isOpen()) {
+      this.sendFrame({ type: 'subscribe', sessionId })
+    } else if (this.socket === null && this.socketStateValue !== 'unauthorized') {
+      this.ensureSocket() // an unauthorized park lifts only through connect()
+    }
   }
 
   connectionState(): SocketState {
@@ -204,6 +229,7 @@ export class SwarmStream {
   // nothing reopens after cleanup. Used by provider cleanup.
   disconnect(): void {
     this.disconnectEpoch += 1
+    this.socketEpoch += 1 // every wire seat just died, see rejoin
     document.removeEventListener('visibilitychange', this.handleVisibility)
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer)
@@ -254,7 +280,7 @@ export class SwarmStream {
       this.setState('open')
       // Re-join every ref'd session, a fresh socket knows no subscriptions.
       for (const sessionId of this.listeners.keys()) {
-        if (this.phases.get(sessionId) === 'ended') continue // definitive end, never rejoins
+        if (this.phases.get(sessionId) === 'ended') continue // an exit holds, rejoin re-arms it
         this.sendFrame({ type: 'subscribe', sessionId })
         if (!this.phases.has(sessionId)) this.setPhase(sessionId, 'connecting')
         else this.setPhase(sessionId, 'resyncing') // state exists; init will replace it
@@ -279,6 +305,7 @@ export class SwarmStream {
     ws.onclose = () => {
       if (ws !== this.socket) return
       this.socket = null
+      this.socketEpoch += 1 // every wire seat just died, see rejoin
       this.setState('closed')
       if (this.watchdog !== null) {
         clearInterval(this.watchdog)
@@ -392,7 +419,7 @@ export class SwarmStream {
       }
       case 'child': {
         if (childEnded(frame.state)) {
-          // ended for good: no point re-asking for a dead session's stream
+          // an exit ends the run: drop the retry budget, a relaunch starts over
           this.resubAttempts.delete(frame.sessionId)
           this.cancelResubscribe(frame.sessionId)
         }
@@ -473,6 +500,7 @@ export class SwarmStream {
     if (!this.listeners.has(sessionId)) return
     if (this.phases.get(sessionId) === phase) return
     this.phases.set(sessionId, phase)
+    this.phaseEpochs.set(sessionId, this.socketEpoch)
     const cbs = this.phaseListeners.get(sessionId)
     if (cbs) for (const cb of [...cbs]) cb()
   }

@@ -438,6 +438,71 @@ describe('SessionStore', () => {
     expect(rest).toEqual(['a', 'c'])
   })
 
+  it('rejoins a held session the roster re-lists', async () => {
+    const release = store.acquire('s1')
+    const ws = openSocket()
+    ws.message({ type: 'init', sessionId: 's1', state: ctlSnapshot('s1'), entries: [] })
+    ws.message({ type: 'child', sessionId: 's1', state: 'exited' })
+    expect(stream.sessionPhase('s1')).toBe('ended')
+
+    // the reconnect leaves the ended seat behind: the fresh socket carries no
+    // subscription for it
+    ws.close()
+    await vi.advanceTimersByTimeAsync(500)
+    const second = MockWebSocket.instances.at(-1)!
+    second.open()
+    expect(sentFrames(second)).toEqual([])
+
+    // the roster drops the ended row, then the same id relaunches: the
+    // re-listed row pins the entry and re-arms the stream, and the fresh init
+    // returns the view to live
+    store.trackAll([])
+    store.trackAll(['s1'])
+    expect(stream.sessionPhase('s1')).toBe('connecting')
+    const joins = sentFrames(second).filter((f) => (f as { type: string }).type === 'subscribe')
+    expect(joins).toHaveLength(1)
+    second.message({ type: 'init', sessionId: 's1', state: ctlSnapshot('s1'), entries: [] })
+    expect(stream.sessionPhase('s1')).toBe('live')
+
+    // polling resumes with the live phase: the returned session serves again
+    const fetchMock = vi.mocked(fetch)
+    fetchMock.mockClear()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/s1/snapshot'))).toBe(true)
+    release()
+  })
+
+  it('leaves a lost seat to the fleet rebind', async () => {
+    store.acquire('s1')
+    const ws = openSocket()
+    ws.message({ type: 'child', sessionId: 's1', state: 'gone' })
+    expect(stream.sessionPhase('s1')).toBe('lost')
+
+    // the roster re-lists the session, but the seat the fleet retired is its
+    // own to rehost onto the relaunch's actor: no client subscribe goes out
+    store.trackAll(['s1'])
+    expect(stream.sessionPhase('s1')).toBe('lost')
+    expect(sentFrames(ws)).toEqual([{ type: 'subscribe', sessionId: 's1' }])
+  })
+
+  it('resubscribes a dropped session the roster re-lists', async () => {
+    store.trackAll(['s1'])
+    const ws = openSocket()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sentFrames(ws)).toEqual([{ type: 'subscribe', sessionId: 's1' }])
+
+    // the roster moves on: the unreferenced entry unsubscribes entirely
+    store.trackAll([])
+    expect(sentFrames(ws)).toEqual([
+      { type: 'subscribe', sessionId: 's1' },
+      { type: 'unsubscribe', sessionId: 's1' },
+    ])
+
+    // a relaunch re-lists it: a fresh entry joins the wire again
+    store.trackAll(['s1'])
+    expect(sentFrames(ws)).toHaveLength(3)
+  })
+
   it('skips snapshot polls for tracked sessions without views', async () => {
     store.trackAll(['s1'])
     const ws = openSocket()

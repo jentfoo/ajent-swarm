@@ -339,6 +339,10 @@ describe('QueueDialog', () => {
     // nothing can chain against a launch that has no session id yet
     expect(bodies.some((b) => b.url.endsWith('/chain'))).toBe(false)
     expect(bodies.some((b) => b.url.endsWith('/title'))).toBe(false)
+    // the draft stays open, a second submit must not launch another child
+    expect(screen.getByRole('button', { name: 'Chain new session' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
+    expect(bodies.filter((b) => b.url === '/api/sessions' && b.method === 'POST').length).toBe(1)
   })
 
   it('surfaces a refusal after the retries run out', async () => {

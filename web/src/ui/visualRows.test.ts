@@ -35,6 +35,15 @@ describe('rowInLine', () => {
     expect(rowInLine(tops, 4, 24)).toEqual({ row: 1, count: 2 })
   })
 
+  it('skips_boxless_characters', () => {
+    // a leading joiner paints nowhere: it must not open a phantom row at 0
+    const tops = [Number.NaN, 30, 31, 54, 55]
+    expect(rowInLine(tops, 0, 24)).toEqual({ row: 0, count: 2 })
+    expect(rowInLine(tops, 2, 24)).toEqual({ row: 0, count: 2 })
+    expect(rowInLine(tops, 3, 24)).toEqual({ row: 1, count: 2 })
+    expect(rowInLine([Number.NaN, Number.NaN], 1, 24)).toEqual({ row: 0, count: 1 })
+  })
+
   it('one_row_without_pitch', () => {
     expect(rowInLine(wrap(6, 3), 2, 0)).toEqual({ row: 0, count: 1 })
     expect(rowInLine(wrap(6, 3), 2, Number.NaN)).toEqual({ row: 0, count: 1 })
@@ -110,5 +119,25 @@ describe('caretRow', () => {
     area.value = 'x\naaaa bbbbb ccc\ny'
     expect(caretRow(area, 3)).toEqual({ row: 0, count: 2 })
     expect(caretRow(area, 11)).toEqual({ row: 1, count: 2 })
+  })
+
+  it('ignores_a_boxless_leading_character', () => {
+    const area = document.createElement('textarea')
+    document.body.appendChild(area)
+    Object.defineProperty(area, 'clientWidth', { configurable: true, value: 400 })
+    stubLineHeight()
+    // the first character paints no box, the rest two rows 40 and 64 down
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      configurable: true,
+      writable: true,
+      value: function (this: Range) {
+        if (this.startOffset === 0) return []
+        const top = this.startOffset < 6 ? 40 : 64
+        return [new DOMRect(0, top, 8, 16)] as unknown as DOMRectList
+      },
+    })
+    area.value = 'aaaa bbbbb ccc'
+    expect(caretRow(area, 3)).toEqual({ row: 0, count: 2 })
+    expect(caretRow(area, 7)).toEqual({ row: 1, count: 2 })
   })
 })

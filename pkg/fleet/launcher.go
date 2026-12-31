@@ -49,12 +49,13 @@ const awaitPollEvery = 250 * time.Millisecond
 // recorded. Adopted orphans carry no waitable command, their death is judged
 // by pid.
 type childProc struct {
-	rec      ChildRecord
-	cmd      *exec.Cmd // nil for adopted orphans
-	adopted  bool      // re-adopted across a restart
-	stopping bool      // a stop is in flight, so the death is swarm's doing
-	empty    bool      // the run proved empty: served and observed no activity
-	exit     chan struct{}
+	rec       ChildRecord
+	cmd       *exec.Cmd // nil for adopted orphans
+	adopted   bool      // re-adopted across a restart
+	stopping  bool      // a stop is in flight, so the death is swarm's doing
+	empty     bool      // the run proved empty: served and observed no activity
+	autoGroup bool      // the launch asked for directory grouping, a late bind still runs it
+	exit      chan struct{}
 }
 
 // reaped reports whether the child's exit was recorded.
@@ -84,7 +85,7 @@ const launchFinalizeWait = 10 * time.Minute
 // hands it to the manager for dialing. Nothing after the spawn depends on
 // ctx: bookkeeping always completes, so a child never launches half-known. A
 // child still replaying its transcript at the deadline answers
-// ErrLaunchPending with the pending result's pid and workspace, and a
+// ErrLaunchPending with the pending result's pid, log and workspace, and a
 // detached finalizer binds it once it serves.
 func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, error) {
 	if !spawnSupported() {
@@ -127,7 +128,8 @@ func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, 
 			// the row binds once the socket shows, so stop and the listing keep
 			// working for a child that outlived the launch window
 			go m.finishLaunchWhenServing(m.ctx, cp) //nolint:contextcheck // bound to the manager lifecycle, like reapChild
-			return LaunchResult{PID: cp.rec.PID, Workspace: cp.rec.Workspace, Pending: true},
+			return LaunchResult{PID: cp.rec.PID, Workspace: cp.rec.Workspace, LogPath: cp.rec.LogPath,
+					Pending: true},
 				fmt.Errorf("launch in %s: %w", norm.Workspace, err)
 		}
 		return LaunchResult{}, fmt.Errorf("launch in %s: %w", norm.Workspace, err)
@@ -137,7 +139,7 @@ func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, 
 	// the launch joins its directory's group unless the caller stands it down,
 	// chains re-group at link time
 	var group *LaunchGroup
-	if req.AutoGroup == nil || *req.AutoGroup {
+	if cp.autoGroup {
 		group = m.inheritWorkspaceGroup(sid, norm.Workspace)
 	}
 
@@ -196,7 +198,7 @@ func (m *Manager) spawnLocked(req LaunchRequest) (*childProc, error) {
 		m.log.Warn("child record not persisted", "pid", rec.PID, "err", err)
 	}
 	rec.ID = id
-	cp := &childProc{rec: rec, cmd: cmd, exit: make(chan struct{})}
+	cp := &childProc{rec: rec, cmd: cmd, exit: make(chan struct{}), autoGroup: req.wantsAutoGroup()}
 	m.children[rec.PID] = cp
 	return cp, nil
 }
@@ -340,8 +342,9 @@ func (m *Manager) awaitSocket(ctx context.Context, cp *childProc) (string, error
 }
 
 // finishLaunchWhenServing keeps polling discovery for a launched child that
-// outlived its launch window, binding it once its socket shows. The poll ends
-// at the child's exit, the manager's or a bounded wait, whichever comes first.
+// outlived its launch window, binding it once its socket shows, then grouping
+// it like a prompt launch and broadcasting the outcome. The poll ends at the
+// child's exit, the manager's or a bounded wait, whichever comes first.
 func (m *Manager) finishLaunchWhenServing(ctx context.Context, cp *childProc) {
 	deadline := time.NewTimer(launchFinalizeWait)
 	defer deadline.Stop()
@@ -361,6 +364,7 @@ func (m *Manager) finishLaunchWhenServing(ctx context.Context, cp *childProc) {
 			}); i >= 0 {
 				m.finishLaunch(cp, live[i].SessionID)
 				m.log.Info("late launch bound", "pid", cp.rec.PID, "session", live[i].SessionID)
+				m.groupLateLaunch(cp, live[i].SessionID)
 				return
 			}
 		}
@@ -374,6 +378,20 @@ func (m *Manager) finishLaunchWhenServing(ctx context.Context, cp *childProc) {
 			return
 		case <-tick.C:
 		}
+	}
+}
+
+// groupLateLaunch runs the directory grouping a late-bound launch never
+// answered with, and broadcasts the outcome: no caller waits to hear it.
+func (m *Manager) groupLateLaunch(cp *childProc, sessionID string) {
+	m.mu.Lock()
+	wanted, workspace := cp.autoGroup, cp.rec.Workspace
+	m.mu.Unlock()
+	if !wanted {
+		return
+	}
+	if group := m.inheritWorkspaceGroup(sessionID, workspace); group != nil {
+		m.publishGroupNotice(sessionID, workspace, group)
 	}
 }
 

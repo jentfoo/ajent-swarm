@@ -516,7 +516,9 @@ func (a *sessionActor) handle(m actorMsg) {
 	case msgParkRecall:
 		a.handleParkRecall(msg)
 	case msgRestoreParks:
-		a.handleRestoreParks(msg)
+		a.handleRestoreParks(msg.rows)
+	case msgPullParks:
+		a.handleRestoreParks(a.mgr.takeRestoredParks(a.key.sessionID))
 	case msgParkRehome:
 		a.rehomeParked(msg.to)
 	case msgParkDue:

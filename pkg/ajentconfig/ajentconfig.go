@@ -93,10 +93,12 @@ func WriteRoleModel(key, value string) error {
 }
 
 // CheckControlEnabled gates startup on ajent's control socket: the registry it
-// feeds is swarm's only window into sessions. The verdict resolves ajent's
-// effective configuration, the user file with the AJENT_* environment layer
-// merged above it. A missing file reads as unset, the default is off, and a
-// file that cannot parse fails with its path so the operator knows what to fix.
+// feeds is swarm's only window into sessions. The verdict merges the user file
+// with the AJENT_* environment layer above it, project files and flags sit
+// outside a startup gate's reach. Keys keep ajent's exact spelling, an
+// odd-case hand edit its loader would normalize reads as unset here. A
+// missing file reads as unset, the default is off, a file that cannot parse
+// fails with its path.
 func CheckControlEnabled() error {
 	path, raw, err := read()
 	if err != nil {

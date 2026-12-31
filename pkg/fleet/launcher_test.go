@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1284,6 +1285,7 @@ func TestLaunchBinding(t *testing.T) {
 		assert.True(t, res.Pending)
 		assert.Positive(t, res.PID) // the caller can follow the child
 		assert.Equal(t, ws, res.Workspace)
+		assert.NotEmpty(t, res.LogPath) // its log tails while it starts
 		assert.Empty(t, res.SessionID)
 
 		// the detached finalizer binds the row once the record shows
@@ -1295,6 +1297,51 @@ func TestLaunchBinding(t *testing.T) {
 		row := childRowOf(t, env.cs, "01LATELAUNCH00000001")
 		assert.Equal(t, "01LATELAUNCH00000001", row.SessionID)
 		assert.Contains(t, row.LogPath, "01LATELAUNCH00000001")
+	})
+
+	t.Run("late_launch_joins_directory_group", func(t *testing.T) {
+		t.Parallel()
+		env := newLaunchEnv(t, true)
+		ws := launchWorkspace(t, env.home)
+
+		// a lone launch opens no group, the late one finds it as its mate
+		const mate = "01LATEGROUPMATE0001"
+		setStubRecord(t, env.home, mate)
+		_, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: ws})
+		require.NoError(t, err)
+
+		var mu sync.Mutex
+		var notices []NoticeFrame
+		cancel := env.m.OnNotice(func(raw []byte) {
+			var f NoticeFrame
+			if err := json.Unmarshal(raw, &f); err == nil && f.Kind == "group" {
+				mu.Lock()
+				defer mu.Unlock()
+				notices = append(notices, f)
+			}
+		})
+		t.Cleanup(cancel)
+
+		env.m.mu.Lock()
+		env.m.launchWait = 40 * time.Millisecond
+		env.m.mu.Unlock()
+		const late = "01LATEGROUPLATE002"
+		stubChildEnv(t, env.home, "late", late, "")
+		res, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: ws})
+		require.ErrorIs(t, err, ErrLaunchPending)
+		assert.Nil(t, res.Group) // no caller awaits the outcome, the notice carries it
+
+		// the bind groups like a launch that answered in time would, and says so
+		require.Eventually(t, func() bool {
+			g, ok := groupOfSession(t, env.m, late)
+			if !ok || !slices.Contains(g.Members, mate) {
+				return false
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			return len(notices) == 1 && notices[0].SessionID == late && notices[0].Group != nil &&
+				notices[0].Group.Action == "created"
+		}, 5*time.Second, testPoll)
 	})
 }
 

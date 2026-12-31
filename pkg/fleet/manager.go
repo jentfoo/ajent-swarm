@@ -657,16 +657,12 @@ func (m *Manager) actorForPIDLocked(sessionID string, pid int) *sessionActor {
 	if pid <= 0 {
 		return nil
 	}
-	a := m.bestTwinLocked(sessionID, func(a *sessionActor) int {
-		if a.status.Load().PID == pid {
-			return 0
+	for key, a := range m.actors {
+		if key.sessionID == sessionID && a.status.Load().PID == pid {
+			return a
 		}
-		return 1
-	})
-	if a == nil || a.status.Load().PID != pid {
-		return nil
 	}
-	return a
+	return nil
 }
 
 // actorForKey returns one tracked actor by key, nil when untracked.

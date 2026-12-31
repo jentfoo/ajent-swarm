@@ -61,9 +61,10 @@ func (s *Service) Logout(ctx context.Context, token string) (string, error) {
 }
 
 // CredentialValid reports whether the credential behind p still authenticates:
-// its row still exists and, for a session, has not expired. A store failure
-// reads as invalid, so a live stream never outlives a credential the service
-// cannot verify.
+// its row still exists and, for a session, has not expired. Expiry reads as
+// stored, never slid: a request renews a session, the recheck only proves
+// it. A store failure reads as invalid, so a live stream never outlives a
+// credential the service cannot verify.
 func (s *Service) CredentialValid(ctx context.Context, p Principal) bool {
 	switch p.Via {
 	case ViaCookie:

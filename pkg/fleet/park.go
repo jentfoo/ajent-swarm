@@ -58,12 +58,15 @@ type msgParkRecall struct {
 	reply     chan cmdParkRecall
 }
 
-// msgRestoreParks hands parked rows onto an actor: rows carried directly, or
-// the session's stored rows pulled from the manager when empty, the shape a
-// rebind's kick sends.
+// msgRestoreParks hands parked rows onto an actor's queue: a rebind's moved
+// rows or a queue a twin handed over.
 type msgRestoreParks struct {
-	rows []parkedSubmit // empty pulls the session's stored rows instead
+	rows []parkedSubmit
 }
+
+// msgPullParks asks an actor to drain the rows the manager holds for its
+// session, the kick a rebind sends once its rows moved onto the session.
+type msgPullParks struct{}
 
 // msgParkRehome asks one twin to move its parked queue onto the twin the
 // manager picked for the session.
@@ -307,11 +310,7 @@ func (a *sessionActor) restoreParks(rows []parkedSubmit) {
 // handleRestoreParks applies a rebind's moved parks or a rehome's queue onto a
 // live actor. A still-connecting actor holds them in memory: prepare raises
 // the floor and arms the flush once the view exists.
-func (a *sessionActor) handleRestoreParks(msg msgRestoreParks) {
-	rows := msg.rows
-	if len(rows) == 0 { // the pull form: a rebind moved rows onto this session
-		rows = a.mgr.takeRestoredParks(a.key.sessionID)
-	}
+func (a *sessionActor) handleRestoreParks(rows []parkedSubmit) {
 	a.restoreParks(rows)
 	if !a.ready() {
 		return
@@ -517,7 +516,6 @@ func (m *Manager) parkWinnerLocked(preparing *sessionActor) *sessionActor {
 
 // offerParks mails rows onto one actor's queue, stashing them on the manager
 // instead when the actor is gone or wedged, so a later prepare claims them.
-// Rows must be non-empty: an empty message reads as the pull form.
 func (m *Manager) offerParks(a *sessionActor, rows []parkedSubmit) {
 	if len(rows) == 0 {
 		return
@@ -555,8 +553,8 @@ func (m *Manager) stashParks(sessionID string, rows []parkedSubmit) {
 	m.restoredParks[sessionID] = append(m.restoredParks[sessionID], rows...)
 }
 
-// takeRestoredParks drains one session's stored rows, the pull form behind an
-// empty msgRestoreParks: a rebind's kick lands here once its actor processes it.
+// takeRestoredParks drains one session's stored rows, the read behind
+// msgPullParks.
 func (m *Manager) takeRestoredParks(sessionID string) []parkedSubmit {
 	m.mu.Lock()
 	defer m.mu.Unlock()

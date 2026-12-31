@@ -829,7 +829,7 @@ func (m *Manager) recreateSession(entry recoveryEntry) {
 	// parks moved onto a routable actor, connecting ones hold them until prepare
 	if a := m.route(newID); a != nil {
 		select {
-		case a.mailbox <- msgRestoreParks{}:
+		case a.mailbox <- msgPullParks{}:
 		default:
 		}
 	}

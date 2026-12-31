@@ -124,6 +124,11 @@ func (r LaunchRequest) normalized() LaunchRequest {
 	return r
 }
 
+// wantsAutoGroup reports whether this launch joins its directory's group.
+func (r LaunchRequest) wantsAutoGroup() bool {
+	return r.AutoGroup == nil || *r.AutoGroup
+}
+
 // validate mirrors ajent's own flag rules: an existing workspace directory,
 // a known mode, a target for resume (bare --resume opens a terminal picker
 // and is never spawned), a valid session name, and at most one permission

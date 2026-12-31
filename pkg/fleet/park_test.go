@@ -678,7 +678,7 @@ func TestRestoreParks(t *testing.T) {
 
 		// a rebind's parks land while the actor still waits to connect, the
 		// recreate race the CI run hit, prepare arms the flush at connect
-		a.handle(msgRestoreParks{})
+		a.handle(msgPullParks{})
 		require.Len(t, a.parked, 1)
 		assert.Equal(t, "later", a.parked[0].params.Line)
 		assert.Nil(t, a.parkTimer) // nothing flushes while disconnected
@@ -689,7 +689,7 @@ func TestRestoreParks(t *testing.T) {
 	t.Run("flush_after_reconnect", func(t *testing.T) {
 		t.Parallel()
 		a, f, store := newBackoffActor(t, "later")
-		a.handle(msgRestoreParks{}) // parks land during the backoff wait
+		a.handle(msgPullParks{}) // parks land during the backoff wait
 		require.Len(t, a.parked, 1)
 
 		// the dial lands: prepare raises the floor and re-arms the flush

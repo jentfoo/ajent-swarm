@@ -31,7 +31,7 @@ export function QueueScreen({
           footer={
             <div className="editor-actions">
               <span className="spacer" style={{ flex: 1 }} />
-              <button className="primary" type="submit" disabled={form.saving}>
+              <button className="primary" type="submit" disabled={form.saving || form.pending}>
                 {form.saving ? 'Chaining…' : queueSubmitLabel()}
               </button>
             </div>

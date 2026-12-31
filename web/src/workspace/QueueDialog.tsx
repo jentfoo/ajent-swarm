@@ -22,7 +22,7 @@ export function QueueDialog({ form, onClose }: { form: QueueFollowForm; onClose:
           <div className="editor-actions">
             <span className="spacer" style={{ flex: 1 }} />
             <ModalCancelButton disabled={form.saving} />
-            <button className="primary" type="submit" disabled={form.saving}>
+            <button className="primary" type="submit" disabled={form.saving || form.pending}>
               {form.saving ? 'Chaining…' : queueSubmitLabel()}
             </button>
           </div>

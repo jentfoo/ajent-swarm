@@ -76,18 +76,22 @@ export function caretRow(area: HTMLTextAreaElement, caret: number): CaretRow {
 }
 
 // rowInLine locates the caret among the visual rows one logical line paints:
-// tops holds one vertical position per character in paint order, pitch the
-// row height the renderer spaces rows with. A character within half a pitch
-// of a row's highest box shares that row, so mixed-font fallback inside one
-// row never reads as a break. No tops or no pitch reads as a single row.
+// tops holds one vertical position per character in paint order, NaN for one
+// that paints nowhere and rides the row before it, pitch the row height the
+// renderer spaces rows with. A character within half a pitch of a row's
+// highest box shares that row, so mixed-font fallback inside one row never
+// reads as a break. No tops or no pitch reads as a single row.
 export function rowInLine(tops: readonly number[], caret: number, pitch: number): CaretRow {
   if (tops.length === 0 || !(pitch > 0)) return { row: 0, count: 1 }
   let row = 0
   let count = 1
-  let bandTop = tops[0]
-  for (let i = 1; i < tops.length; i++) {
+  let bandTop = Number.NaN
+  for (let i = 0; i < tops.length; i++) {
     const top = tops[i]
-    if (top - bandTop >= pitch / 2) {
+    if (Number.isNaN(top)) continue
+    if (Number.isNaN(bandTop)) {
+      bandTop = top
+    } else if (top - bandTop >= pitch / 2) {
       count++
       if (i <= caret) row++
       bandTop = top
@@ -99,8 +103,9 @@ export function rowInLine(tops: readonly number[], caret: number, pitch: number)
 }
 
 // lineTops paints lineText in a hidden mirror of the field's text layout and
-// returns one vertical position per character, undefined when there is
-// nothing to measure against (no body, no content box).
+// returns one vertical position per character, NaN where a character paints
+// nowhere, undefined when there is nothing to measure against (no body, no
+// content box).
 function lineTops(
   area: HTMLTextAreaElement,
   style: CSSStyleDeclaration,
@@ -140,8 +145,7 @@ function lineTops(
       range.setStart(node, i)
       range.setEnd(node, i + 1)
       const rects = range.getClientRects()
-      // a character with no box paints nowhere: it keeps the previous row
-      tops[i] = rects.length > 0 ? rects[0].top : i === 0 ? 0 : tops[i - 1]
+      tops[i] = rects.length > 0 ? rects[0].top : Number.NaN
     }
     return tops
   } catch {

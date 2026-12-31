@@ -67,6 +67,8 @@ export interface QueueFollowForm {
   setModel: (key: string) => void
   dirty: boolean
   saving: boolean
+  // a still-starting child exists unbound, so a resubmit would only launch another
+  pending: boolean
   error: string
   submit: () => Promise<void>
 }
@@ -93,6 +95,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
   const [model, setModel] = useState('')
   const [initialWorkspace, setInitialWorkspace] = useState('')
   const [saving, setSaving] = useState(false)
+  const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   // seen starts null so a first draft already riding the mount prefills too
   const [seenDraft, setSeenDraft] = useState<QueueDraft | null>(null)
@@ -116,6 +119,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
       setInitialWorkspace(parentWorkspace)
     }
     setError('')
+    setPending(false)
   }
 
   const parentName = draft === null ? '' : nameFor(draft.parentId)
@@ -124,7 +128,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
   const trimmedCommand = command.trim()
 
   const submit = async () => {
-    if (draft === null || saving) return
+    if (draft === null || saving || pending) return
     if (trimmedStart === '') {
       setError('Write the start prompt the follow-up session begins with.')
       return
@@ -156,6 +160,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
       // a still-starting child carries no session id, so no title or chain
       // can land on it: it keeps running and joins the roster on bind
       if (res.pending) {
+        setPending(true)
         setError(
           `${launchPendingCopy} No chain was created. Find it in the roster to chain or stop it.`,
         )
@@ -234,6 +239,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
       customWorkspace.trim() !== initialWorkspace ||
       model !== '',
     saving,
+    pending,
     error,
     submit,
   }

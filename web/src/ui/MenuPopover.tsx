@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { HTMLAttributes, ReactNode, RefObject } from 'react'
+import type { CSSProperties, HTMLAttributes, ReactNode, RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
 import { overlayEnter, overlayLeave, overlayTopmost } from './overlayStack'
@@ -208,17 +208,18 @@ export function MenuPopover({
         viewport,
         align,
       )
-      const minWidth = matchWidth ? trigger.width : undefined
-      const width = matchWidth ? trigger.width : undefined
+      // a trigger wider than the usable box still renders capped, so the
+      // pinned width is the capped one placement sized against
+      const matched = matchWidth ? Math.min(trigger.width, next.maxWidth) : undefined
       // identical coordinates skip the render a scroll tick would cause
       return prev?.left === next.left &&
         prev?.top === next.top &&
         prev?.maxHeight === next.maxHeight &&
         prev?.maxWidth === next.maxWidth &&
-        prev.minWidth === minWidth &&
-        prev.width === width
+        prev.minWidth === matched &&
+        prev.width === matched
         ? prev
-        : { ...next, minWidth, width }
+        : { ...next, minWidth: matched, width: matched }
     })
   }, [anchorRef, align, matchWidth])
 
@@ -339,26 +340,30 @@ export function MenuPopover({
   }, [anchorRef, isMenu, restoreTarget])
 
   // hidden until the first measure, so an unplaced layer never flashes at (0,0)
+  // the viewport width custom property lets the stylesheet's minimum yield
+  // to the same cap maxWidth carries
+  const layerStyle: CSSProperties & { '--menu-viewport-width'?: string } = {
+    ...style,
+    position: 'fixed',
+    visibility: placement ? undefined : 'hidden',
+    left: placement?.left,
+    top: placement?.top,
+    // max-content keeps a content-sized layer off the shrink-to-fit track
+    // its left placement feeds, the cap above bounds it instead
+    width: placement?.width ?? 'max-content',
+    minWidth: placement?.minWidth,
+    maxWidth: placement?.maxWidth,
+    maxHeight: placement?.maxHeight,
+    '--menu-viewport-width': placement ? `${placement.maxWidth}px` : undefined,
+    // the cap binds only below the CSS one, so the scrolling it needs
+    // travels with it for layers whose stylesheet overflow stays visible
+    overflowY: placement?.maxHeight !== undefined ? 'auto' : undefined,
+  }
   return createPortal(
     <div
       ref={menuRef}
       className={className === undefined ? 'pop-fade' : `pop-fade ${className}`}
-      style={{
-        ...style,
-        position: 'fixed',
-        visibility: placement ? undefined : 'hidden',
-        left: placement?.left,
-        top: placement?.top,
-        // max-content keeps a content-sized layer off the shrink-to-fit track
-        // its left placement feeds, the cap above bounds it instead
-        width: placement?.width ?? 'max-content',
-        minWidth: placement?.minWidth,
-        maxWidth: placement?.maxWidth,
-        maxHeight: placement?.maxHeight,
-        // the cap binds only below the CSS one, so the scrolling it needs
-        // travels with it for layers whose stylesheet overflow stays visible
-        overflowY: placement?.maxHeight !== undefined ? 'auto' : undefined,
-      }}
+      style={layerStyle}
     >
       {header}
       {/* the rest of the caller's attributes name and describe the role,

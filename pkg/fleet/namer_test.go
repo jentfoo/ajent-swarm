@@ -72,14 +72,14 @@ func TestClipRunes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, clipRunes(tc.in, tc.n))
+			assert.Equal(t, tc.want, ClipRunes(tc.in, tc.n))
 		})
 	}
 }
 
 func TestNamer(t *testing.T) {
 	t.Run("titles_from_first_prompt", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		owned := func(inst ctl.Instance) bool { return inst.SessionID == "01AUTOTITLE0000000" }
 		bin, _ := fakeNamerBin(t)
 		m, home := newTestFleetWithTitlesAndBin(t, store, bin, owned)
@@ -100,7 +100,7 @@ func TestNamer(t *testing.T) {
 		// the labeler runs once over the first typed prompt recovered from the
 		// transcript at attach and writes through swarm's own title store
 		require.Eventually(t, func() bool {
-			return store.snapshot()[f.SessionID()] == "Fix login flow"
+			return store.titlesSnapshot()[f.SessionID()] == "Fix login flow"
 		}, 2*time.Second, testPoll)
 
 		// every surface sees the title, ajent's own session name stays clean
@@ -118,7 +118,7 @@ func TestNamer(t *testing.T) {
 	})
 
 	t.Run("oneshot_skips_titling", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		bin, runs := fakeNamerBin(t)
 		m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
 
@@ -129,11 +129,11 @@ func TestNamer(t *testing.T) {
 
 		// no labeler spend, no title
 		require.Never(t, func() bool { return runs() > 0 }, 200*time.Millisecond, testPoll)
-		assert.Empty(t, store.snapshot()[f.SessionID()])
+		assert.Empty(t, store.titlesSnapshot()[f.SessionID()])
 	})
 
 	t.Run("queued_first_prompt_names", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		bin, runs := fakeNamerBin(t)
 		home := testutil.IsolateHome(t)
 		m := New(Options{
@@ -144,7 +144,7 @@ func TestNamer(t *testing.T) {
 			BackoffBase:    testBackoff,
 			BackoffMax:     testBackoffHi,
 			AjentBin:       bin,
-			TitleStore:     store,
+			Store:          store,
 			ParkIdleWindow: time.Hour, // hold the flush: naming must not wait for the run
 		})
 		m.Start(t.Context())
@@ -159,7 +159,7 @@ func TestNamer(t *testing.T) {
 
 		// the labeler runs once over the queued prompt before its run starts
 		require.Eventually(t, func() bool {
-			return store.snapshot()[f.SessionID()] == "Fix login flow"
+			return store.titlesSnapshot()[f.SessionID()] == "Fix login flow"
 		}, 2*time.Second, testPoll)
 		assert.Equal(t, 1, runs())
 
@@ -172,7 +172,7 @@ func TestNamer(t *testing.T) {
 	})
 
 	t.Run("queued_line_waits_out_submit", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		bin, prompts := promptRecordingNamerBin(t)
 		m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
 
@@ -201,22 +201,21 @@ func TestNamer(t *testing.T) {
 		})})
 
 		require.Eventually(t, func() bool {
-			return store.snapshot()[f.SessionID()] == "Fix login flow"
+			return store.titlesSnapshot()[f.SessionID()] == "Fix login flow"
 		}, 2*time.Second, testPoll)
 		assert.Contains(t, prompts(), "fix the login flow")
 		assert.NotContains(t, prompts(), "unrelated later ask")
 	})
 
 	t.Run("restored_queue_names_its_first", func(t *testing.T) {
-		store := newTitleMemStore()
-		parks := newMemParkStore()
+		store := newMemStore() // titles and parks share one store
 		bin, prompts := promptRecordingNamerBin(t)
 		home := testutil.IsolateHome(t)
 
 		// a queue parked before the restart names from its oldest line once the
 		// actor rejoins, the rule a park press applies
 		sid := "01RESTORENAME0000001"
-		_, err := parks.SavePark(t.Context(), ParkedPrompt{
+		_, err := store.SavePark(t.Context(), ParkedPrompt{
 			SessionID: sid, Line: "queued first ask", QueuedAt: time.Now(),
 		})
 		require.NoError(t, err)
@@ -228,8 +227,7 @@ func TestNamer(t *testing.T) {
 			BackoffBase:    testBackoff,
 			BackoffMax:     testBackoffHi,
 			AjentBin:       bin,
-			TitleStore:     store,
-			ParkStore:      parks,
+			Store:          store,
 			ParkIdleWindow: time.Hour, // hold the flush: naming must not wait for the run
 		})
 		m.Start(t.Context())
@@ -241,7 +239,7 @@ func TestNamer(t *testing.T) {
 		waitForState(t, m, sid, ChildOnline)
 
 		require.Eventually(t, func() bool {
-			return store.snapshot()[sid] == "Fix login flow"
+			return store.titlesSnapshot()[sid] == "Fix login flow"
 		}, 2*time.Second, testPoll)
 
 		// a park pressed after the restore cannot take the title over
@@ -252,9 +250,8 @@ func TestNamer(t *testing.T) {
 	})
 
 	t.Run("queued_shell_line_never_names", func(t *testing.T) {
-		store := newTitleMemStore()
 		bin, runs := fakeNamerBin(t)
-		m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
+		m, home := newTestFleetWithTitlesAndBin(t, newMemStore(), bin, nil)
 
 		f := fleettest.New(t, home, fleettest.Options{SessionID: "01QUEUESHELL0000000"})
 		f.WriteRegistry(t, os.Getpid(), time.Now())
@@ -269,7 +266,7 @@ func TestNamer(t *testing.T) {
 
 	t.Run("adopted_session_auto_titles", func(t *testing.T) {
 		t.Run("names_from_backfill", func(t *testing.T) {
-			store := newTitleMemStore()
+			store := newMemStore()
 			bin, runs := fakeNamerBin(t)
 			m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
 
@@ -279,7 +276,7 @@ func TestNamer(t *testing.T) {
 
 			waitForState(t, m, f.SessionID(), ChildOnline)
 			require.Eventually(t, func() bool {
-				return store.snapshot()[f.SessionID()] == "Fix login flow"
+				return store.titlesSnapshot()[f.SessionID()] == "Fix login flow"
 			}, 2*time.Second, testPoll)
 
 			rows := m.Sessions()
@@ -303,9 +300,8 @@ func TestNamer(t *testing.T) {
 		})
 
 		t.Run("stored_title_skips_run", func(t *testing.T) {
-			store := newTitleMemStore()
 			bin, runs := fakeNamerBin(t)
-			m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
+			m, home := newTestFleetWithTitlesAndBin(t, newMemStore(), bin, nil)
 
 			f := fleettest.New(t, home, fleettest.Options{SessionID: "01ADOPTNAMED000000001"})
 			f.WriteTranscript(t, adoptedTranscript(true)...)
@@ -321,7 +317,7 @@ func TestNamer(t *testing.T) {
 		})
 
 		t.Run("no_prompt_waits_for_append", func(t *testing.T) {
-			store := newTitleMemStore()
+			store := newMemStore()
 			bin, runs := fakeNamerBin(t)
 			m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
 
@@ -344,14 +340,14 @@ func TestNamer(t *testing.T) {
 			})})
 
 			require.Eventually(t, func() bool {
-				return store.snapshot()[f.SessionID()] == "Fix login flow"
+				return store.titlesSnapshot()[f.SessionID()] == "Fix login flow"
 			}, 2*time.Second, testPoll)
 			assert.Equal(t, 1, runs())
 		})
 	})
 
 	t.Run("rename_during_run_wins", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		bin, started, done, release := gatedNamerBin(t)
 		m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
 
@@ -368,7 +364,7 @@ func TestNamer(t *testing.T) {
 
 		require.Eventually(t, func() bool { return done() == 1 }, 2*time.Second, testPoll)
 		require.Never(t, func() bool {
-			return store.snapshot()[f.SessionID()] == "Fix login flow"
+			return store.titlesSnapshot()[f.SessionID()] == "Fix login flow"
 		}, 300*time.Millisecond, testPoll)
 		assert.Equal(t, "human rename", m.titleFor(f.SessionID()))
 
@@ -378,7 +374,7 @@ func TestNamer(t *testing.T) {
 	})
 
 	t.Run("clear_during_run_wins", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		bin, started, done, release := gatedNamerBin(t)
 		m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
 
@@ -396,9 +392,9 @@ func TestNamer(t *testing.T) {
 
 		require.Eventually(t, func() bool { return done() == 1 }, 2*time.Second, testPoll)
 		require.Never(t, func() bool {
-			return store.snapshot()[f.SessionID()] == "Fix login flow"
+			return store.titlesSnapshot()[f.SessionID()] == "Fix login flow"
 		}, 300*time.Millisecond, testPoll)
-		titles := store.snapshot()
+		titles := store.titlesSnapshot()
 		assert.Contains(t, titles, f.SessionID()) // the clear's marker row
 		assert.Empty(t, titles[f.SessionID()])
 		assert.Empty(t, m.titleFor(f.SessionID()))
@@ -406,11 +402,11 @@ func TestNamer(t *testing.T) {
 
 	t.Run("store_checked_at_write", func(t *testing.T) {
 		id := "01STORECHECK00000001"
-		store := newTitleMemStore()
+		store := newMemStore()
 		require.NoError(t, store.SetSessionTitle(t.Context(), id, "human rename"))
 		// the failed seed leaves the manager cache cold over a stored rename,
 		// so naming schedules and only the write-time store read can save it
-		flaky := &flakyTitleStore{TitleStore: store}
+		flaky := &flakyTitleStore{memStore: store}
 		flaky.fail.Store(true)
 		bin, started, done, release := gatedNamerBin(t)
 		m, home := newTestFleetWithTitlesAndBin(t, flaky, bin, nil)
@@ -426,9 +422,9 @@ func TestNamer(t *testing.T) {
 
 		require.Eventually(t, func() bool { return done() == 1 }, 2*time.Second, testPoll)
 		require.Never(t, func() bool {
-			return store.snapshot()[id] == "Fix login flow"
+			return store.titlesSnapshot()[id] == "Fix login flow"
 		}, 300*time.Millisecond, testPoll)
-		assert.Equal(t, "human rename", store.snapshot()[id])
+		assert.Equal(t, "human rename", store.titlesSnapshot()[id])
 		assert.Empty(t, m.titleFor(id)) // the skip must not cache the dropped label
 	})
 
@@ -450,18 +446,18 @@ func TestNamer(t *testing.T) {
 	})
 
 	t.Run("skipped_without_bin", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		m, home := newTestFleetWithTitles(t, store)
 
 		f := fleettest.New(t, home, fleettest.Options{SessionID: "01NOBINNAME000000"})
 		f.WriteRegistry(t, os.Getpid(), time.Now())
 		waitForState(t, m, f.SessionID(), ChildOnline)
 
-		assert.Empty(t, store.snapshot()) // no configured binary, nothing to run
+		assert.Empty(t, store.titlesSnapshot()) // no configured binary, nothing to run
 	})
 
 	t.Run("namer_runs_reasoning_off", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		bin, env := envRecordingNamerBin(t)
 		m, home := newTestFleetWithTitlesAndBin(t, store, bin, nil)
 		// an operator's control.oneshot must never reach a labeler run
@@ -473,7 +469,7 @@ func TestNamer(t *testing.T) {
 		waitForState(t, m, f.SessionID(), ChildOnline)
 
 		require.Eventually(t, func() bool {
-			return store.snapshot()[f.SessionID()] == "Fix login flow"
+			return store.titlesSnapshot()[f.SessionID()] == "Fix login flow"
 		}, 2*time.Second, testPoll)
 		// a label never earns its reasoning spend, nor a registry record of its own
 		assert.Equal(t, "off", env()["AJENT_REASONING_LEVEL"])
@@ -481,9 +477,8 @@ func TestNamer(t *testing.T) {
 	})
 
 	t.Run("fallback_gets_fresh_budget", func(t *testing.T) {
-		store := newTitleMemStore()
-		settings := newSettingsMemStore()
-		require.NoError(t, settings.SetSetting(t.Context(), SettingKeyTitleModel, "slow-model"))
+		store := newMemStore()
+		require.NoError(t, store.SetSetting(t.Context(), SettingKeyTitleModel, "slow-model"))
 		bin, slow, fast := slowModelNamerBin(t)
 		home := testutil.IsolateHome(t)
 
@@ -499,8 +494,7 @@ func TestNamer(t *testing.T) {
 			BackoffBase:    testBackoff,
 			BackoffMax:     testBackoffHi,
 			AjentBin:       bin,
-			TitleStore:     store,
-			SettingStore:   settings,
+			Store:          store,
 			ParkIdleWindow: time.Hour,
 		})
 		m.Start(t.Context())
@@ -512,33 +506,18 @@ func TestNamer(t *testing.T) {
 		waitForState(t, m, f.SessionID(), ChildOnline)
 
 		require.Eventually(t, func() bool {
-			return store.snapshot()[f.SessionID()] == "Fix login flow"
+			return store.titlesSnapshot()[f.SessionID()] == "Fix login flow"
 		}, 3*time.Second, testPoll)
 		assert.Equal(t, 1, slow())
 		assert.Equal(t, 1, fast())
-		assert.Empty(t, settings.snapshot()[SettingKeyTitleModel]) // unusable model dropped
+		assert.Empty(t, store.settingsSnapshot()[SettingKeyTitleModel]) // unusable model dropped
 	})
 
 	t.Run("shutdown_keeps_title_model", func(t *testing.T) {
-		store := newSettingsMemStore()
+		store := newMemStore()
 		require.NoError(t, store.SetSetting(t.Context(), SettingKeyTitleModel, "slow-model"))
-		bin, slow, _ := slowModelNamerBin(t)
-		home := testutil.IsolateHome(t)
-
-		m := New(Options{
-			Discover:       discoverAt(home),
-			SavedSessions:  savedAt(home),
-			Log:            testLogger(),
-			PollInterval:   testPoll,
-			BackoffBase:    testBackoff,
-			BackoffMax:     testBackoffHi,
-			AjentBin:       bin,
-			TitleStore:     newTitleMemStore(),
-			SettingStore:   store,
-			ParkIdleWindow: time.Hour,
-		})
-		m.Start(t.Context())
-		t.Cleanup(m.Stop)
+		bin, slow, fast := slowModelNamerBin(t)
+		m, home := newTestFleetWithSettings(t, store, bin)
 
 		f := fleettest.New(t, home, fleettest.Options{SessionID: "01SHUTDOWNKEEP000001"})
 		f.WriteTranscript(t, adoptedTranscript(true)...)
@@ -546,12 +525,14 @@ func TestNamer(t *testing.T) {
 		waitForState(t, m, f.SessionID(), ChildOnline)
 
 		// the labeler sits mid-run when the manager stops: cancellation is not a
-		// model verdict, so the operator's configured model must survive it
+		// model verdict, so the operator's configured model must survive it and
+		// no fallback run may start against the dying context
 		require.Eventually(t, func() bool { return slow() == 1 }, 2*time.Second, testPoll)
 		m.Stop()
 
-		assert.Equal(t, "slow-model", store.snapshot()[SettingKeyTitleModel])
+		assert.Equal(t, "slow-model", store.settingsSnapshot()[SettingKeyTitleModel])
 		assert.Equal(t, "slow-model", m.TitleModel())
+		assert.Zero(t, fast())
 	})
 }
 
@@ -699,7 +680,7 @@ func adoptedTranscript(prompt bool) []fleettest.Entry {
 	return out
 }
 
-func newTestFleetWithTitlesAndBin(t *testing.T, store TitleStore, bin string, owned func(ctl.Instance) bool) (*Manager, string) {
+func newTestFleetWithTitlesAndBin(t *testing.T, store Store, bin string, owned func(ctl.Instance) bool) (*Manager, string) {
 	t.Helper()
 	home := testutil.IsolateHome(t)
 	m := New(Options{
@@ -711,7 +692,7 @@ func newTestFleetWithTitlesAndBin(t *testing.T, store TitleStore, bin string, ow
 		BackoffMax:    testBackoffHi,
 		AjentBin:      bin,
 		Owned:         owned,
-		TitleStore:    store,
+		Store:         store,
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	m.Start(ctx)

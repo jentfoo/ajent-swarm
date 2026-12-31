@@ -49,9 +49,8 @@ type view struct {
 	segments   map[string]ctl.Segment
 	seat       ctl.SeatState
 
-	// tool calls opened by tool.start and not yet closed by tool.result, keyed
-	// by call id. Event-covered only: a reconnect rebuilds the set, and the
-	// snapshot's running fact covers the turn a lost call ran in.
+	// calls opened by tool.start, not yet closed by tool.result, keyed by call id.
+	// event-covered only: a reconnect rebuilds, snapshot running covers the turn a lost call ran in
 	openToolCalls map[string]struct{}
 
 	interactions []ctl.InteractionPendingData // open dialogs, oldest first
@@ -140,7 +139,6 @@ func entryTurnEnd(e ctl.Entry) (int64, string) {
 	return e.TS, md.Stop.String()
 }
 
-// wireEntry converts a transcript entry to its wire shape.
 func wireEntry(e session.Entry) ctl.Entry {
 	return ctl.Entry{ID: e.ID, ParentID: e.ParentID, Type: string(e.Type), TS: e.TS, Data: e.Data}
 }

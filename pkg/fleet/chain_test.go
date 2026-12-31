@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +41,7 @@ func newChainFleet(t *testing.T, transcript ...session.Entry) (*Manager, *fleett
 		BackoffMax:     testBackoffHi,
 		ParkIdleWindow: chainWindow,
 		ChainPoll:      chainTickEvery,
+		Store:          newMemStore(),
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -254,22 +253,30 @@ func chainStubWorkspace(t *testing.T, m *Manager, home, sessionID, workspace str
 	return f
 }
 
-// TestChainPreRun covers the command block mechanics: the jobs' wording, the
-// outcome names and the bounded sh -c run itself.
-func TestChainPreRun(t *testing.T) {
+// TestPreRunBlock covers the pre-run block mechanics: the jobs' wording, the
+// outcome names, the bounded output head, and the bounded sh -c run itself.
+func TestPreRunBlock(t *testing.T) {
 	t.Parallel()
 	t.Run("block_wording_mirrors_jobs", func(t *testing.T) {
 		t.Parallel()
-		line := chainPreRun("echo hi", "succeeded", "hi\n", "continue")
+		line := PreRunBlock("echo hi", "succeeded", "hi\n", "continue", chainCommandOutputMax)
 		assert.Equal(t,
 			"Pre-run command `echo hi` succeeded; its output:\n\nhi\n\n---\n\ncontinue", line)
 	})
 
 	t.Run("outcome_names_each_ending", func(t *testing.T) {
 		t.Parallel()
-		assert.Equal(t, "succeeded", chainCommandOutcome(0, nil))
-		assert.Equal(t, "failed with exit 3", chainCommandOutcome(3, nil))
-		assert.Equal(t, "did not finish", chainCommandOutcome(-1, context.DeadlineExceeded))
+		assert.Equal(t, "succeeded", CommandOutcome(0, nil))
+		assert.Equal(t, "failed with exit 3", CommandOutcome(3, nil))
+		assert.Equal(t, "did not finish", CommandOutcome(-1, context.DeadlineExceeded))
+	})
+
+	t.Run("caps_output_head", func(t *testing.T) {
+		t.Parallel()
+		line := PreRunBlock("gate", "succeeded", strings.Repeat("x", 300), "the prompt", 100)
+		assert.Contains(t, line, strings.Repeat("x", 100))
+		assert.NotContains(t, line, strings.Repeat("x", 101))
+		assert.True(t, strings.HasSuffix(line, "the prompt"))
 	})
 
 	t.Run("command_runs_in_the_given_dir", func(t *testing.T) {
@@ -395,7 +402,7 @@ func TestCreateChain(t *testing.T) {
 func TestChainQueuedChildNaming(t *testing.T) {
 	t.Parallel()
 	t.Run("names_from_start_prompt", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		bin, runs := fakeNamerBin(t)
 		home := testutil.IsolateDir(t)
 		m := New(Options{
@@ -406,7 +413,7 @@ func TestChainQueuedChildNaming(t *testing.T) {
 			BackoffBase:    testBackoff,
 			BackoffMax:     testBackoffHi,
 			AjentBin:       bin,
-			TitleStore:     store,
+			Store:          store,
 			ParkIdleWindow: chainWindow,
 			ChainPoll:      chainTickEvery,
 		})
@@ -425,13 +432,13 @@ func TestChainQueuedChildNaming(t *testing.T) {
 
 		// the labeler queries the start prompt at create, not at handoff
 		require.Eventually(t, func() bool {
-			return store.snapshot()[child.SessionID()] == "Fix login flow"
+			return store.titlesSnapshot()[child.SessionID()] == "Fix login flow"
 		}, 2*time.Second, testPoll)
 		assert.Equal(t, 1, runs())
 	})
 
 	t.Run("stored_title_skips_namer", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		bin, runs := fakeNamerBin(t)
 		home := testutil.IsolateDir(t)
 		m := New(Options{
@@ -442,7 +449,7 @@ func TestChainQueuedChildNaming(t *testing.T) {
 			BackoffBase:    testBackoff,
 			BackoffMax:     testBackoffHi,
 			AjentBin:       bin,
-			TitleStore:     store,
+			Store:          store,
 			ParkIdleWindow: chainWindow,
 			ChainPoll:      chainTickEvery,
 		})
@@ -464,11 +471,11 @@ func TestChainQueuedChildNaming(t *testing.T) {
 
 		// the typed name stands, the labeler never runs for the child
 		assert.Equal(t, 0, runs())
-		assert.Equal(t, "hand picked", store.snapshot()[child.SessionID()])
+		assert.Equal(t, "hand picked", store.titlesSnapshot()[child.SessionID()])
 	})
 
 	t.Run("queued_child_waits_out_submit", func(t *testing.T) {
-		store := newTitleMemStore()
+		store := newMemStore()
 		bin, prompts := promptRecordingNamerBin(t)
 		home := testutil.IsolateDir(t)
 		m := New(Options{
@@ -479,7 +486,7 @@ func TestChainQueuedChildNaming(t *testing.T) {
 			BackoffBase:    testBackoff,
 			BackoffMax:     testBackoffHi,
 			AjentBin:       bin,
-			TitleStore:     store,
+			Store:          store,
 			ParkIdleWindow: chainWindow,
 			ChainPoll:      chainTickEvery,
 		})
@@ -515,7 +522,7 @@ func TestChainQueuedChildNaming(t *testing.T) {
 		})})
 
 		require.Eventually(t, func() bool {
-			return store.snapshot()[child.SessionID()] == "Fix login flow"
+			return store.titlesSnapshot()[child.SessionID()] == "Fix login flow"
 		}, 2*time.Second, testPoll)
 		assert.Contains(t, prompts(), "child's own first ask")
 		assert.NotContains(t, prompts(), "chained line")
@@ -792,7 +799,7 @@ func TestChainPump(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl")
-		m := startChainFleetAt(t, chainFleetConfig{store: newMemChainStore()}, home)
+		m := startChainFleetAt(t, chainFleetConfig{store: newMemStore()}, home)
 		waitForState(t, m, parent.SessionID(), ChildOnline)
 		child := chainStub(t, m, home, "01CHILDSESSION00000B")
 
@@ -1559,7 +1566,7 @@ func TestChainFolds(t *testing.T) {
 	// registry builds a manager holding synthetic chain runs
 	registry := func(t *testing.T, runs ...chainRun) *Manager {
 		t.Helper()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		for i := range runs {
 			m.chains[runs[i].ch.ID] = &runs[i]
 		}
@@ -1607,15 +1614,34 @@ func TestChainFolds(t *testing.T) {
 		assert.Empty(t, m.chainFolds())
 	})
 
-	t.Run("failed_link_wins_the_slot", func(t *testing.T) {
+	t.Run("live_link_holds_the_slot", func(t *testing.T) {
+		// a failed link inside its notice window beside its replacement: the
+		// live one keeps naming the delivery the picker and cycle walk read,
+		// the failure still rides the row
 		m := registry(t,
 			chainRun{seq: 1, ch: Chain{ID: "chn_live", ParentID: "01P2", ChildID: "01C",
 				State: ChainWaiting, UpdatedAt: now}},
 			chainRun{seq: 2, ch: Chain{ID: "chn_dead", ParentID: "01P1", ChildID: "01C",
 				State: ChainFailed, Reason: "parent exited", UpdatedAt: now}},
 		)
-		assert.Equal(t, chainFold{inbound: "01P1", inboundID: "chn_dead",
-			inboundFailed: true, failure: "parent exited"}, m.chainFolds()["01C"])
+		assert.Equal(t, chainFold{inbound: "01P2", inboundID: "chn_live",
+			failure: "parent exited"}, m.chainFolds()["01C"])
+		// the dead link's own row carries its failure with its own ids
+		assert.Equal(t, chainFold{outbound: "01C", outboundID: "chn_dead",
+			failure: "parent exited"}, m.chainFolds()["01P1"])
+	})
+
+	t.Run("live_outbound_holds_the_slot", func(t *testing.T) {
+		m := registry(t,
+			chainRun{seq: 1, ch: Chain{ID: "chn_live", ParentID: "01P", ChildID: "01C2",
+				State: ChainDelivering, UpdatedAt: now}},
+			chainRun{seq: 2, ch: Chain{ID: "chn_dead", ParentID: "01P", ChildID: "01C1",
+				State: ChainFailed, Reason: "child exited", UpdatedAt: now}},
+		)
+		assert.Equal(t, chainFold{outbound: "01C2", outboundID: "chn_live",
+			failure: "child exited"}, m.chainFolds()["01P"])
+		assert.Equal(t, chainFold{inbound: "01P", inboundID: "chn_dead",
+			inboundFailed: true, failure: "child exited"}, m.chainFolds()["01C1"])
 	})
 
 	t.Run("freshest_failure_wins", func(t *testing.T) {
@@ -1670,16 +1696,16 @@ func TestChainFolds(t *testing.T) {
 		assert.Equal(t, chainFold{outbound: "01C", outboundID: "chn_1"}, m.chainFolds()["01P"])
 	})
 
-	t.Run("failure_prefers_the_inbound_link", func(t *testing.T) {
+	t.Run("failure_names_the_freshest_link", func(t *testing.T) {
 		m := registry(t,
 			chainRun{seq: 1, ch: Chain{ID: "chn_in", ParentID: "01A", ChildID: "01M",
 				State: ChainFailed, Reason: "parent exited", UpdatedAt: now}},
 			chainRun{seq: 2, ch: Chain{ID: "chn_out", ParentID: "01M", ChildID: "01Z",
 				State: ChainFailed, Reason: "child exited", UpdatedAt: now + 1}},
 		)
-		// the fresher outbound failure yields to the inbound one the row names
+		// both links ride a slot, the fresher failure names the line
 		assert.Equal(t, chainFold{
-			inbound: "01A", inboundID: "chn_in", inboundFailed: true, failure: "parent exited",
+			inbound: "01A", inboundID: "chn_in", inboundFailed: true, failure: "child exited",
 			outbound: "01Z", outboundID: "chn_out",
 		}, m.chainFolds()["01M"])
 	})
@@ -1698,60 +1724,9 @@ func TestChainFolds(t *testing.T) {
 	})
 }
 
-// memChainStore is an in-memory ChainStore, the persistence seam restart
-// tests drive.
-type memChainStore struct {
-	mu   sync.Mutex
-	rows map[string]Chain
-}
-
-func newMemChainStore() *memChainStore {
-	return &memChainStore{rows: make(map[string]Chain)}
-}
-
-func (s *memChainStore) SaveChain(_ context.Context, ch Chain) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.rows[ch.ID] = ch
-	return nil
-}
-
-func (s *memChainStore) DeleteChain(_ context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.rows, id)
-	return nil
-}
-
-func (s *memChainStore) LoadChains(_ context.Context) ([]Chain, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]Chain, 0, len(s.rows))
-	for _, ch := range s.rows {
-		out = append(out, ch)
-	}
-	slices.SortFunc(out, func(a, b Chain) int { return int(a.CreatedAt - b.CreatedAt) })
-	return out, nil
-}
-
-// rowOf reads one stored record, missing rows answer a zero Chain.
-func (s *memChainStore) rowOf(id string) Chain {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.rows[id]
-}
-
-// putRowOf forces one stored record, tests use it to replay a crash that
-// dropped the last persist.
-func (s *memChainStore) putRowOf(ch Chain) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.rows[ch.ID] = ch
-}
-
 // chainFleetConfig names the tuned fields every chain fleet shares.
 type chainFleetConfig struct {
-	store    *memChainStore
+	store    *memStore
 	grace    time.Duration
 	parkIdle time.Duration
 }
@@ -1772,7 +1747,7 @@ func startChainFleetAt(t *testing.T, cfg chainFleetConfig, home string) *Manager
 		BackoffMax:     testBackoffHi,
 		ParkIdleWindow: park,
 		ChainPoll:      chainTickEvery,
-		ChainStore:     cfg.store,
+		Store:          cfg.store,
 		ChainGrace:     cfg.grace,
 	})
 	m.Start(t.Context())
@@ -1816,7 +1791,7 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("waiting_chain_survives_restart_and_delivers", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 			prompt(t, "01U1", "", "first question"),
 			assistantEntry(t, "01A1", "01U1", "recorded answer"))
@@ -1833,7 +1808,7 @@ func TestChainPersistence(t *testing.T) {
 		ch, err := m1.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
 			ChainParams{ChildPrompt: "continue", PendingID: "pd1"})
 		require.NoError(t, err)
-		require.Equal(t, ChainWaiting, store.rowOf(ch.ID).State)
+		require.Equal(t, ChainWaiting, store.chainRow(ch.ID).State)
 		m1.Stop()
 
 		m2 := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
@@ -1844,13 +1819,13 @@ func TestChainPersistence(t *testing.T) {
 		lines := childSubmits(child)
 		require.Len(t, lines, 1) // the restart never repeats the delivery
 		assert.Equal(t, "continue", lines[0])
-		assert.Equal(t, ChainDone, store.rowOf(ch.ID).State)
+		assert.Equal(t, ChainDone, store.chainRow(ch.ID).State)
 	})
 
 	t.Run("final_chain_restart_collects_by_entry_id", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 			prompt(t, "01U1", "", "first question"),
 			assistantEntry(t, "01A1", "01U1", "old answer"))
@@ -1889,7 +1864,7 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("restored_final_holds_on_a_recorded_failure", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 			prompt(t, "01U1", "", "first question"),
 			assistantEntry(t, "01A1", "01U1", "recorded answer"))
@@ -1950,7 +1925,7 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("persisted_mark_resumes_the_final", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 			prompt(t, "01U1", "", "first question"),
 			assistantEntry(t, "01A1", "01U1", "old answer"))
@@ -1978,9 +1953,9 @@ func TestChainPersistence(t *testing.T) {
 		ch, err := m1.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
 			ChainParams{FinalPrompt: "summarize", ChildPrompt: "continue", PendingID: "pd1"})
 		require.NoError(t, err)
-		require.Eventually(t, func() bool { return store.rowOf(ch.ID).Mark == "01B1" },
+		require.Eventually(t, func() bool { return store.chainRow(ch.ID).Mark == "01B1" },
 			3*time.Second, testPoll) // the bound entry persists with the state
-		require.Equal(t, ChainFinal, store.rowOf(ch.ID).State)
+		require.Equal(t, ChainFinal, store.chainRow(ch.ID).State)
 		m1.Stop()
 
 		// a restart resumes from the row's mark: no re-search, no re-submit
@@ -2009,7 +1984,7 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("restored_waiting_resumes_a_landed_final_submit", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl")
 		child := chainPersistStub(t, home, "01CHILDSESSION00000B", "child.jsonl")
 
@@ -2029,9 +2004,9 @@ func TestChainPersistence(t *testing.T) {
 		m1.Stop()
 
 		// replay a crash between the accepted submit and its state persist
-		row := store.rowOf(ch.ID)
+		row := store.chainRow(ch.ID)
 		row.State = ChainWaiting
-		store.putRowOf(row)
+		store.putChainRow(row)
 
 		m2 := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
 		waitChainState(t, m2, ch.ID, ChainDone)
@@ -2052,7 +2027,7 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("restored_handoff_rebuilds_from_the_final_entry", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl")
 		child := chainPersistStub(t, home, "01CHILDSESSION00000B", "child.jsonl")
 
@@ -2073,9 +2048,9 @@ func TestChainPersistence(t *testing.T) {
 
 		// replay the crash landing one state late: the recorded row still
 		// says handoff, the rebuild rebinds to the final prompt's entry
-		row := store.rowOf(ch.ID)
+		row := store.chainRow(ch.ID)
 		row.State = ChainHandoff
-		store.putRowOf(row)
+		store.putChainRow(row)
 
 		m2 := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
 		waitChainState(t, m2, ch.ID, ChainDone)
@@ -2088,7 +2063,7 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("restored_delivering_closes_done_when_the_child_holds_the_line", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 			assistantEntry(t, "01A1", "", "recorded answer"))
 		child := chainPersistStub(t, home, "01CHILDSESSION00000B", "child.jsonl")
@@ -2107,9 +2082,9 @@ func TestChainPersistence(t *testing.T) {
 		m1.Stop()
 
 		// replay a crash between the accepted delivery and its state persist
-		row := store.rowOf(ch.ID)
+		row := store.chainRow(ch.ID)
 		row.State = ChainDelivering
-		store.putRowOf(row)
+		store.putChainRow(row)
 
 		m2 := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
 		waitChainState(t, m2, ch.ID, ChainDone)
@@ -2120,14 +2095,14 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("final_hands_off_without_parent", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		// the final turn ran and ended while the service was down, then the
 		// parent left discovery: its recording still carries the answer
 		writeSavedSession(t, home, "01PARENTSESSION00000A",
 			finalPromptEntry(t, "01B1", "", "chn_gone", "summarize"),
 			assistantEntry(t, "01B2", "01B1", "fresh answer"))
 		now := time.Now().UnixMilli()
-		store.putRowOf(Chain{
+		store.putChainRow(Chain{
 			ID: "chn_gone", ParentID: "01PARENTSESSION00000A", ChildID: "01CHILDSESSION00000B",
 			FinalPrompt: "summarize", ChildPrompt: "continue", PendingID: "pd1",
 			State: ChainFinal, Mark: "01B1", FinalAt: 100, CreatedAt: now, UpdatedAt: now,
@@ -2147,13 +2122,13 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("delivering_closes_done_without_child", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		// the delivery landed before the child left, so its recording closes
 		// the chain instead of a missing actor failing it
 		writeSavedSession(t, home, "01CHILDSESSION00000B",
 			queuedEntry(t, "01UC", "", "pd1", "delivered line"))
 		now := time.Now().UnixMilli()
-		store.putRowOf(Chain{
+		store.putChainRow(Chain{
 			ID: "chn_gone", ParentID: "01PARENTSESSION00000A", ChildID: "01CHILDSESSION00000B",
 			ChildPrompt: "continue", PendingID: "pd1", State: ChainDelivering,
 			CreatedAt: now, UpdatedAt: now,
@@ -2166,14 +2141,14 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("bare_starts_without_parent", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		// the parent finished its own work and left: the bare child prompt
 		// needs nothing from it, so the chain starts instead of failing
 		writeSavedSession(t, home, "01PARENTSESSION00000A",
 			prompt(t, "01U1", "", "first question"),
 			assistantEntry(t, "01A1", "01U1", "recorded answer"))
 		now := time.Now().UnixMilli()
-		store.putRowOf(Chain{
+		store.putChainRow(Chain{
 			ID: "chn_gone", ParentID: "01PARENTSESSION00000A", ChildID: "01CHILDSESSION00000B",
 			ChildPrompt: "continue", PendingID: "pd1", State: ChainWaiting,
 			CreatedAt: now, UpdatedAt: now,
@@ -2191,12 +2166,12 @@ func TestChainPersistence(t *testing.T) {
 	t.Run("bare_without_recorded_work_fails", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		// a parent that never recorded a turn leaves the sequence without a
 		// predecessor, so the bare chain still fails
 		writeSavedSession(t, home, "01PARENTSESSION00000A")
 		now := time.Now().UnixMilli()
-		store.putRowOf(Chain{
+		store.putChainRow(Chain{
 			ID: "chn_gone", ParentID: "01PARENTSESSION00000A", ChildID: "01CHILDSESSION00000B",
 			ChildPrompt: "continue", PendingID: "pd1", State: ChainWaiting,
 			CreatedAt: now, UpdatedAt: now,
@@ -2266,7 +2241,7 @@ func TestChainPolicies(t *testing.T) {
 			prompt(t, "01U1", "", "first question"),
 			assistantEntry(t, "01A1", "01U1", "recorded answer"))
 		child := chainPersistStub(t, home, "01CHILDSESSION00000B", "child.jsonl")
-		m := startChainFleetAt(t, chainFleetConfig{store: newMemChainStore()}, home)
+		m := startChainFleetAt(t, chainFleetConfig{store: newMemStore()}, home)
 		waitForState(t, m, parent.SessionID(), ChildOnline)
 		parent.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
 
@@ -2293,7 +2268,7 @@ func TestChainPolicies(t *testing.T) {
 	t.Run("missing_child_fails_after_the_adoption_grace", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 			prompt(t, "01U1", "", "first question"),
 			assistantEntry(t, "01A1", "01U1", "recorded answer"))
@@ -2326,7 +2301,7 @@ func TestChainPolicies(t *testing.T) {
 	t.Run("broken_upstream_row_fails_the_tail_on_restore", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl")
 		mid := chainPersistStub(t, home, "01CHILDSESSION00000B", "mid.jsonl")
 		third := chainPersistStub(t, home, "01THIRDSESSION000000C", "third.jsonl")
@@ -2334,10 +2309,10 @@ func TestChainPolicies(t *testing.T) {
 		// replay a crash between the two row persists: the upstream link's
 		// failure row landed, the cascade's tail row never did
 		now := time.Now().UnixMilli()
-		store.putRowOf(Chain{ID: "chn_dead0001", ParentID: parent.SessionID(),
+		store.putChainRow(Chain{ID: "chn_dead0001", ParentID: parent.SessionID(),
 			ChildID: mid.SessionID(), ChildPrompt: "continue", PendingID: "pd1",
 			State: ChainFailed, Reason: "child exited", CreatedAt: now - 5000, UpdatedAt: now - 10})
-		store.putRowOf(Chain{ID: "chn_tail0002", ParentID: mid.SessionID(),
+		store.putChainRow(Chain{ID: "chn_tail0002", ParentID: mid.SessionID(),
 			ChildID: third.SessionID(), ChildPrompt: "pick it up", PendingID: "pd2",
 			State: ChainWaiting, CreatedAt: now - 4000, UpdatedAt: now - 10})
 
@@ -2350,7 +2325,7 @@ func TestChainPolicies(t *testing.T) {
 		// re-arming and firing on the idle mid session
 		broken := waitChainState(t, m, "chn_tail0002", ChainFailed)
 		assert.Equal(t, "upstream child exited", broken.Reason)
-		assert.Equal(t, ChainFailed, store.rowOf("chn_tail0002").State)
+		assert.Equal(t, ChainFailed, store.chainRow("chn_tail0002").State)
 		require.Never(t, func() bool { return len(childSubmits(third)) > 0 },
 			5*chainWindow, chainTickEvery)
 	})
@@ -2398,7 +2373,7 @@ func TestChainStopWithRestoredPump(t *testing.T) {
 	// production starts the fleet on a context nothing ever cancels, so a
 	// restored chain pump must ride the manager context and wind down on Stop
 	home := testutil.IsolateDir(t)
-	store := newMemChainStore()
+	store := newMemStore()
 	parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 		prompt(t, "01U1", "", "first question"))
 	child := chainPersistStub(t, home, "01CHILDSESSION00000B", "child.jsonl")
@@ -2408,7 +2383,7 @@ func TestChainStopWithRestoredPump(t *testing.T) {
 			Log: testLogger(), Discover: discoverAt(home), PollInterval: testPoll,
 			BackoffBase: testBackoff, BackoffMax: testBackoffHi,
 			ParkIdleWindow: chainWindow,
-			ChainPoll:      chainTickEvery, ChainStore: store, ChainGrace: time.Hour,
+			ChainPoll:      chainTickEvery, Store: store, ChainGrace: time.Hour,
 		})
 	}
 	m1 := mk()
@@ -2426,7 +2401,7 @@ func TestChainStopWithRestoredPump(t *testing.T) {
 	parent.SetSnapshot(ctl.State{
 		Session: ctl.Session{ID: parent.SessionID()}, Running: true})
 	m2 := mk()
-	m2.Start(context.Background()) // like pkg/app: never canceled
+	m2.Start(t.Context()) // like pkg/app: never canceled
 	waitForState(t, m2, parent.SessionID(), ChildOnline)
 
 	stopped := make(chan struct{})
@@ -2446,7 +2421,7 @@ func TestChainStopParentAcrossRestart(t *testing.T) {
 	t.Run("restored_stop_fires_without_siblings", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 			prompt(t, "01U1", "", "first question"),
 			assistantEntry(t, "01A1", "01U1", "recorded answer"))
@@ -2460,7 +2435,7 @@ func TestChainStopParentAcrossRestart(t *testing.T) {
 		// a delivered stop-parent whose record never settled, exactly what a
 		// restart in the middle of the paced stop leaves behind
 		now := time.Now().UnixMilli()
-		store.putRowOf(Chain{
+		store.putChainRow(Chain{
 			ID: "chn_delivered", ParentID: parent.SessionID(), ChildID: child.SessionID(),
 			ChildPrompt: "continue", StopParent: true, PendingID: "pd1",
 			State: ChainDone, CreatedAt: now, UpdatedAt: now,
@@ -2476,7 +2451,7 @@ func TestChainStopParentAcrossRestart(t *testing.T) {
 	t.Run("delivered_stop_survives_the_restart", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemChainStore()
+		store := newMemStore()
 		parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 			prompt(t, "01U1", "", "first question"),
 			assistantEntry(t, "01A1", "01U1", "old answer"))
@@ -2586,10 +2561,10 @@ func TestChainFinalPendingID(t *testing.T) {
 		attempt int
 		want    string
 	}{
-		{"legacy zero reads as first", 0, "chain-chn_x"},
-		{"first attempt keeps bare id", 1, "chain-chn_x"},
-		{"second attempt appends number", 2, "chain-chn_x-2"},
-		{"later attempt appends number", 11, "chain-chn_x-11"},
+		{"legacy_zero_reads_as_first", 0, "chain-chn_x"},
+		{"first_attempt_keeps_bare_id", 1, "chain-chn_x"},
+		{"second_attempt_appends_number", 2, "chain-chn_x-2"},
+		{"later_attempt_appends_number", 11, "chain-chn_x-11"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2605,9 +2580,9 @@ func TestRewindFinalLocked(t *testing.T) {
 		attempt  int
 		wantNext int
 	}{
-		{"legacy zero skips bare id", 0, 2},
-		{"first attempt becomes two", 1, 2},
-		{"later attempt increments", 4, 5},
+		{"legacy_zero_skips_bare_id", 0, 2},
+		{"first_attempt_becomes_two", 1, 2},
+		{"later_attempt_increments", 4, 5},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -3367,7 +3342,7 @@ func TestChainFinalPromptRefusesDeadParent(t *testing.T) {
 	// prompt can never run there, so create and edit both refuse it up front
 	home := testutil.IsolateDir(t)
 	child := chainPersistStub(t, home, "01CHILDSESSION00000B", "child.jsonl")
-	m := startChainFleetAt(t, chainFleetConfig{store: newMemChainStore()}, home)
+	m := startChainFleetAt(t, chainFleetConfig{store: newMemStore()}, home)
 	waitForState(t, m, child.SessionID(), ChildOnline)
 	writeSavedSession(t, home, "01PARENTSESSION00000A",
 		prompt(t, "01U1", "", "first question"),

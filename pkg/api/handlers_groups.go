@@ -10,7 +10,7 @@ import (
 
 // groupRequest is POST /api/sessions/{id}/group: the path session is the
 // anchor, the body sessions join its group. otherId names one, others names a
-// whole drag's selection; naming both refuses.
+// whole drag's selection, naming both refuses.
 type groupRequest struct {
 	OtherID string   `json:"otherId"`
 	Others  []string `json:"others,omitempty"`
@@ -55,7 +55,7 @@ func writeGroupFailure(w http.ResponseWriter, err error) {
 }
 
 // handleSessionGroup groups the path's session with the named others: each
-// moves into the anchor's group alone, leaving any former group behind; an
+// moves into the anchor's group alone, leaving any former group behind. An
 // ungrouped anchor joins a sole grouped side instead. One write carries a
 // whole drag's selection through the others form.
 func (s *apiServer) handleSessionGroup(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +99,7 @@ func (s *apiServer) handleGroupCreate(w http.ResponseWriter, r *http.Request) {
 
 // pauseAutoGroup reads the optional pause opt-out on one grouping delete.
 // Dissolving or emptying a group pauses auto-grouping for its directory by
-// default; pause=0 or pause=false opts out, since the grouping toast's undo
+// default. pause=0 or pause=false opts out, since the grouping toast's undo
 // reverts one grouping rather than opting the directory out.
 func pauseAutoGroup(r *http.Request) bool {
 	switch r.URL.Query().Get("pause") {

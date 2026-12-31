@@ -62,7 +62,7 @@ type RecoveryRecord struct {
 }
 
 // RecoveryStore persists the startup recovery record across restarts and
-// rebinds a recreated session's references. nil disables recovery.
+// rebinds a recreated session's references.
 type RecoveryStore interface {
 	LoadRecovery(ctx context.Context) (RecoveryRecord, bool, error)
 	SaveRecovery(ctx context.Context, rec RecoveryRecord) error
@@ -224,19 +224,15 @@ func (m *Manager) recoveredRecreated(sessionID string) bool {
 // resumability. Nothing lost leaves the record as it was, and a failed
 // attempt reads lost again, reopening the prompt.
 func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
-	if m.recoveryStore == nil {
-		return
-	}
-	prev, hadPrev, err := m.recoveryStore.LoadRecovery(ctx)
+	prev, hadPrev, err := m.store.LoadRecovery(ctx)
 	if err != nil {
 		m.log.Warn("reading recovery failed", "err", err)
 	}
 	carriedOrder, carried, reopened := m.carriedEntries(prev, hadPrev)
-	live := m.discoveredSessions()
-	saved, scanOK := m.savedSessionsByID()
 
 	// newest dead row per session: one-shots never resume, a row without a
 	// session never served, and a session discovery lists is not lost
+	live := m.discoveredSessions()
 	fresh := make(map[string]ChildRecord)
 	for _, rec := range lost {
 		if rec.SessionID == "" || rec.Oneshot {
@@ -250,6 +246,10 @@ func (m *Manager) detectRecovery(ctx context.Context, lost []ChildRecord) {
 		}
 		fresh[rec.SessionID] = rec
 	}
+	if len(fresh) == 0 && len(carriedOrder) == 0 {
+		return // nothing is lost, the previous record stands
+	}
+	saved, scanOK := m.savedSessionsByID()
 
 	now := time.Now().UnixMilli()
 	m.mu.Lock()
@@ -412,7 +412,7 @@ func (m *Manager) savedSessionsByID() (map[string]SavedSession, bool) {
 // a resolved session needs nothing back after a restart. Best effort, the
 // registry stays authoritative. mu must be held.
 func (m *Manager) persistRecoveryLocked() {
-	if m.recoveryStore == nil || m.recovery == nil {
+	if m.recovery == nil {
 		return
 	}
 	run := m.recovery
@@ -431,7 +431,7 @@ func (m *Manager) persistRecoveryLocked() {
 		State: run.state, CreatedAt: run.createdAt, UpdatedAt: time.Now().UnixMilli(),
 		ResolvedAt: run.resolvedAt, Payload: string(body),
 	}
-	if err := m.recoveryStore.SaveRecovery(m.storeCtx, rec); err != nil {
+	if err := m.store.SaveRecovery(m.storeCtx, rec); err != nil {
 		m.log.Warn("recovery not persisted", "err", err)
 	}
 }
@@ -826,7 +826,8 @@ func (m *Manager) recreateSession(entry recoveryEntry) {
 		return
 	}
 	m.setRecoveryStatus(entry.SessionID, RecoveryStatusRecreated, "")
-	if a := m.route(newID); a != nil { // parks moved onto a routable actor, connecting ones hold them until prepare
+	// parks moved onto a routable actor, connecting ones hold them until prepare
+	if a := m.route(newID); a != nil {
 		select {
 		case a.mailbox <- msgRestoreParks{}:
 		default:
@@ -842,7 +843,7 @@ func (m *Manager) rebindSession(ctx context.Context, oldID, newID string) error 
 	// held across the store move too, so no ack lands on the old id in between
 	m.ackWriteMu.Lock()
 	defer m.ackWriteMu.Unlock()
-	if err := m.recoveryStore.RebindSession(ctx, oldID, newID); err != nil {
+	if err := m.store.RebindSession(ctx, oldID, newID); err != nil {
 		return err
 	}
 	now := time.Now().UnixMilli()

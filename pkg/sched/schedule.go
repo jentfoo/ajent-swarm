@@ -329,7 +329,7 @@ func ValidateJob(j *store.Job) error {
 	switch j.ScheduleKind {
 	case store.ScheduleOnce:
 		// the slot matters only while armed: firing and disabling both clear
-		// it, so the requirement tracks the row's resulting enabled state.
+		// it, so the requirement tracks the row's resulting enabled state
 		// the zero time means no slot, the epoch is a real one
 		if j.Enabled && (j.NextRunAt == nil || j.NextRunAt.IsZero()) {
 			return errors.New("a once schedule requires next_run_at")

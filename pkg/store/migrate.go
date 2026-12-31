@@ -115,7 +115,7 @@ var launchColumns = []struct{ name, decl string }{
 const textColumn = `TEXT NOT NULL DEFAULT ''`
 
 // recoveryTable restates migration 0008's recovery body so repairLaunch can
-// create the table alone; the file also carries ALTER statements that cannot
+// create the table alone. The file also carries ALTER statements that cannot
 // replay on a database already carrying their columns.
 const recoveryTable = `CREATE TABLE IF NOT EXISTS recovery (
     id          INTEGER PRIMARY KEY CHECK (id = 1),

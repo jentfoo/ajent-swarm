@@ -197,13 +197,12 @@ func (s *apiServer) handleJobUpdate(w http.ResponseWriter, r *http.Request) {
 	j.CreatedAt = current.CreatedAt
 	j.Queued = current.Queued // the marker is server-owned, like the row's id
 	req.applyEnabled(&j, current.Enabled)
-	// a queued row's slot is server-owned too: edits keep the queued-at
-	// anchor, and re-enabling one whose slot already fired restarts the wait
-	if j.Queued && j.NextRunAt == nil {
-		switch {
-		case current.NextRunAt != nil:
-			j.NextRunAt = current.NextRunAt
-		case j.Enabled:
+	// a queued row's slot is server-owned too: the request's value never
+	// lands, edits keep the queued-at anchor, and re-enabling one whose slot
+	// already fired restarts the wait
+	if j.Queued {
+		j.NextRunAt = current.NextRunAt
+		if j.Enabled && j.NextRunAt == nil {
 			slot := time.Now()
 			j.NextRunAt = &slot
 		}

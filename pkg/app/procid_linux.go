@@ -11,6 +11,10 @@ import (
 	"strings"
 )
 
+// procIdentitySupported reports whether the platform can record a process
+// identity, so a pid-only file never passes for the service here.
+const procIdentitySupported = true
+
 // processIdentity returns the start identity of pid: the kernel boot id plus
 // the scheduler ticks elapsed when the process started. Both change on every
 // boot and the ticks change whenever the pid is reused, so the pair names one

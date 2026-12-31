@@ -2,9 +2,7 @@ package fleet
 
 import (
 	"context"
-	"maps"
 	"os"
-	"sync"
 	"testing"
 	"time"
 
@@ -15,60 +13,6 @@ import (
 	"github.com/jentfoo/ajent-swarm/pkg/testutil"
 	"github.com/jentfoo/ajent/pkg/ctl"
 )
-
-// ackMemStore is an in-memory AckStore for manager-level tests. The manager
-// touches it from handler goroutines, so every access locks.
-type ackMemStore struct {
-	mu      sync.Mutex
-	dialogs map[dialogAckKey]int64 // acked at, unix milliseconds
-	turns   map[string]int64
-}
-
-func newAckMemStore() *ackMemStore {
-	return &ackMemStore{
-		dialogs: make(map[dialogAckKey]int64),
-		turns:   make(map[string]int64),
-	}
-}
-
-func (s *ackMemStore) AckDialog(_ context.Context,
-	sessionID string, pid int, dialogID uint64, at time.Time,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.dialogs[dialogAckKey{sessionID, pid, dialogID}] = at.UnixMilli()
-	return nil
-}
-
-func (s *ackMemStore) AckTurn(_ context.Context,
-	sessionID string, turnEnd int64, _ time.Time,
-) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if turnEnd > s.turns[sessionID] {
-		s.turns[sessionID] = turnEnd
-	}
-	return nil
-}
-
-func (s *ackMemStore) DialogAcks(context.Context) ([]DialogAck, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]DialogAck, 0, len(s.dialogs))
-	for k, at := range s.dialogs {
-		out = append(out, DialogAck{
-			SessionID: k.sessionID, PID: k.pid,
-			DialogID: k.dialogID, AckedAt: at,
-		})
-	}
-	return out, nil
-}
-
-func (s *ackMemStore) TurnAcks(context.Context) (map[string]int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return maps.Clone(s.turns), nil
-}
 
 func TestDeriveAttention(t *testing.T) {
 	t.Parallel()
@@ -340,7 +284,7 @@ func TestManagerAcks(t *testing.T) {
 
 	t.Run("acks_settle_digest_rows", func(t *testing.T) {
 		t.Parallel()
-		store := newAckMemStore()
+		store := newMemStore()
 		home := testutil.IsolateDir(t)
 		m := New(Options{
 			Log:           testLogger(),
@@ -349,7 +293,7 @@ func TestManagerAcks(t *testing.T) {
 			PollInterval:  testPoll,
 			BackoffBase:   testBackoff,
 			BackoffMax:    testBackoffHi,
-			AckStore:      store,
+			Store:         store,
 		})
 		m.Start(t.Context())
 		t.Cleanup(m.Stop)
@@ -411,8 +355,8 @@ func TestManagerAcks(t *testing.T) {
 
 	t.Run("acks_survive_restart", func(t *testing.T) {
 		t.Parallel()
-		store := newAckMemStore()
-		m := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }, AckStore: store})
+		store := newMemStore()
+		m := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }, Store: store})
 		ctx, cancel := context.WithCancel(t.Context())
 		m.Start(ctx)
 		require.NoError(t, m.AckDialog(ctx, "01A", 7, 42))
@@ -421,7 +365,7 @@ func TestManagerAcks(t *testing.T) {
 		cancel()
 
 		// a fresh manager over the same store loads its acks at Start
-		m2 := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }, AckStore: store})
+		m2 := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }, Store: store})
 		m2.Start(t.Context())
 		t.Cleanup(m2.Stop)
 		st := &Status{digestFacts: digestFacts{SessionID: "01A", PID: 7, OpenInteractions: 1,
@@ -435,7 +379,7 @@ func TestManagerAcks(t *testing.T) {
 		m := New(Options{
 			Log:      testLogger(),
 			Discover: func() ([]ctl.Instance, error) { return nil, nil },
-			AckStore: newAckMemStore(),
+			Store:    newMemStore(),
 		})
 		ctx := t.Context()
 
@@ -452,18 +396,14 @@ func TestManagerAcks(t *testing.T) {
 		assert.True(t, newest)
 	})
 
-	t.Run("acks_require_store_and_valid_targets", func(t *testing.T) {
+	t.Run("acks_reject_invalid_targets", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }, AckStore: newAckMemStore()})
+		m := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }, Store: newMemStore()})
 		ctx := t.Context()
 
 		require.ErrorIs(t, m.AckDialog(ctx, "  ", 7, 42), ErrUnknownSession)
 		require.ErrorIs(t, m.AckTurn(ctx, "  ", 100), ErrUnknownSession)
 		require.Error(t, m.AckDialog(ctx, "01A", 7, 0))
 		require.Error(t, m.AckTurn(ctx, "01A", 0))
-
-		bare := New(Options{Log: testLogger()})
-		require.ErrorIs(t, bare.AckDialog(ctx, "01A", 7, 42), ErrNoAckStore)
-		require.ErrorIs(t, bare.AckTurn(ctx, "01A", 100), ErrNoAckStore)
 	})
 }

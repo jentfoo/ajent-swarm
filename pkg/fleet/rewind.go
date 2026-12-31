@@ -40,7 +40,7 @@ type RewindCandidate struct {
 
 	// Tree placement from ajent's own picker walk, so a browser renders the
 	// same context tree the TUI does. Text carries the full prompt of user
-	// rows for rewind-and-edit prefill, Truncated marks where it was cut.
+	// rows for rewind-and-edit prefill, Truncated marks where it was cut
 	Depth     int    `json:"depth,omitempty"`
 	Guide     string `json:"guide,omitempty"`
 	Active    bool   `json:"active,omitempty"` // on the current head's path
@@ -86,12 +86,18 @@ func (m *Manager) Candidates(ctx context.Context, sessionID string) (RewindCandi
 
 // rewindCandidates classifies a transcript tree's rewirable entries in file
 // order, which is creation order for the append-only JSONL. Tree placement
-// comes from ajent's own picker walk over the same entries.
+// comes from ajent's own picker walk over the same entries, the active flag
+// from its branch walk: the picker skips unmeasured compactions, which still
+// sit on the active chain.
 func rewindCandidates(entries []session.Entry, head string) RewindCandidates {
 	out := RewindCandidates{Head: head, Candidates: []RewindCandidate{}}
 	placement := make(map[string]session.TreeRow, len(entries))
 	for _, row := range session.TreeRows(entries, head) {
 		placement[row.ID] = row
+	}
+	active := make(map[string]bool, len(entries))
+	for _, e := range session.Branch(entries, head) {
+		active[e.ID] = true
 	}
 
 	for _, e := range entries {
@@ -134,9 +140,10 @@ func rewindCandidates(entries []session.Entry, head string) RewindCandidates {
 			TS:       e.TS,
 			Label:    picker,
 			IsHead:   e.ID == head,
+			Active:   active[e.ID],
 		}
 		if row, ok := placement[e.ID]; ok {
-			c.Depth, c.Guide, c.Active = row.Depth, row.Guide, row.Active
+			c.Depth, c.Guide = row.Depth, row.Guide
 		}
 		if kind == CandidateUser { // the prefill a rewind-and-edit starts from
 			runes := []rune(label)

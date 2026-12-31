@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -379,6 +380,15 @@ func TestJobs(t *testing.T) {
 		require.NotNil(t, earliest)
 		assert.True(t, earliest.Equal(epoch))
 
+		// a zero query time is no time at all, never the stored zero slot
+		notDue, err := st.DueJobs(ctx, time.Time{})
+		require.NoError(t, err)
+		assert.Empty(t, notDue)
+		_, _, claimed, err := st.StartScheduledFire(ctx, id, time.Time{}, nil, false, 4,
+			Run{JobID: &id, Trigger: TriggerSchedule, Status: RunRunning, StartedAt: time.Unix(2000, 0)})
+		require.NoError(t, err)
+		assert.False(t, claimed)
+
 		// the stored zero claims like any slot and clears on a fired one-shot
 		jobID := id
 		runID, status, claimed, err := st.StartScheduledFire(ctx, jobID, epoch, nil,
@@ -643,6 +653,48 @@ func TestJobs(t *testing.T) {
 		runs, err := st.Runs(ctx, 0, 10)
 		require.NoError(t, err)
 		assert.Empty(t, runs)
+	})
+
+	t.Run("manual_run_delete_race", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		// one connection orders the fire's check against a concurrent delete,
+		// whichever commits first wins and no run ever dangles off a gone job
+		const maxConcurrent = 100
+		for i := range 20 {
+			id, err := st.CreateJob(ctx, sampleJob(fmt.Sprintf("raced-%d", i)))
+			require.NoError(t, err)
+			jobID := id
+			run := Run{Trigger: TriggerManual, Status: RunRunning, StartedAt: time.Unix(2000, 0)}
+
+			var (
+				wg      sync.WaitGroup
+				fireErr error
+				delErr  error
+			)
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				_, fireErr = st.BeginManualRun(ctx, jobID, false, maxConcurrent, run)
+			}()
+			go func() {
+				defer wg.Done()
+				delErr = st.DeleteJob(ctx, jobID)
+			}()
+			wg.Wait()
+
+			require.NoError(t, delErr)
+			if fireErr != nil {
+				require.ErrorIs(t, fireErr, ErrNotFound)
+			}
+		}
+
+		runs, err := st.Runs(ctx, 0, 100)
+		require.NoError(t, err)
+		for _, r := range runs {
+			assert.Nil(t, r.JobID)
+		}
 	})
 
 	t.Run("manual_run_jobless", func(t *testing.T) {

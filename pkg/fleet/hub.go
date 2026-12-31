@@ -36,10 +36,11 @@ type subscription struct {
 	deliver func([]byte) // blocks until the connection accepts or dies
 	onDrop  func()       // fires once when the queue overflows
 
-	mu      sync.Mutex
-	pending *stagedDelta
-	dropped bool // overflowed or closed, nothing more is enqueued or delivered
-	retired bool // host went away, rehost clears it to greet again
+	mu           sync.Mutex
+	pending      *stagedDelta
+	dropped      bool // overflowed or closed, nothing more is enqueued or delivered
+	dropNotified bool // onDrop already fired, a second drop path stays quiet
+	retired      bool // host went away, rehost clears it to greet again
 }
 
 // stagedDelta is one coalescing message not yet enqueued: consecutive deltas
@@ -245,9 +246,17 @@ func (s *subscription) sendLocked(frame []byte) bool {
 	}
 }
 
-// fireDrop signals the connection once: a slow reader loses its socket. It is
-// always called outside mu, so callbacks may re-enter subscription methods.
+// fireDrop signals the connection once: a slow reader or an abandoned seat
+// loses its socket. It is always called outside mu, so callbacks may re-enter
+// subscription methods.
 func (s *subscription) fireDrop() {
+	s.mu.Lock()
+	if s.dropNotified {
+		s.mu.Unlock()
+		return
+	}
+	s.dropNotified = true
+	s.mu.Unlock()
 	s.onDrop()
 }
 
@@ -348,23 +357,18 @@ func (h *hub) publishChild(frame ChildFrame) {
 }
 
 // marshalEventFrame encodes one event frame, a payload that cannot encode is
-// dropped rather than corrupting the stream, matching upstream's rule.
+// dropped rather than corrupting the stream, matching upstream's rule. Event
+// families whose payloads are never optional on the wire answer nil when the
+// payload is missing.
 func marshalEventFrame(sessionID string, ev ctl.Event) []byte {
-	if len(ev.Data) == 0 && needsData(ev.Name) {
-		return nil
+	if len(ev.Data) == 0 {
+		switch ev.Name {
+		case ctl.EventEntryAppend, ctl.EventBranchChanged, ctl.EventStatus,
+			ctl.EventActivity, ctl.EventQueued, ctl.EventQueueDropped,
+			ctl.EventPermission, ctl.EventTools, ctl.EventIdle,
+			ctl.EventInteractionPending, ctl.EventInteractionSettled:
+			return nil
+		}
 	}
 	return mustJSON(EventFrame{Type: FrameEvent, SessionID: sessionID, Event: ev})
-}
-
-// needsData lists event families whose payloads are never optional on the wire.
-func needsData(name string) bool {
-	switch name {
-	case ctl.EventEntryAppend, ctl.EventBranchChanged, ctl.EventStatus,
-		ctl.EventActivity, ctl.EventQueued, ctl.EventQueueDropped,
-		ctl.EventPermission, ctl.EventTools, ctl.EventIdle,
-		ctl.EventInteractionPending, ctl.EventInteractionSettled:
-		return true
-	default:
-		return false
-	}
 }

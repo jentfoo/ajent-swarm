@@ -22,7 +22,7 @@ var (
 // SavedSession is one row of the resume picker listing. Target is what
 // --resume takes back for the row: its name, else its id. CommandPrefix is
 // the prefix its newest child row launched with, so every resume path
-// relaunches the same way; empty when swarm never spawned it.
+// relaunches the same way. Empty when swarm never spawned it.
 type SavedSession struct {
 	ID            string `json:"id"`
 	Name          string `json:"name,omitempty"`
@@ -201,7 +201,7 @@ func findSavedRow(rows []session.Listed, target string) (session.Listed, error) 
 // leaves the abandoned fork's leaf aging while the live branch kept
 // appending, so the newest leaf converges on where the recording sits.
 // Cursors follow ajent's resolveHead rule: a trailing cursor resolves to its
-// parent, the head resume continues from; cursors never win the scan.
+// parent, the head resume continues from. Cursors never win the scan.
 func recordedTip(entries []session.Entry) string {
 	if len(entries) == 0 {
 		return ""

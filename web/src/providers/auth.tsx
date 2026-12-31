@@ -82,10 +82,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  // Probes run while loading or anon: one right away, then while anon a slow
-  // cadence plus one on tab return. A recovered service or another tab's
-  // login turns the gate authed on its own, and the authed /login redirect
-  // takes over from there.
+  // One probe right away, then while anon a slow cadence plus one on tab
+  // return; the authed /login redirect takes over once a probe lands
   useEffect(() => {
     if (status !== 'loading' && status !== 'anon') return
     let busy = false

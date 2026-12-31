@@ -2,7 +2,6 @@ package fleet
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,10 +10,6 @@ import (
 // storeWriteWait bounds one write-through to swarm's SQLite store, WAL
 // answers fast, so anything slower means the store is wedged.
 const storeWriteWait = 5 * time.Second
-
-// ErrNoTitleStore reports a rename against a manager started without a store,
-// which cannot remember titles across restarts.
-var ErrNoTitleStore = errors.New("no session title store configured")
 
 // TitleStore persists swarm-side display titles keyed by session id, so a
 // rename from any surface survives restarts and never touches ajent's own
@@ -39,7 +34,7 @@ func (m *Manager) loadTitles(ctx context.Context) {
 
 	wctx, cancel := context.WithTimeout(ctx, storeWriteWait)
 	defer cancel()
-	titles, err := m.titleStore.SessionTitles(wctx)
+	titles, err := m.store.SessionTitles(wctx)
 	if err != nil {
 		m.log.Warn("reading session titles failed", "err", err)
 		return
@@ -62,9 +57,6 @@ func (m *Manager) SetTitle(ctx context.Context, sessionID, title string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return ErrUnknownSession
 	}
-	if m.titleStore == nil {
-		return ErrNoTitleStore
-	}
 
 	// serialized with setTitleIfUnset so its unset check reads one store state
 	m.titlesWriteMu.Lock()
@@ -79,10 +71,6 @@ func (m *Manager) SetTitle(ctx context.Context, sessionID, title string) error {
 // display title, so a rename or a clear landing during the namer's run wins. It
 // reports whether the label was stored.
 func (m *Manager) setTitleIfUnset(ctx context.Context, sessionID, title string) (bool, error) {
-	if m.titleStore == nil {
-		return false, ErrNoTitleStore
-	}
-
 	m.titlesWriteMu.Lock()
 	defer m.titlesWriteMu.Unlock()
 
@@ -91,7 +79,7 @@ func (m *Manager) setTitleIfUnset(ctx context.Context, sessionID, title string) 
 
 	// the stored row is authoritative: a failed start seed leaves the cache
 	// cold over surviving rows, and an empty row is a deliberate clear
-	_, touched, err := m.titleStore.SessionTitle(wctx, sessionID)
+	_, touched, err := m.store.SessionTitle(wctx, sessionID)
 	if err != nil {
 		return false, fmt.Errorf("read session title: %w", err)
 	}
@@ -109,8 +97,8 @@ func (m *Manager) setTitleIfUnset(ctx context.Context, sessionID, title string) 
 // so the namer reads the session as touched. titlesWriteMu must be held: the
 // check that chose this write read the same serialized state.
 func (m *Manager) writeStoredTitle(wctx context.Context, sessionID, title string) error {
-	title = clipRunes(title, maxTitleRunes)
-	if err := m.titleStore.SetSessionTitle(wctx, sessionID, title); err != nil {
+	title = ClipRunes(title, maxTitleRunes)
+	if err := m.store.SetSessionTitle(wctx, sessionID, title); err != nil {
 		return err
 	}
 	m.mu.Lock()

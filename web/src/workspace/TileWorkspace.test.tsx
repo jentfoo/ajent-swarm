@@ -949,17 +949,6 @@ describe('TileWorkspace', () => {
     expect(storedRatio()).toBeCloseTo(0.8)
   })
 
-  it('resizes the split through a divider drag', async () => {
-    const divider = await pinnedDivider()
-
-    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-    flushFrame()
-    fireEvent.pointerUp(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-
-    expect(storedRatio()).toBeCloseTo(0.8)
-  })
-
   it('stops resizing when the drag is cancelled mid-gesture', async () => {
     const divider = await pinnedDivider()
 

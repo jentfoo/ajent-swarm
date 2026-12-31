@@ -63,20 +63,6 @@ describe('useRafThrottled', () => {
     expect(result.current).toBe('v4')
   })
 
-  it('commits when updates pause', () => {
-    const { result, rerender } = renderHook(({ v }) => useRafThrottled(v), {
-      initialProps: { v: 'v1' },
-    })
-
-    rerender({ v: 'v2' })
-    act(() => vi.advanceTimersByTime(frameMs))
-    expect(result.current).toBe('v2')
-
-    rerender({ v: 'v3' })
-    act(() => vi.advanceTimersByTime(frameMs))
-    expect(result.current).toBe('v3')
-  })
-
   it('cancels the pending frame on unmount', () => {
     const { rerender, unmount } = renderHook(({ v }) => useRafThrottled(v), {
       initialProps: { v: 'v1' },

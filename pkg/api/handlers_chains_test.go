@@ -76,7 +76,7 @@ func TestChainEndpoints(t *testing.T) {
 			http.MethodDelete, "/api/chains/"+created.ID, nil)
 		require.Equal(t, http.StatusNoContent, code)
 
-		// the command round-trips through create and a later edit; the freed
+		// the command round-trips through create and a later edit, the freed
 		// child takes the second link, one live chain may target it at a time
 		code, withCommand := post[fleet.Chain](h,
 			"/api/sessions/"+parent.SessionID()+"/chain",

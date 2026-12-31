@@ -16,6 +16,17 @@ import (
 // committed entries, so a giant one would poison both.
 const maxPendingID = 128
 
+// mintPendingID echoes the client's correlation or mints one, the same
+// contract submit and chains follow so optimistic rows resolve by id.
+func mintPendingID(requested string) string {
+	if requested != "" {
+		return requested
+	}
+	var b [8]byte
+	rand.Read(b[:]) // crypto/rand never fails, nothing sensible to answer anyway
+	return hex.EncodeToString(b[:])
+}
+
 // submitRequest is the POST /submit body. PendingID names the caller's
 // optimistic row, omit it and swarm mints one to echo back.
 type submitRequest struct {
@@ -122,12 +133,7 @@ func (s *apiServer) handleSubmitLine(w http.ResponseWriter, r *http.Request,
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, "pendingId is too long")
 		return
 	}
-	pendingID := req.PendingID
-	if pendingID == "" {
-		var b [8]byte
-		rand.Read(b[:]) // crypto/rand never fails, nothing sensible to answer anyway
-		pendingID = hex.EncodeToString(b[:])
-	}
+	pendingID := mintPendingID(req.PendingID)
 	err := land(r.Context(), r.PathValue("id"),
 		ctl.SubmitParams{Line: req.Line, PendingID: pendingID})
 	if err != nil {
@@ -443,12 +449,9 @@ func (s *apiServer) handleAttentionAck(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err = s.fleet.AckTurn(r.Context(), req.SessionID, req.TurnEnd)
 	}
-	switch {
-	case err == nil:
+	switch err {
+	case nil:
 		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, fleet.ErrNoAckStore):
-		writeError(w, http.StatusServiceUnavailable, "unavailable",
-			"attention acknowledgments are not configured")
 	default:
 		writeCommandFailure(w, err)
 	}

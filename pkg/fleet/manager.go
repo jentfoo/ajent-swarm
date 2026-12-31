@@ -69,12 +69,11 @@ type Options struct {
 	// Child launching: AjentBin and ChildrenDir must both be set for Launch
 	// to work. AjentBin must be absolute or a PATH name, never relative: the
 	// child runs from its workspace and would resolve the path there.
-	// ChildStore persistence enables orphan re-adoption across restarts and
+	// Store persistence enables orphan re-adoption across restarts and
 	// retains external sessions in the listing, KillOnExit opts into
 	// terminating running children at Stop.
 	AjentBin    string
 	ChildrenDir string
-	ChildStore  ChildStore
 	KillOnExit  bool
 	LaunchWait  time.Duration // spawn-to-socket deadline
 	AwaitPoll   time.Duration // registry poll cadence while awaiting that socket
@@ -85,41 +84,8 @@ type Options struct {
 	// labeler run over their first prompt, and no display title is stored.
 	NoNaming bool
 
-	// TitleStore persists swarm-side display titles, nil disables storing them
-	// and every listing falls back to agent names, paths and short ids.
-	TitleStore TitleStore
-
-	// SettingStore persists swarm-level settings (the titling model today),
-	// nil keeps every setting at its default and refuses writes.
-	SettingStore SettingsStore
-
-	// RecallStore persists the workspace-wide recall mirror of typed submits,
-	// nil disables recording, and listings then serve ajent's own recall
-	// sources alone.
-	RecallStore RecallStore
-
-	// AckStore persists attention acknowledgments, so one device's check-off
-	// settles the row for every device and survives restarts, nil keeps every
-	// item unacknowledged and refuses writes.
-	AckStore AckStore
-
-	// ChainStore persists the chain registry, so chains survive service
-	// restarts and re-arm their pumps. nil keeps chains ephemeral.
-	ChainStore ChainStore
-
-	// ParkStore persists parked prompts per session, so lines queued for an
-	// idle point survive service restarts and rejoin the re-adopted session's
-	// actor. nil keeps parks ephemeral.
-	ParkStore ParkStore
-
-	// GroupStore persists the session group registry, so groups survive
-	// service restarts. nil keeps groups ephemeral.
-	GroupStore GroupStore
-
-	// RecoveryStore persists the startup recovery record, so sessions lost
-	// across a restart are offered for rebuild with their chains held. nil
-	// disables detection and chains fail on dead endpoints as they always did.
-	RecoveryStore RecoveryStore
+	// Store persists every registry across restarts, required.
+	Store Store
 }
 
 // Manager tracks every live ajent instance and owns its actors' lifecycles.
@@ -135,23 +101,15 @@ type Manager struct {
 	discover        func() ([]ctl.Instance, error)
 	savedSessions   func() ([]session.Listed, error)
 
-	bin           string
-	childrenDir   string
-	childStore    ChildStore
-	killOnExit    bool
-	launchWait    time.Duration
-	awaitPoll     time.Duration
-	exitGrace     time.Duration
-	termGrace     time.Duration
-	noNaming      bool
-	titleStore    TitleStore
-	settingStore  SettingsStore
-	recallStore   RecallStore
-	ackStore      AckStore
-	chainStore    ChainStore
-	parkStore     ParkStore
-	groupStore    GroupStore
-	recoveryStore RecoveryStore
+	bin         string
+	childrenDir string
+	store       Store
+	killOnExit  bool
+	launchWait  time.Duration
+	awaitPoll   time.Duration
+	exitGrace   time.Duration
+	termGrace   time.Duration
+	noNaming    bool
 
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -173,8 +131,8 @@ type Manager struct {
 	childBySession  map[string]*childProc
 	chains          map[string]*chainRun      // by chain id, pumps tick off-actor
 	chainSeq        uint64                    // registry insertion counter
-	pendingStops    map[string]string         // parent id -> delivered stop-parent chain, fires once its siblings land
-	restoredParks   map[string][]parkedSubmit // session id -> parks persisted before Start, drained at first attach
+	pendingStops    map[string]string         // parent id -> stop-parent chain, fires once siblings land
+	restoredParks   map[string][]parkedSubmit // session id -> parks saved pre-Start, drains at attach
 	groups          map[string]*groupRun      // by group id
 	groupOf         map[string]string         // session id -> group id
 	groupsAdopted   atomic.Bool               // set after the adoption grace
@@ -184,7 +142,7 @@ type Manager struct {
 	titleModel      string                    // cached titling model, mirrored from SettingStore
 	autoGroup       bool                      // launches group by workspace, default on
 	autoGroupPaused map[string]struct{}       // workspaces whose auto group the user dissolved
-	dialogAcks      map[dialogAckKey]int64    // cached settled dialogs by ack time, mirrored from AckStore
+	dialogAcks      map[dialogAckKey]int64    // settled dialogs by ack time, mirrored from AckStore
 	turnAcks        map[string]int64          // cached acknowledged turn ends, mirrored from AckStore
 	releaseFloors   map[string]time.Time      // provider -> newest release instant, "" unattributed
 	recovery        *recoveryRun              // the startup rebuild, nil when nothing is lost
@@ -214,21 +172,13 @@ func New(opts Options) *Manager {
 		savedSessions:   opts.SavedSessions,
 		bin:             opts.AjentBin,
 		childrenDir:     opts.ChildrenDir,
-		childStore:      opts.ChildStore,
+		store:           opts.Store,
 		killOnExit:      opts.KillOnExit,
 		launchWait:      cmpOr(opts.LaunchWait, launchWaitDefault),
 		awaitPoll:       cmpOr(opts.AwaitPoll, awaitPollEvery),
 		exitGrace:       cmpOr(opts.ExitGrace, exitGraceDefault),
 		termGrace:       cmpOr(opts.TermGrace, termGraceDefault),
 		noNaming:        opts.NoNaming,
-		titleStore:      opts.TitleStore,
-		settingStore:    opts.SettingStore,
-		recallStore:     opts.RecallStore,
-		ackStore:        opts.AckStore,
-		chainStore:      opts.ChainStore,
-		parkStore:       opts.ParkStore,
-		groupStore:      opts.GroupStore,
-		recoveryStore:   opts.RecoveryStore,
 		actors:          make(map[actorKey]*sessionActor),
 		subs:            make(map[int64]*subscription),
 		bySession:       make(map[string]map[int64]*subscription),
@@ -260,6 +210,9 @@ func New(opts Options) *Manager {
 	}
 	if m.savedSessions == nil {
 		m.savedSessions = client.SavedSessions
+	}
+	if opts.Store == nil {
+		panic("fleet.New requires a Store")
 	}
 	return m
 }
@@ -308,29 +261,17 @@ func (m *Manager) spawnedChild(pid int) *childProc {
 func (m *Manager) Start(ctx context.Context) {
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.storeCtx = context.WithoutCancel(ctx)
-	if m.titleStore != nil {
-		m.loadTitles(ctx)
-	}
-	if m.settingStore != nil {
-		m.loadSettings(ctx)
-	}
-	if m.ackStore != nil {
-		m.loadAcks(ctx)
-	}
-	if m.groupStore != nil {
-		m.loadGroups(ctx) // before adopt, like titles
-	}
-	if m.parkStore != nil {
-		m.loadParks(ctx)
-	}
+	m.loadTitles(ctx)
+	m.loadSettings(ctx)
+	m.loadAcks(ctx)
+	m.loadGroups(ctx) // before adopt, like titles
+	m.loadParks(ctx)
 	// the loss is recorded before its exit marks persist, so a crash between
 	// the two never hides a session that was running when the service stopped
 	lost := m.adopt(ctx)
 	m.detectRecovery(ctx, lost)
 	m.persistLostChildren(lost)
-	if m.chainStore != nil {
-		m.restoreChains(ctx)
-	}
+	m.restoreChains(ctx)
 	m.wg.Add(1)
 	go m.watchRetention(m.ctx) //nolint:contextcheck // bound to the manager lifecycle, like watch
 	m.wg.Add(1)
@@ -478,9 +419,8 @@ func (m *Manager) diff() error {
 			a.run() //nolint:contextcheck // the actor binds ctx at spawn, not per call
 		}()
 	}
-	// every orphan lands on the actor a fresh subscriber would get: a
-	// replacement instance this pass started, or a twin already tracked, so
-	// adoption never waits on a new instance that may never come
+	// every orphan lands on the actor a fresh subscriber would get: a replacement instance
+	// started this pass or a tracked twin, so adoption never waits on an instance that may never come
 	for sessionID, orphans := range rebinds {
 		m.mu.Lock()
 		a := m.actorForLocked(sessionID)
@@ -538,13 +478,11 @@ func (m *Manager) retainExternal(inst ctl.Instance) {
 	if rec.StartedAt.IsZero() {
 		rec.StartedAt = time.Now()
 	}
-	if m.childStore != nil {
-		id, _, err := m.childStore.CreateChildIfAbsent(m.storeCtx, rec)
-		if err != nil {
-			m.log.Warn("external session not persisted", "pid", rec.PID, "err", err)
-		}
-		rec.ID = id
+	id, _, err := m.store.CreateChildIfAbsent(m.storeCtx, rec)
+	if err != nil {
+		m.log.Warn("external session not persisted", "pid", rec.PID, "err", err)
 	}
+	rec.ID = id
 
 	m.mu.Lock()
 	if m.recordedLocked(rec.PID, rec.SessionID) { // a pass before us, or a spawn, covered the pid
@@ -559,9 +497,8 @@ func (m *Manager) retainExternal(inst ctl.Instance) {
 
 	m.endDisplacedExternal(stale)
 
-	// a first-sighted external is the directory's newest session: group it
-	// the same way a launch would, so adopted runs join their workspace. No
-	// launch response exists to carry the outcome, so it broadcasts instead.
+	// a first-sighted external is the directory's newest session: group it like a launch would
+	// so adopted runs join their workspace, no launch response carries the outcome, broadcast instead
 	group := m.inheritWorkspaceGroup(rec.SessionID, rec.Workspace)
 	if group != nil {
 		m.publishGroupNotice(rec.SessionID, rec.Workspace, group)

@@ -133,7 +133,7 @@ func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, 
 	}
 	m.finishLaunch(cp, sid)
 	m.log.Info("child serving", "pid", cp.rec.PID, "session", sid, "workspace", norm.Workspace)
-	// the launch joins its directory's group unless the caller stands it down;
+	// the launch joins its directory's group unless the caller stands it down,
 	// chains re-group at link time
 	var group *LaunchGroup
 	if req.AutoGroup == nil || *req.AutoGroup {
@@ -190,13 +190,11 @@ func (m *Manager) spawnLocked(req LaunchRequest) (*childProc, error) {
 		Model:         req.Model,
 		CommandPrefix: req.CommandPrefix,
 	}
-	if m.childStore != nil {
-		id, err := m.childStore.CreateChild(m.storeCtx, rec)
-		if err != nil {
-			m.log.Warn("child record not persisted", "pid", rec.PID, "err", err)
-		}
-		rec.ID = id
+	id, err := m.store.CreateChild(m.storeCtx, rec)
+	if err != nil {
+		m.log.Warn("child record not persisted", "pid", rec.PID, "err", err)
 	}
+	rec.ID = id
 	cp := &childProc{rec: rec, cmd: cmd, exit: make(chan struct{})}
 	m.children[rec.PID] = cp
 	return cp, nil
@@ -284,8 +282,8 @@ func (m *Manager) emptyRun(cp *childProc) bool {
 // session whose transcript ajent deleted never lists or resumes again. The
 // store row goes first: a failed delete keeps every in-memory row.
 func (m *Manager) dropChild(rec ChildRecord) bool {
-	if rec.ID != 0 && m.childStore != nil {
-		if err := m.childStore.DeleteChild(m.storeCtx, rec.ID); err != nil {
+	if rec.ID != 0 {
+		if err := m.store.DeleteChild(m.storeCtx, rec.ID); err != nil {
 			m.log.Warn("empty ended session not removed", "pid", rec.PID, "err", err)
 			return false
 		}
@@ -408,10 +406,10 @@ func (m *Manager) finishLaunch(cp *childProc, sessionID string) {
 
 // persistChild writes a child record through to the store, best effort.
 func (m *Manager) persistChild(rec ChildRecord) {
-	if m.childStore == nil || rec.ID == 0 {
+	if rec.ID == 0 {
 		return
 	}
-	if err := m.childStore.UpdateChild(m.storeCtx, rec); err != nil {
+	if err := m.store.UpdateChild(m.storeCtx, rec); err != nil {
 		m.log.Warn("child record not persisted", "pid", rec.PID, "err", err)
 	}
 }
@@ -499,9 +497,8 @@ func (m *Manager) stopSession(ctx context.Context, sessionID string) error {
 
 	if cp == nil {
 		if !exited {
-			// the /exit reply can lose a select race against the session exiting on
-			// that very line, so confirm the end before refusing: an already-exited
-			// stop succeeds quietly
+			// the /exit reply can lose a select race against the session exiting on that line, so
+			// confirm the end before refusing: an already-exited stop succeeds quietly
 			if m.awaitEnded(a, nil, pid, m.exitGrace) {
 				return nil
 			}
@@ -658,10 +655,7 @@ func adoptWins(rec, cur ChildRecord) bool {
 // dead-pid marking. The marked rows return unpersisted, so startup records
 // the loss before the exit marks land.
 func (m *Manager) adopt(ctx context.Context) []ChildRecord {
-	if m.childStore == nil {
-		return nil
-	}
-	rows, err := m.childStore.Children(ctx)
+	rows, err := m.store.Children(ctx)
 	if err != nil {
 		m.log.Warn("children re-adoption failed", "err", err)
 		return nil
@@ -671,9 +665,8 @@ func (m *Manager) adopt(ctx context.Context) []ChildRecord {
 		swarm := rec.spawnedBy() == SpawnedBySwarm
 		running := rec.ExitedAt.IsZero()
 		if running {
-			// death is all adoption judges: an external row is never signaled,
-			// and a swarm row's signals and seat claims refuse an unproven pid
-			// on their own, so liveness suffices where identity cannot
+			// death is all adoption judges: externals are never signaled, a swarm row's signals
+			// and seat claims refuse an unproven pid, so liveness suffices where identity cannot
 			running = !pidGone(rec.PID)
 			if swarm {
 				running = !childGone(rec.PID, rec.StartedAt)

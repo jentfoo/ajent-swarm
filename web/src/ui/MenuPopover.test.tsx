@@ -472,6 +472,19 @@ describe('MenuPopover', () => {
     expect(layerOf(screen.getByRole('menu')).style.left).toBe('950px')
   })
 
+  it('caps a matchWidth trigger wider than the viewport', () => {
+    // a trigger past the usable box cannot be matched, the layer takes the
+    // cap placement sized against so the pinned width is the painted one
+    stubViewport({ width: 300, offsetLeft: 40 })
+    anchorBox = { ...baseAnchor, left: 20, right: 400 }
+    render(<Harness matchWidth />)
+    const layer = layerOf(screen.getByRole('menu'))
+    expect(layer.style.width).toBe('284px')
+    expect(layer.style.minWidth).toBe('284px')
+    // the stylesheet minimum reads the same cap through the custom property
+    expect(layer.style.getPropertyValue('--menu-viewport-width')).toBe('284px')
+  })
+
   it('toggles from its own trigger without a close-reopen race', async () => {
     const user = userEvent.setup()
     render(<Harness />)

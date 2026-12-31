@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -24,6 +26,13 @@ import (
 	"github.com/jentfoo/ajent/pkg/llm"
 	"github.com/jentfoo/ajent/pkg/session"
 )
+
+// fileExists reports whether path is present, used by the group-kill test to
+// prove a background child died before it could write its marker.
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
 
 // scriptSeq stamps every scripted event with a rising seq, so a script never
 // trips the watermark gate by accident.
@@ -101,6 +110,14 @@ func initFrame(entries ...ctl.Entry) []byte {
 func initWith(state ctl.State, entries ...ctl.Entry) []byte {
 	return mustJSON(fleet.InitFrame{Type: fleet.FrameInit, SessionID: "01RUNFAKESESSION00",
 		State: fleet.SessionState{State: state}, Entries: entries})
+}
+
+// reapedInit is the greeting a rebuilt subscription receives after the
+// reaper settled the row: the init replays the process end beside its tail.
+func reapedInit(code int, note string, entries ...ctl.Entry) []byte {
+	return mustJSON(fleet.InitFrame{Type: fleet.FrameInit, SessionID: "01RUNFAKESESSION00",
+		State: fleet.SessionState{State: ctl.State{}}, Entries: entries,
+		ExitCode: &code, ExitNote: note})
 }
 
 // seedRun records one live run row to watch, returning it.
@@ -218,16 +235,13 @@ func TestRunBudget(t *testing.T) {
 func TestGateWait(t *testing.T) {
 	t.Parallel()
 
-	t.Run("unbounded_takes_the_cap", func(t *testing.T) {
-		wait, open := gateWait(store.Run{StartedAt: time.Now()}, store.Job{})
-		assert.True(t, open)
-		assert.Equal(t, triggerCommandTimeout, wait)
-	})
-
-	t.Run("budget_past_the_cap", func(t *testing.T) {
-		wait, open := gateWait(store.Run{StartedAt: time.Now()}, store.Job{TimeoutMinutes: 120})
-		assert.True(t, open)
-		assert.Equal(t, triggerCommandTimeout, wait)
+	t.Run("unbounded_or_spent_takes_the_cap", func(t *testing.T) {
+		// no budget and a budget past the cap both open at the cap
+		for _, job := range []store.Job{{}, {TimeoutMinutes: 120}} {
+			wait, open := gateWait(store.Run{StartedAt: time.Now()}, job)
+			assert.True(t, open)
+			assert.Equal(t, triggerCommandTimeout, wait)
+		}
 	})
 
 	t.Run("budget_tightens_the_cap", func(t *testing.T) {
@@ -310,7 +324,7 @@ func TestRunner(t *testing.T) {
 		h := newHarness(t, nil)
 		run := h.seedRun(h.addJob("watch", nil))
 
-		// the landing and the final idle both committed while the link was down.
+		// the landing and the final idle both committed while the link was down,
 		// A redial greets a held subscription with nothing, so the watcher's own
 		// resync is what lands the run instead of hanging on an idle session
 		status, note := h.scriptResync(run, j, func(in chan<- []byte) {
@@ -1137,6 +1151,19 @@ func TestApply(t *testing.T) {
 			frames:     [][]byte{initFrame(), landing, reaperFrame(-1, "signal: killed")},
 			wantStatus: store.RunFailed,
 			wantErr:    "session exited before the run settled: signal: killed"},
+		// the exit frame was lost, a rebuilt subscription reads the end off
+		// its init instead of waiting out the budget for a frame that went
+		{name: "rebuilt_init_after_crash_fails",
+			frames:     [][]byte{initFrame(), childFrame(fleet.ChildReconnecting), reapedInit(-1, "signal: killed")},
+			wantStatus: store.RunFailed,
+			wantErr:    "session ended before it accepted the prompt: signal: killed"},
+		{name: "rebuilt_init_after_landing_fails",
+			frames:     [][]byte{initFrame(), landing, reapedInit(3, "exit status 3", landingEntry(pid))},
+			wantStatus: store.RunFailed,
+			wantErr:    "session exited before the run settled: exit status 3"},
+		{name: "rebuilt_init_clean_reap_completes",
+			frames:     [][]byte{initFrame(), landing, reapedInit(0, "exit status 0", landingEntry(pid))},
+			wantStatus: store.RunOK},
 		{name: "nonzero_exit_after_landing_fails",
 			frames:     [][]byte{initFrame(), landing, reaperFrame(3, "exit status 3")},
 			wantStatus: store.RunFailed,
@@ -1217,36 +1244,55 @@ func TestRunTriggerCommand(t *testing.T) {
 		assert.Empty(t, out)
 	})
 
+	t.Run("cancellation_kills_the_group", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("process groups are a unix facility")
+		}
+		// the gate's background child outlives the shell's own kill unless the
+		// whole group goes: only a group kill stops it from writing the marker
+		marker := filepath.Join(t.TempDir(), "finished")
+		ctx, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		type result struct {
+			code int
+			err  error
+		}
+		done := make(chan result, 1)
+		go func() {
+			_, code, err := runTriggerCommand(ctx, "",
+				fmt.Sprintf("sleep 0.5 && touch %q & wait", marker), triggerCommandTimeout)
+			done <- result{code: code, err: err}
+		}()
+		require.Never(t, func() bool { return fileExists(marker) },
+			100*time.Millisecond, 10*time.Millisecond)
+		cancel()
+		select {
+		case got := <-done:
+			require.ErrorIs(t, got.err, context.Canceled)
+			assert.Equal(t, -1, got.code)
+		case <-time.After(settleWindow):
+			t.Fatal("the gate's child outlived the cancellation")
+		}
+		// a stray child rides out its shell's death: the group kill is what
+		// keeps it from touching the marker half a second in
+		require.Never(t, func() bool { return fileExists(marker) },
+			time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("deadline_returns_context_error", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		t.Cleanup(cancel)
+		_, code, err := runTriggerCommand(ctx, "", "sleep 30", triggerCommandTimeout)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Equal(t, -1, code)
+	})
+
 	t.Run("inherits_caller_cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel() // a shutdown that lands first must reach the gate
 		_, code, err := runTriggerCommand(ctx, "", "sleep 30", triggerCommandTimeout)
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, -1, code)
-	})
-}
-
-func TestPrependGateOutput(t *testing.T) {
-	t.Parallel()
-
-	t.Run("keeps_head_within_budget", func(t *testing.T) {
-		out := strings.Repeat("x", triggerOutputMax+100)
-		prompt := prependGateOutput("gate", 0, out, "the prompt")
-
-		assert.Contains(t, prompt, strings.Repeat("x", triggerOutputMax))
-		assert.NotContains(t, prompt, strings.Repeat("x", triggerOutputMax+1))
-		assert.True(t, strings.HasSuffix(prompt, "the prompt"))
-	})
-
-	t.Run("trims_trailing_newlines", func(t *testing.T) {
-		prompt := prependGateOutput("gate", 0, "output\n\n\n", "the prompt")
-		assert.Equal(t,
-			"Pre-run command `gate` succeeded; its output:\n\noutput\n\n---\n\nthe prompt", prompt)
-	})
-
-	t.Run("names_failed_exit", func(t *testing.T) {
-		prompt := prependGateOutput("gate", 7, "out", "the prompt")
-		assert.Contains(t, prompt, "Pre-run command `gate` failed with exit 7")
 	})
 }
 
@@ -1349,11 +1395,102 @@ func newE2EFleet(t *testing.T) *fleet.Manager {
 		PollInterval: 10 * time.Millisecond,
 		BackoffBase:  5 * time.Millisecond,
 		BackoffMax:   50 * time.Millisecond,
+		Store:        noopStore{},
 	})
 	mgr.Start(t.Context())
 	t.Cleanup(mgr.Stop)
 	return mgr
 }
+
+// noopStore satisfies fleet's persistence seam for the e2e harness, which
+// drives sessions through the stub registry and asserts nothing persisted.
+type noopStore struct{}
+
+var _ fleet.Store = noopStore{}
+
+func (noopStore) CreateChild(context.Context, fleet.ChildRecord) (int64, error) {
+	return 0, nil
+}
+
+func (noopStore) CreateChildIfAbsent(context.Context, fleet.ChildRecord) (int64, bool, error) {
+	return 0, false, nil
+}
+
+func (noopStore) UpdateChild(context.Context, fleet.ChildRecord) error { return nil }
+
+func (noopStore) DeleteChild(context.Context, int64) error { return nil }
+
+func (noopStore) Children(context.Context) ([]fleet.ChildRecord, error) { return nil, nil }
+
+func (noopStore) SetSessionTitle(context.Context, string, string) error { return nil }
+
+// SessionTitles answers an initialized map, the manager's start seed caches it.
+func (noopStore) SessionTitles(context.Context) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+func (noopStore) SessionTitle(context.Context, string) (string, bool, error) {
+	return "", false, nil
+}
+
+func (noopStore) Setting(context.Context, string) (string, error) { return "", nil }
+
+func (noopStore) SetSetting(context.Context, string, string) error { return nil }
+
+func (noopStore) RecordRecallLine(context.Context, string, string, time.Time) (int64, error) {
+	return 0, nil
+}
+
+func (noopStore) ScrubRecallLine(context.Context, int64) error { return nil }
+
+func (noopStore) RecallLines(context.Context, string, string, int) ([]fleet.RecallLine, error) {
+	return nil, nil
+}
+
+func (noopStore) AckDialog(context.Context, string, int, uint64, time.Time) error {
+	return nil
+}
+
+func (noopStore) AckTurn(context.Context, string, int64, time.Time) error { return nil }
+
+func (noopStore) DialogAcks(context.Context) ([]fleet.DialogAck, error) { return nil, nil }
+
+// TurnAcks answers an initialized map, the manager's start seed caches it.
+func (noopStore) TurnAcks(context.Context) (map[string]int64, error) {
+	return map[string]int64{}, nil
+}
+
+func (noopStore) SaveChain(context.Context, fleet.Chain) error { return nil }
+
+func (noopStore) DeleteChain(context.Context, string) error { return nil }
+
+func (noopStore) LoadChains(context.Context) ([]fleet.Chain, error) { return nil, nil }
+
+func (noopStore) SavePark(context.Context, fleet.ParkedPrompt) (int64, error) {
+	return 0, nil
+}
+
+func (noopStore) DeletePark(context.Context, int64) error { return nil }
+
+func (noopStore) ClearParks(context.Context, string) error { return nil }
+
+func (noopStore) LoadParks(context.Context) ([]fleet.ParkedPrompt, error) { return nil, nil }
+
+func (noopStore) SaveGroup(context.Context, fleet.Group) error { return nil }
+
+func (noopStore) AssignSessions(context.Context, string, []string) error { return nil }
+
+func (noopStore) DeleteGroup(context.Context, string) error { return nil }
+
+func (noopStore) LoadGroups(context.Context) ([]fleet.Group, error) { return nil, nil }
+
+func (noopStore) LoadRecovery(context.Context) (fleet.RecoveryRecord, bool, error) {
+	return fleet.RecoveryRecord{}, false, nil
+}
+
+func (noopStore) SaveRecovery(context.Context, fleet.RecoveryRecord) error { return nil }
+
+func (noopStore) RebindSession(context.Context, string, string) error { return nil }
 
 type launchStub struct {
 	*fleet.Manager

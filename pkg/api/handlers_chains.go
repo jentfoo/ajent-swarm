@@ -1,8 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
@@ -44,17 +42,6 @@ func writeChainFailure(w http.ResponseWriter, err error) {
 	}
 }
 
-// mintChainPending echoes the client's correlation or mints one, the same
-// contract submit follows so optimistic rows resolve by id.
-func mintChainPending(req chainRequest) string {
-	if req.PendingID != "" {
-		return req.PendingID
-	}
-	var b [8]byte
-	rand.Read(b[:]) // crypto/rand never fails, nothing sensible to answer anyway
-	return hex.EncodeToString(b[:])
-}
-
 // handleSessionChain queues one session behind another: an optional final
 // prompt runs on the path's session, its response rides the child's prompt.
 func (s *apiServer) handleSessionChain(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +59,7 @@ func (s *apiServer) handleSessionChain(w http.ResponseWriter, r *http.Request) {
 			ChildPrompt: req.ChildPrompt,
 			Command:     req.Command,
 			StopParent:  req.StopParent,
-			PendingID:   mintChainPending(req),
+			PendingID:   mintPendingID(req.PendingID),
 		})
 	if err != nil {
 		writeChainFailure(w, err)

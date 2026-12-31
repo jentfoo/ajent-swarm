@@ -310,6 +310,21 @@ func TestHub(t *testing.T) {
 			2*coalesceWindow, time.Millisecond)
 	})
 
+	t.Run("drop_notifies_once", func(t *testing.T) {
+		sub, _, _ := newTestSub(t, "s1")
+		calls := new(int)
+		sub.onDrop = func() { *calls++ }
+
+		// an overflow fires the drop, an abandoned seat afterwards stays quiet:
+		// the connection's fail-open path already owns the viewer
+		sub.mu.Lock()
+		sub.dropped = true
+		sub.mu.Unlock()
+		sub.fireDrop()
+		sub.abandon()
+		assert.Equal(t, 1, *calls)
+	})
+
 	t.Run("abandon_drops_after_close", func(t *testing.T) {
 		g := newGatedSub(t)
 

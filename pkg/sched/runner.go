@@ -130,8 +130,8 @@ func (s *Scheduler) execute(run store.Run, j store.Job) {
 			s.finish(run, j, store.RunSkipped, why)
 			return
 		}
-		if prompt != "" {
-			prompt = prependGateOutput(gate, code, out, prompt)
+		if prompt != "" { // the session sees what its gate printed before it starts
+			prompt = fleet.PreRunBlock(gate, fleet.CommandOutcome(code, err), out, prompt, triggerOutputMax)
 		}
 	}
 
@@ -152,7 +152,7 @@ func (s *Scheduler) execute(run store.Run, j store.Job) {
 		s.finish(run, j, store.RunFailed, err.Error())
 		return
 	}
-	s.runner.NoteRelease(fleet.ProviderOf(j.Model)) // the launched turn is provider activity until facts land
+	s.runner.NoteRelease(fleet.ProviderOf(j.Model)) // provider activity until the turn's facts land
 	run.SessionID = res.SessionID
 	run.Prompt = prompt // the gate's output rides the stored row too
 	if err := s.store.UpdateRun(s.ctx, run); err != nil {
@@ -449,13 +449,19 @@ func (w *watchState) applyInit(f fleet.InitFrame) {
 	w.seq = 0
 	w.degraded = false
 	w.dialogs = len(f.State.Interactions)
-	// fold in order: a late subscriber's landing lives only in the entry tail,
-	// and landing feeds idle below. Sticky: a short tail never un-commits it.
-	if slices.ContainsFunc(f.Entries, func(e ctl.Entry) bool { return landsEntry(e, w.pid) }) {
+	// fold in order: a late subscriber's landing lives only in the entry tail
+	// and landing feeds idle below, sticky so a short tail never un-commits it
+	if slices.ContainsFunc(f.Entries, func(e ctl.Entry) bool { return fleet.EntryLandedUnder(e, w.pid) }) {
 		w.landed = true
 	}
 	w.queued = slices.ContainsFunc(f.State.QueuedRows, func(r ctl.QueueRow) bool { return r.ID == w.pid })
 	w.idle = w.landed && f.State.Idle
+	// a rebuilt subscription after the reaper's frame: the init replays the
+	// process end, so conclude from it rather than wait for the frame that already went
+	if f.ExitCode != nil {
+		w.stopped, w.exited = true, true
+		w.exitNote = childExitNote(f.ExitCode, f.ExitNote)
+	}
 }
 
 // applyChild folds one swarm lifecycle transition. A redial greets held
@@ -471,26 +477,26 @@ func (w *watchState) applyChild(f fleet.ChildFrame, resync func()) {
 		}
 	case fleet.ChildExited:
 		w.stopped, w.exited = true, true
-		w.exitNote = childExitNote(f)
+		w.exitNote = childExitNote(f.ExitCode, f.Detail)
 	case fleet.ChildGone:
 		w.stopped = true
 	}
 }
 
-// childExitNote names why one child frame's exit was not clean, empty on a
-// clean end. The reaper's exit code is the process fact, negative on a
-// signal; the session's own announcement carries no code, so its non-empty
-// reason or a swarm-side note marks the failure instead.
-func childExitNote(f fleet.ChildFrame) string {
-	detail := strings.TrimSpace(f.Detail)
-	if f.ExitCode != nil {
-		if *f.ExitCode == 0 {
+// childExitNote names why one exit was not clean, empty on a clean end. The
+// reaper's exit code is the process fact, negative on a signal. The session's
+// own announcement carries no code, so its non-empty reason or a swarm-side
+// note marks the failure instead.
+func childExitNote(code *int, detail string) string {
+	detail = strings.TrimSpace(detail)
+	if code != nil {
+		if *code == 0 {
 			return "" // the process left cleanly, its note is the usual "exit status 0"
 		}
 		if detail != "" {
 			return detail
 		}
-		return fmt.Sprintf("exit code %d", *f.ExitCode)
+		return fmt.Sprintf("exit code %d", *code)
 	}
 	return detail
 }
@@ -506,7 +512,7 @@ func (w *watchState) applyEvent(ev ctl.Event, persist func(string)) outcome {
 	switch ev.Name {
 	case ctl.EventEntryAppend:
 		var d ctl.EntryData
-		if err := ev.Decode(&d); err == nil && landsEntry(d.Entry, w.pid) {
+		if err := ev.Decode(&d); err == nil && fleet.EntryLandedUnder(d.Entry, w.pid) {
 			w.landed = true
 		}
 
@@ -693,20 +699,6 @@ func (w *watchState) timeoutNote() string {
 	}
 }
 
-// landsEntry reports whether one committed entry is our prompt's landing.
-func landsEntry(e ctl.Entry, pid string) bool {
-	if e.Type != "message" || len(e.Data) == 0 {
-		return false
-	}
-	var data struct {
-		QueueIDs []string `json:"queueIds"`
-	}
-	if json.Unmarshal(e.Data, &data) != nil {
-		return false
-	}
-	return slices.Contains(data.QueueIDs, pid)
-}
-
 // orNone renders an empty free-form reason as a word instead of nothing.
 func orNone(s string) string {
 	if strings.TrimSpace(s) == "" {
@@ -724,7 +716,7 @@ func (s *Scheduler) finish(run store.Run, j store.Job, status string, note strin
 	fin := time.Now()
 	run.Status = status
 	run.FinishedAt = &fin
-	run.Error = clipRunes(note, maxRunError)
+	run.Error = fleet.ClipRunes(note, maxRunError)
 	if err := s.store.UpdateRun(s.ctx, run); err != nil {
 		s.log.Warn("run outcome not persisted", "run", run.ID, "err", err)
 	}
@@ -769,15 +761,17 @@ func (s *Scheduler) stopAfter(run store.Run) bool {
 }
 
 // runTriggerCommand executes one gate under sh -c with a bounded wait,
-// returning the head of its combined output and exit code; an interrupted
-// context or a spent bound reports the Go error instead. The bound tightens
-// to the run's remaining budget upstream. An empty dir inherits swarm's cwd.
+// returning the head of its combined output and exit code. An interrupted
+// context or a spent bound reports the Go error instead and kills the whole
+// process group. The bound tightens to the run's remaining budget upstream.
+// An empty dir inherits swarm's cwd.
 func runTriggerCommand(ctx context.Context, dir, command string,
 	bound time.Duration) (string, int, error) {
 	rctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 
 	cmd := exec.CommandContext(rctx, "sh", "-c", command)
+	configureTriggerCommand(cmd)
 	if dir != "" { // an optional/legacy empty workspace keeps the inherit
 		cmd.Dir = dir
 	}
@@ -792,6 +786,10 @@ func runTriggerCommand(ctx context.Context, dir, command string,
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			code = ee.ExitCode()
+		}
+		// a killed group reports the kill, the context says why it died
+		if ctxErr := rctx.Err(); ctxErr != nil && code < 0 {
+			err = ctxErr
 		}
 		return out.String(), code, err
 	}
@@ -817,35 +815,11 @@ func gatePassed(policy string, code int, err error) (bool, string) {
 			if err != nil {
 				msg = err.Error()
 			}
-			detail := orNone(strings.TrimSpace(clipRunes(msg, maxGateNote)))
+			detail := orNone(fleet.ClipRunes(msg, maxGateNote))
 			return false, fmt.Sprintf("skipped: trigger command exited %d (%s)", code, detail)
 		}
 		return true, ""
 	}
-}
-
-// prependGateOutput folds the gate's output ahead of the prompt, so the
-// session sees what its pre-run command printed before it starts.
-func prependGateOutput(command string, code int, out, prompt string) string {
-	outcome := "succeeded"
-	if code != 0 {
-		outcome = fmt.Sprintf("failed with exit %d", code)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Pre-run command `%s` %s; its output:\n\n", command, outcome)
-	b.WriteString(clipRunes(strings.TrimRight(out, "\n"), triggerOutputMax))
-	b.WriteString("\n\n---\n\n")
-	b.WriteString(prompt)
-	return b.String()
-}
-
-// clipRunes bounds s to at most n runes.
-func clipRunes(s string, n int) string {
-	runes := []rune(s)
-	if len(runes) <= n {
-		return s
-	}
-	return string(runes[:n])
 }
 
 // pendingID is the synthetic correlation every fire derives from its run id,

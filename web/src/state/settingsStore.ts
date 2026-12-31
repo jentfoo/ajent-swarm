@@ -72,13 +72,13 @@ function snapshot() {
 // The field a write reply settles.
 type WrittenField = 'autoGroup' | 'titleModel'
 
-// foldReply merges one full settings document into the cache. A field with a
-// write in flight keeps its optimistic value, that write's own reply settles
-// it. A read refreshes every free field. A write reply lands its own field
-// plus any value still unknown, one already answered keeps its value rather
-// than rolling back to the older snapshot the write raced. The load error
-// stands until every value is server-sourced, so a write after a failed read
-// cannot hide a value it never loaded.
+// foldReply merges one full settings document into the cache. A field with
+// a write in flight keeps its optimistic value until that write's own reply
+// settles it, and a read refreshes every free field. A write reply lands its
+// own field plus any value still unknown, so an answered value never rolls
+// back to the older snapshot the write raced. The load error stands until
+// every value is server-sourced: a write after a failed read must not hide
+// a value the read never loaded.
 function foldReply(s: CacheState, res: GlobalSettings, written?: WrittenField): CacheState {
   const next: CacheState = { ...s, loaded: true }
   const read = written === undefined

@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -20,83 +19,13 @@ import (
 	"github.com/jentfoo/ajent-swarm/pkg/testutil"
 )
 
-// apiChildStore adapts the store to fleet's ChildStore for the test harness.
-type apiChildStore struct{ st *store.Store }
-
-func (a apiChildStore) CreateChild(ctx context.Context, rec fleet.ChildRecord) (int64, error) {
-	return a.st.CreateChild(ctx, store.Child{
-		PID: rec.PID, SessionID: rec.SessionID, SessionName: rec.SessionName, Workspace: rec.Workspace,
-		Argv: rec.Argv, LogPath: rec.LogPath, StartedAt: rec.StartedAt, Origin: rec.Origin,
-		Oneshot: rec.Oneshot, LaunchMode: rec.LaunchMode, LaunchTarget: rec.LaunchTarget,
-		Model: rec.Model, CommandPrefix: rec.CommandPrefix,
-	})
-}
-
-func (a apiChildStore) CreateChildIfAbsent(ctx context.Context, rec fleet.ChildRecord) (int64, bool, error) {
-	_, err := a.st.CreateChild(ctx, store.Child{PID: rec.PID, StartedAt: rec.StartedAt})
-	return 0, false, err
-}
-
-func (a apiChildStore) UpdateChild(ctx context.Context, rec fleet.ChildRecord) error {
-	return a.st.UpdateChild(ctx, store.Child{
-		ID: rec.ID, SessionID: rec.SessionID, LogPath: rec.LogPath, ExitedAt: rec.ExitedAt,
-		ExitCode: rec.ExitCode, ExitNote: rec.ExitNote, LogTail: rec.LogTail, Oneshot: rec.Oneshot,
-	})
-}
-
-func (a apiChildStore) DeleteChild(ctx context.Context, id int64) error {
-	return a.st.DeleteChild(ctx, id)
-}
-
-func (a apiChildStore) Children(ctx context.Context) ([]fleet.ChildRecord, error) {
-	rows, err := a.st.Children(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]fleet.ChildRecord, 0, len(rows))
-	for _, ch := range rows {
-		out = append(out, fleet.ChildRecord{
-			ID: ch.ID, PID: ch.PID, SessionID: ch.SessionID, SessionName: ch.SessionName,
-			Workspace: ch.Workspace, Argv: ch.Argv, LogPath: ch.LogPath, StartedAt: ch.StartedAt,
-			ExitedAt: ch.ExitedAt, ExitCode: ch.ExitCode, ExitNote: ch.ExitNote, LogTail: ch.LogTail,
-			Origin: ch.Origin, Oneshot: ch.Oneshot, LaunchMode: ch.LaunchMode,
-			LaunchTarget: ch.LaunchTarget, Model: ch.Model, CommandPrefix: ch.CommandPrefix,
-		})
-	}
-	return out, nil
-}
-
-// apiRecoveryStore adapts the store to fleet's RecoveryStore.
-type apiRecoveryStore struct{ st *store.Store }
-
-func (a apiRecoveryStore) LoadRecovery(ctx context.Context) (fleet.RecoveryRecord, bool, error) {
-	rec, ok, err := a.st.LoadRecovery(ctx)
-	return fleet.RecoveryRecord{
-		State: rec.State, CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt,
-		ResolvedAt: rec.ResolvedAt, Payload: rec.Payload,
-	}, ok, err
-}
-
-func (a apiRecoveryStore) SaveRecovery(ctx context.Context, rec fleet.RecoveryRecord) error {
-	return a.st.SaveRecovery(ctx, store.Recovery{
-		State: rec.State, CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt,
-		ResolvedAt: rec.ResolvedAt, Payload: rec.Payload,
-	})
-}
-
-func (a apiRecoveryStore) RebindSession(ctx context.Context, oldID, newID string) error {
-	return a.st.RebindSession(ctx, oldID, newID)
-}
-
 // newRecoveryAPI builds a harness whose fleet adopts the store's child rows
 // at start, so a dead row seeds a pending recovery.
 func newRecoveryAPI(t *testing.T, seed func(ctx context.Context, st *store.Store)) *sessionHarness {
 	t.Helper()
 	testutil.IsolateHome(t)
 
-	st, err := store.Open(filepath.Join(t.TempDir(), store.FileName))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = st.Close() })
+	st := newTestStore(t)
 	if seed != nil {
 		seed(t.Context(), st)
 	}
@@ -106,12 +35,11 @@ func newRecoveryAPI(t *testing.T, seed func(ctx context.Context, st *store.Store
 	require.NoError(t, svc.EnsureUser(t.Context(), "jent"))
 
 	mgr := fleet.New(fleet.Options{
-		Log:           testLogger(),
-		PollInterval:  10 * time.Millisecond,
-		BackoffBase:   5 * time.Millisecond,
-		BackoffMax:    50 * time.Millisecond,
-		ChildStore:    apiChildStore{st: st},
-		RecoveryStore: apiRecoveryStore{st: st},
+		Log:          testLogger(),
+		PollInterval: 10 * time.Millisecond,
+		BackoffBase:  5 * time.Millisecond,
+		BackoffMax:   50 * time.Millisecond,
+		Store:        apiStore{st: st},
 	})
 	mgr.Start(t.Context())
 	t.Cleanup(mgr.Stop)

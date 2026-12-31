@@ -85,14 +85,14 @@ type digestFacts struct {
 	GroupName  string `json:"groupName,omitempty"`
 	GroupColor int    `json:"groupColor,omitempty"`
 
-	// Oneshot marks a one-shot (cli prompted) run.
+	// one-shot (cli prompted) run
 	Oneshot bool `json:"oneshot,omitempty"`
 }
 
 // busyAt reports the session's newest busy moment: now while a turn runs or a
 // tool call awaits its result, otherwise the last turn end. A dialog pauses
 // that work mid-flight for an answer, and long waits read as idle once the
-// pause itself ages past the gate window; until then the moment the dialog
+// pause itself ages past the gate window. Until then the moment the dialog
 // opened still counts as activity, so brief approvals never make an active
 // provider look quiet. A tool wait has nobody's answer to speed it up, so it
 // holds the gate however long it takes, unless the tool itself sits at a
@@ -214,11 +214,11 @@ type sessionActor struct {
 
 	mailbox chan actorMsg
 	hub     *hub
-	// status is read off the actor goroutine; every actor stores a status
-	// before it becomes reachable through the manager.
+	// status is read off the actor goroutine, every actor stores a status
+	// before it becomes reachable through the manager
 	status atomic.Pointer[Status]
-	// oneshot: seeded from the discovery record, confirmed from hello. Atomic
-	// for off-actor readers.
+	// oneshot: seeded from the discovery record, confirmed from hello, atomic
+	// for off-actor readers
 	oneshot atomic.Bool
 
 	done chan struct{}
@@ -240,14 +240,12 @@ type sessionActor struct {
 	recallIDs   map[string]int64
 	recallOrder []string
 
-	// set while a prompt submit landed upstream with the session's first prompt
-	// still unknown: its committed entry may land after a queued line, so no
-	// queued line may claim the title meanwhile
+	// set while a submit landed upstream with the first prompt still unknown: its committed
+	// entry may land after a queued line, so no queued line may claim the title
 	firstPromptSent bool
 
-	// prompts parked until the session's provider quiets down, plus the flush
-	// timer; a release or reconnect raises the busy floor: the turn a release
-	// starts is not observable yet and a drop may hide one entirely
+	// prompts parked until the provider quiets down, plus the flush timer. a release or reconnect
+	// raises the busy floor: the turn it starts is not observable yet and a drop may hide one
 	parked    []parkedSubmit
 	parkTimer *time.Timer
 	busyFloor time.Time
@@ -613,17 +611,27 @@ func (a *sessionActor) flushPending() {
 	a.pending = make(map[*subscription]struct{})
 }
 
-// buildInit encodes the subscribe answer from the reconciled view.
+// buildInit encodes the subscribe answer from the reconciled view. A reaped
+// process's exit rides along: the reaper published it once before this
+// subscriber attached, and a watcher rebuilding after a lost frame must still
+// conclude from the real end.
 func (a *sessionActor) buildInit() []byte {
 	entries, cursor := a.view.initTail()
-	return mustJSON(InitFrame{
+	init := InitFrame{
 		Type:      FrameInit,
 		SessionID: a.key.sessionID,
 		PID:       a.inst.PID,
 		State:     a.serveState(),
 		Entries:   entries,
 		Cursor:    cursor,
-	})
+	}
+	a.mgr.mu.Lock()
+	if cp := a.mgr.childBySession[a.key.sessionID]; cp != nil &&
+		!cp.rec.ExitedAt.IsZero() && cp.rec.spawned(a.inst.PID) {
+		init.ExitCode, init.ExitNote = cp.rec.ExitCode, cp.rec.ExitNote
+	}
+	a.mgr.mu.Unlock()
+	return mustJSON(init)
 }
 
 // handleTakeControl issues one force claim on user command, seat policy never

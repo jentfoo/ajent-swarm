@@ -8,7 +8,7 @@ import (
 )
 
 // OriginSwarm is the children-table origin recorded for swarm-spawned
-// processes; empty origins read as swarm, matching the column's legacy default.
+// processes. Empty origins read as swarm, matching the column's legacy default.
 const OriginSwarm = "swarm"
 
 // Child is one row of the children table: a tracked ajent process, either

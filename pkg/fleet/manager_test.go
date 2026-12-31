@@ -50,6 +50,12 @@ const (
 	testBackoffHi = 50 * time.Millisecond
 )
 
+// noLive and noSaved keep store-driven managers hermetic: discovery answers
+// nothing, so no real ajent home is read.
+func noLive() ([]ctl.Instance, error) { return nil, nil }
+
+func noSaved() ([]session.Listed, error) { return nil, nil }
+
 // newTestFleet starts a fast manager over an isolated home, discovery
 // injected so no environment is pinned. The home stays short: unix socket
 // paths cap at ~108 bytes, and t.TempDir names grow with the test name.
@@ -64,6 +70,7 @@ func newTestFleet(t *testing.T, owned func(inst ctl.Instance) bool) (*Manager, s
 		BackoffBase:   testBackoff,
 		BackoffMax:    testBackoffHi,
 		Owned:         owned,
+		Store:         newMemStore(),
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -72,14 +79,14 @@ func newTestFleet(t *testing.T, owned func(inst ctl.Instance) bool) (*Manager, s
 
 // externalFleet starts a manager over a stubbed discovery feed and a fake
 // child store. The watch idles: retention tests drive diff() by hand.
-func externalFleet(t *testing.T, cs *fakeChildStore, live func() ([]ctl.Instance, error)) *Manager {
+func externalFleet(t *testing.T, cs *memStore, live func() ([]ctl.Instance, error)) *Manager {
 	t.Helper()
 	m := New(Options{
 		Log:          testLogger(),
 		PollInterval: time.Hour,
 		BackoffBase:  testBackoff,
 		BackoffMax:   testBackoffHi,
-		ChildStore:   cs,
+		Store:        cs,
 		Discover:     live,
 	})
 	m.Start(t.Context())
@@ -306,7 +313,7 @@ func TestManager(t *testing.T) {
 		t.Parallel()
 		const sid = "01CLIONESHOT000000"
 		home := testutil.IsolateDir(t)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		// owned on purpose: the force claim would refuse, so a spawned one-shot
 		// must attach as an observer. The watch idles, diff runs by hand.
 		m := New(Options{
@@ -317,7 +324,7 @@ func TestManager(t *testing.T) {
 			BackoffBase:   testBackoff,
 			BackoffMax:    testBackoffHi,
 			Owned:         func(inst ctl.Instance) bool { return inst.SessionID == sid },
-			ChildStore:    cs,
+			Store:         cs,
 		})
 		m.Start(t.Context())
 		t.Cleanup(m.Stop)
@@ -564,7 +571,7 @@ func TestManager(t *testing.T) {
 		t.Parallel()
 		// a stopped actor stays routable until the manager clears its map and
 		// that window must read as an empty page, never a nil slice over HTTP
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		done := make(chan struct{})
 		close(done)
 		a := &sessionActor{done: done}
@@ -740,7 +747,7 @@ func TestManager(t *testing.T) {
 		t.Parallel()
 		t.Run("keeps_exited_pinned", func(t *testing.T) {
 			t.Parallel()
-			m := New(Options{Log: testLogger()})
+			m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 			now := time.Now()
 			for _, rec := range []ChildRecord{
 				exitedRec("01EXITMID0000000000", 4202, now.Add(-time.Minute)), // the newer exit
@@ -769,7 +776,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("lists_running_twins", func(t *testing.T) {
 			t.Parallel()
-			m := New(Options{Log: testLogger()})
+			m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 			// two processes serving one session: a resume of an already running run
 			for _, pid := range []int{4801, 4802} {
 				live := &sessionActor{}
@@ -791,7 +798,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("keeps_every_recent_exit", func(t *testing.T) {
 			t.Parallel()
-			m := New(Options{Log: testLogger()})
+			m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 			now := time.Now()
 			for i := range 6 {
 				rec := exitedRec(
@@ -806,7 +813,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("caps_old_exits_at_minimum", func(t *testing.T) {
 			t.Parallel()
-			m := New(Options{Log: testLogger()})
+			m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 			now := time.Now()
 			for i := range 6 {
 				rec := exitedRec(
@@ -824,7 +831,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("keeps_recent_beyond_minimum", func(t *testing.T) {
 			t.Parallel()
-			m := New(Options{Log: testLogger()})
+			m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 			now := time.Now()
 			for i := range 5 { // inside the window, newest first
 				rec := exitedRec(
@@ -846,7 +853,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("hides_replaced_exited_rows", func(t *testing.T) {
 			t.Parallel()
-			m := New(Options{Log: testLogger()})
+			m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 			now := time.Now()
 			old := &childProc{rec: exitedRec("01SESSIONREUSED0000", 4401, now.Add(-time.Hour))}
 			m.children[old.rec.PID] = old
@@ -865,7 +872,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("external_rows_read_as_external", func(t *testing.T) {
 			t.Parallel()
-			m := New(Options{Log: testLogger()})
+			m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 			now := time.Now()
 			m.externals[4601] = ChildRecord{
 				PID: 4601, SessionID: "01EXTENDED00000001", SessionName: "daily",
@@ -888,7 +895,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("live_row_ignores_stale_record", func(t *testing.T) {
 			t.Parallel()
-			m := New(Options{Log: testLogger()})
+			m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 			now := time.Now()
 			// an older instance's exited record beside its resumed replacement
 			m.children[4701] = &childProc{rec: ChildRecord{
@@ -931,7 +938,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("gains_row_at_first_sighting", func(t *testing.T) {
 			t.Parallel()
-			cs := newFakeChildStore()
+			cs := newMemStore()
 			live := true
 			m := externalFleet(t, cs, func() ([]ctl.Instance, error) {
 				if !live {
@@ -969,7 +976,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("reused_pid_retains_new_session", func(t *testing.T) {
 			t.Parallel()
-			cs := newFakeChildStore()
+			cs := newMemStore()
 			former := ctl.Instance{
 				SessionID:   "01PIDREUSEOLD000001",
 				SessionName: "daily-driver",
@@ -1019,7 +1026,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("exited_spawn_pid_still_retains", func(t *testing.T) {
 			t.Parallel()
-			cs := newFakeChildStore()
+			cs := newMemStore()
 			live := true
 			ext := ctl.Instance{
 				SessionID:   "01EXTAFTERSPAWN0001",
@@ -1074,7 +1081,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("drop_marks_the_row_exited", func(t *testing.T) {
 			t.Parallel()
-			cs := newFakeChildStore()
+			cs := newMemStore()
 			live := true
 			m := externalFleet(t, cs, func() ([]ctl.Instance, error) {
 				if !live {
@@ -1112,7 +1119,7 @@ func TestManager(t *testing.T) {
 				StartedAt: time.Now().Add(-time.Minute).UnixMilli(),
 				Token:     "token1234", Socket: stub.Path(),
 			}
-			cs := newFakeChildStore()
+			cs := newMemStore()
 			live := true
 			m := externalFleet(t, cs, func() ([]ctl.Instance, error) {
 				if !live {
@@ -1146,7 +1153,7 @@ func TestManager(t *testing.T) {
 				StartedAt: time.Now().Add(-time.Minute).UnixMilli(),
 				Token:     "token1234", Socket: stub.Path(),
 			}
-			cs := newFakeChildStore()
+			cs := newMemStore()
 			live := true
 			m := externalFleet(t, cs, func() ([]ctl.Instance, error) {
 				if !live {
@@ -1175,7 +1182,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("running_external_survives_restart", func(t *testing.T) {
 			t.Parallel()
-			cs := newFakeChildStore()
+			cs := newMemStore()
 			live := func() ([]ctl.Instance, error) { return []ctl.Instance{inst}, nil }
 
 			first := externalFleet(t, cs, live)
@@ -1201,7 +1208,7 @@ func TestManager(t *testing.T) {
 
 		t.Run("shutdown_pass_skips_marking", func(t *testing.T) {
 			t.Parallel()
-			cs := newFakeChildStore()
+			cs := newMemStore()
 			live := true
 			m := externalFleet(t, cs, func() ([]ctl.Instance, error) {
 				if !live {
@@ -1231,7 +1238,7 @@ func TestAttachAdopted(t *testing.T) {
 
 	t.Run("queues_the_mailbox_send", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		sub := rawSub(t, m, "01ADOPTDROP00000000", func() {})
 
 		a := &sessionActor{mailbox: make(chan actorMsg, 1)}
@@ -1249,7 +1256,7 @@ func TestAttachAdopted(t *testing.T) {
 
 	t.Run("refused_send_drops_fail_open", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		dropped := new(bool)
 		sub := rawSub(t, m, "01ADOPTDROP00000000", func() { *dropped = true })
 
@@ -1282,7 +1289,7 @@ func TestAdoptLocked(t *testing.T) {
 
 	t.Run("claims_and_rehosts", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		sub := rawSub(t, m, id, func() {})
 		require.False(t, sub.retire()) // the orphaning pass retired it
 
@@ -1297,7 +1304,7 @@ func TestAdoptLocked(t *testing.T) {
 
 	t.Run("skips_unregistered", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		sub := rawSub(t, m, id, func() {})
 		m.forget(sub) // unsubscribed since the pass began
 
@@ -1310,7 +1317,7 @@ func TestAdoptLocked(t *testing.T) {
 
 	t.Run("skips_already_hosted", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		sub := rawSub(t, m, id, func() {})
 		other := actorKey{sessionID: sub.sessionID, token: "other"}
 		m.mu.Lock()
@@ -1337,8 +1344,7 @@ func TestExternalWorkspaceGroup(t *testing.T) {
 		PollInterval:  testPoll,
 		BackoffBase:   testBackoff,
 		BackoffMax:    testBackoffHi,
-		ChildStore:    newFakeChildStore(),
-		GroupStore:    newMemGroupStore(),
+		Store:         newMemStore(),
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -1391,8 +1397,7 @@ func TestExternalGroupNotice(t *testing.T) {
 		PollInterval:  testPoll,
 		BackoffBase:   testBackoff,
 		BackoffMax:    testBackoffHi,
-		ChildStore:    newFakeChildStore(),
-		GroupStore:    newMemGroupStore(),
+		Store:         newMemStore(),
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -1446,7 +1451,7 @@ func TestExternalGroupNotice(t *testing.T) {
 
 	chainStubWorkspace(t, m, home, "01NOTICEMATE00000A", dir)
 
-	// the first sighting opens a group and broadcasts it; this pass races the
+	// the first sighting opens a group and broadcasts it, this pass races the
 	// watch loop on who retains the external, so wait for whichever delivers
 	adoptExt(t, "01NOTICEEXT000001", dir, os.Getppid())
 	require.Eventually(t, func() bool { return len(snapshot()) == 1 }, 2*time.Second, testPoll)
@@ -1457,9 +1462,9 @@ func TestExternalGroupNotice(t *testing.T) {
 	assert.Equal(t, launchGroupCreated, snap[0].Group.Action)
 	assert.Equal(t, 2, snap[0].Group.Members)
 
-	// a sighting that groups nothing stays silent: no mates in its directory.
-	// The fresh pid and empty workspace keep the grouping rules decisive; the
-	// first external's recorded one would skip retention before they run.
+	// a sighting that groups nothing stays silent: no mates in its directory,
+	// the fresh pid and empty workspace keep the grouping rules decisive, the
+	// first external's recorded one would skip retention before they run
 	other := t.TempDir()
 	reset()
 	adoptExt(t, "01NOTICEALONE00002", other, os.Getpid()+os.Getppid())
@@ -1497,7 +1502,7 @@ func TestProviderBusyAt(t *testing.T) {
 	t.Run("aged_turn_end_reported", func(t *testing.T) {
 		t.Parallel()
 		// a serving session's last turn end is reported however old it is
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		now := time.Now()
 		actor(m, "anthropic/claude", now.Add(-time.Hour).UnixMilli(), false)
 		busy := m.ProviderBusyAt("anthropic")
@@ -1507,14 +1512,14 @@ func TestProviderBusyAt(t *testing.T) {
 
 	t.Run("running_actor_busy_now", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		actor(m, "anthropic/claude", time.Now().Add(-time.Hour).UnixMilli(), true)
 		assert.WithinDuration(t, time.Now(), m.ProviderBusyAt("anthropic"), time.Second)
 	})
 
 	t.Run("other_provider_not_held", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		actor(m, "openai/gpt", time.Now().UnixMilli(), true)
 		assert.True(t, m.ProviderBusyAt("anthropic").IsZero())
 	})
@@ -1522,7 +1527,7 @@ func TestProviderBusyAt(t *testing.T) {
 	t.Run("unknown_model_holds_every_provider", func(t *testing.T) {
 		t.Parallel()
 		// a session with no known model could belong to any provider
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		actor(m, "", time.Now().UnixMilli(), true)
 		assert.WithinDuration(t, time.Now(), m.ProviderBusyAt("anthropic"), time.Second)
 		assert.WithinDuration(t, time.Now(), m.ProviderBusyAt("openai"), time.Second)
@@ -1531,7 +1536,7 @@ func TestProviderBusyAt(t *testing.T) {
 	t.Run("empty_provider_waits_for_all", func(t *testing.T) {
 		t.Parallel()
 		// an unattributed flusher has no facts of its own to gate on
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		actor(m, "openai/gpt", time.Now().UnixMilli(), true)
 		assert.WithinDuration(t, time.Now(), m.ProviderBusyAt(""), time.Second)
 	})
@@ -1541,7 +1546,7 @@ func TestProviderBusyAt(t *testing.T) {
 		// a turn paused at a dialog was demonstrably active when the dialog
 		// opened, so brief approvals never make an active provider look quiet;
 		// a first turn with no turn end yet holds too instead of reading zero
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		opened := time.Now().Add(-30 * time.Second)
 		live := actor(m, "anthropic/claude", 0, true)
 		live.status.Store(&Status{
@@ -1558,7 +1563,7 @@ func TestProviderBusyAt(t *testing.T) {
 		t.Parallel()
 		// an open interaction is idle once its own wait ages past the window:
 		// the busy moment pins to when the dialog opened, never to now
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		opened := time.Now().Add(-time.Hour)
 		live := actor(m, "anthropic/claude", time.Now().Add(-2*time.Hour).UnixMilli(), true)
 		live.status.Store(&Status{
@@ -1574,7 +1579,7 @@ func TestProviderBusyAt(t *testing.T) {
 	t.Run("idle_with_open_dialog", func(t *testing.T) {
 		t.Parallel()
 		// no turn runs behind the dialog: the aged turn end still bounds idle
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		ended := time.Now().Add(-time.Hour)
 		live := actor(m, "anthropic/claude", ended.UnixMilli(), false)
 		live.status.Store(&Status{
@@ -1591,7 +1596,7 @@ func TestProviderBusyAt(t *testing.T) {
 		t.Parallel()
 		// a tool call awaiting its result is work: the gate holds however long
 		// the wait takes, with no turn and no dialog to vouch for it
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		ended := time.Now().Add(-time.Hour)
 		live := actor(m, "anthropic/claude", ended.UnixMilli(), false)
 		live.status.Store(&Status{
@@ -1608,7 +1613,7 @@ func TestProviderBusyAt(t *testing.T) {
 		t.Parallel()
 		// a tool paused at its dialog waits on its human: the dialog's own open
 		// moment anchors the wait and ages past the window like any other
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		opened := time.Now().Add(-time.Hour)
 		live := actor(m, "anthropic/claude", 0, false)
 		live.status.Store(&Status{
@@ -1623,7 +1628,7 @@ func TestProviderBusyAt(t *testing.T) {
 
 	t.Run("exited_actor_never_busy", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		live := actor(m, "anthropic/claude", time.Now().Add(-time.Hour).UnixMilli(), true)
 		live.status.Store(&Status{
 			digestFacts: digestFacts{SessionID: live.key.sessionID, Running: true},
@@ -1636,7 +1641,7 @@ func TestProviderBusyAt(t *testing.T) {
 
 	t.Run("release_scopes_to_provider", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		m.NoteRelease("openai") // an unattributed turn there holds only openai
 
 		assert.WithinDuration(t, time.Now(), m.ProviderBusyAt("openai"), time.Second)
@@ -1646,7 +1651,7 @@ func TestProviderBusyAt(t *testing.T) {
 
 	t.Run("unattributed_release_holds_every_provider", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		m.NoteRelease("") // a launch with no model could land anywhere
 
 		assert.WithinDuration(t, time.Now(), m.ProviderBusyAt("anthropic"), time.Second)
@@ -1655,7 +1660,7 @@ func TestProviderBusyAt(t *testing.T) {
 
 	t.Run("claim_blocks_until_window_ages_out", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		require.True(t, m.ClaimRelease("anthropic", time.Hour))
 		assert.False(t, m.ClaimRelease("anthropic", time.Hour)) // one point per window
 		assert.True(t, m.ClaimRelease("openai", time.Hour))     // other providers run on

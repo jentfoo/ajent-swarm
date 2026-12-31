@@ -663,3 +663,18 @@ describe('rail selection styles', () => {
     }
   })
 })
+
+describe('theme menu minimum width', () => {
+  it('lets each menu minimum yield to the viewport cap', () => {
+    // MenuPopover caps maxWidth to the usable viewport, a fixed stylesheet
+    // minimum would beat that cap on a narrow viewport and push the layer
+    // offscreen again
+    for (const selector of ['.menu', '.tile-menu']) {
+      const rule = bareCss.match(new RegExp(`${selector.replaceAll('.', '\\.')} \\{([^}]*)\\}`))
+      expect(rule).not.toBeNull()
+      const minWidth = rule![1].match(/min-width: ([^;]+);/)
+      expect(minWidth).not.toBeNull()
+      expect(minWidth![1]).toContain('var(--menu-viewport-width')
+    }
+  })
+})

@@ -54,7 +54,7 @@ func (s *Store) SaveRecovery(ctx context.Context, rec Recovery) error {
 // RebindSession moves every session-keyed reference from oldID onto newID in
 // one transaction, so a session recreated under a new id keeps its chains,
 // group, parks, title and acknowledgments. Resume-mode jobs follow by id and
-// by transcript path, so their next fire reaches the recreated session; jobs
+// by transcript path, so their next fire reaches the recreated session. Jobs
 // targeting a name stay put, a named session recreates under that name. The
 // rebind itself is recorded, so run history links follow the successor. Child
 // and run rows keep the old id as history. Rows already keyed by newID give
@@ -77,16 +77,17 @@ func (s *Store) RebindSession(ctx context.Context, oldID, newID string) error {
 	}{
 		{what: "chains parent", q: `UPDATE chains SET parent_id = ? WHERE parent_id = ?`},
 		{what: "chains child", q: `UPDATE chains SET child_id = ? WHERE child_id = ?`},
-		// a membership on the new id gives way even when the old id carried none
+		// a membership on the new id gives way even when the old id carried none,
+		// then the old id's membership moves onto it
 		{what: "group member giving way", q: `DELETE FROM session_group_members
             WHERE session_id = ?`, args: []any{newID}},
-		{what: "group members", q: `UPDATE OR REPLACE session_group_members SET session_id = ?
+		{what: "group members", q: `UPDATE session_group_members SET session_id = ?
             WHERE session_id = ?`},
 		{what: "parks", q: `UPDATE parked SET session_id = ? WHERE session_id = ?`},
 		{what: "turn acks", q: `UPDATE OR REPLACE attention_turn_acks SET session_id = ?
             WHERE session_id = ?`},
 		// a resume target is the session id or ajent's transcript path ending
-		// in it; a session-mode target names a session and never moves
+		// in it, a session-mode target names a session and never moves
 		{what: "jobs resume target", q: `UPDATE jobs SET session_target = ?
             WHERE spawn_mode = 'resume' AND (session_target = ?
                 OR session_target LIKE '%/' || ? || '.jsonl')`,

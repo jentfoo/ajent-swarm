@@ -40,6 +40,7 @@ func newLaunchAPI(t *testing.T) (*httptest.Server, *http.Client, string) {
 		Log:          testLogger(),
 		PollInterval: 10 * time.Millisecond,
 		Discover:     func() ([]ctl.Instance, error) { return nil, nil },
+		Store:        apiStore{st: st},
 	})
 	mgr.Start(t.Context())
 	t.Cleanup(mgr.Stop)

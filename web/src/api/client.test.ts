@@ -100,6 +100,13 @@ describe('request', () => {
     const err = await request('/api/x').catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect(err).toMatchObject({ status: 200, code: 'bad_response' })
+
+    // postForm funnels through the same unwrap
+    fetchMock.mockResolvedValueOnce(streamFailureResponse(200))
+    const formErr = await postForm('/api/sessions/x/attachments', new FormData()).catch(
+      (e: unknown) => e,
+    )
+    expect(formErr).toMatchObject({ status: 200, code: 'bad_response' })
   })
 
   it('wraps a failed body stream on an error response', async () => {
@@ -113,15 +120,6 @@ describe('request', () => {
     fetchMock.mockResolvedValueOnce(streamFailureResponse(429, { 'Retry-After': '30' }))
     const err = await request('/api/auth/login', { method: 'POST' }).catch((e: unknown) => e)
     expect(err).toMatchObject({ status: 429, code: 'bad_response', retryAfter: 30 })
-  })
-
-  it('wraps a failed body stream on postForm', async () => {
-    fetchMock.mockResolvedValueOnce(streamFailureResponse(200))
-    const err = await postForm('/api/sessions/x/attachments', new FormData()).catch(
-      (e: unknown) => e,
-    )
-    expect(err).toBeInstanceOf(ApiError)
-    expect(err).toMatchObject({ status: 200, code: 'bad_response' })
   })
 
   it('propagates an aborted body read as AbortError', async () => {

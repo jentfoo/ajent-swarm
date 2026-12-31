@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -60,24 +59,14 @@ func (s *apiServer) handleSettingsSet(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, codeInvalidRequest, "titleModel is too long")
 			return
 		}
-		switch err := s.fleet.SetTitleModel(r.Context(), model); {
-		case err == nil:
-		case errors.Is(err, fleet.ErrNoSettingStore):
-			writeError(w, http.StatusInternalServerError, codeInternalError, err.Error())
-			return
-		default:
+		if err := s.fleet.SetTitleModel(r.Context(), model); err != nil {
 			writeError(w, http.StatusInternalServerError, codeInternalError,
 				"writing the setting failed")
 			return
 		}
 	}
 	if req.AutoGroup != nil {
-		switch err := s.fleet.SetAutoGroupLaunches(r.Context(), *req.AutoGroup); {
-		case err == nil:
-		case errors.Is(err, fleet.ErrNoSettingStore):
-			writeError(w, http.StatusInternalServerError, codeInternalError, err.Error())
-			return
-		default:
+		if err := s.fleet.SetAutoGroupLaunches(r.Context(), *req.AutoGroup); err != nil {
 			writeError(w, http.StatusInternalServerError, codeInternalError,
 				"writing the setting failed")
 			return

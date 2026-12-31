@@ -3,7 +3,6 @@ package fleet
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -22,10 +21,6 @@ const SettingKeyAutoGroup = "auto_group"
 // SettingKeyAutoGroupPaused stores the directories whose auto group the user
 // dissolved, as a JSON array of cleaned paths. A missing key reads as none.
 const SettingKeyAutoGroupPaused = "auto_group_paused"
-
-// ErrNoSettingStore reports a settings write against a manager started
-// without a store, which cannot remember anything across restarts.
-var ErrNoSettingStore = errors.New("no swarm settings store configured")
 
 // SettingsStore persists swarm-level key/value settings in swarm's own
 // database, so a configured titling model survives restarts. A missing key
@@ -47,21 +42,21 @@ func (m *Manager) loadSettings(ctx context.Context) {
 	wctx, cancel := context.WithTimeout(ctx, storeWriteWait)
 	defer cancel()
 
-	if model, err := m.settingStore.Setting(wctx, SettingKeyTitleModel); err != nil {
+	if model, err := m.store.Setting(wctx, SettingKeyTitleModel); err != nil {
 		m.log.Warn("reading swarm settings failed", "key", SettingKeyTitleModel, "err", err)
 	} else {
 		m.mu.Lock()
 		m.titleModel = strings.TrimSpace(model)
 		m.mu.Unlock()
 	}
-	if auto, err := m.settingStore.Setting(wctx, SettingKeyAutoGroup); err != nil {
+	if auto, err := m.store.Setting(wctx, SettingKeyAutoGroup); err != nil {
 		m.log.Warn("reading swarm settings failed", "key", SettingKeyAutoGroup, "err", err)
 	} else {
 		m.mu.Lock()
 		m.autoGroup = auto != "0" // a missing row reads as on, the default
 		m.mu.Unlock()
 	}
-	raw, err := m.settingStore.Setting(wctx, SettingKeyAutoGroupPaused)
+	raw, err := m.store.Setting(wctx, SettingKeyAutoGroupPaused)
 	if err != nil {
 		m.log.Warn("reading swarm settings failed", "key", SettingKeyAutoGroupPaused, "err", err)
 		return
@@ -95,10 +90,6 @@ func (m *Manager) TitleModel() string {
 // write outlives a canceled ctx, so a caller must only reach it for a change
 // meant to stand, never on a failure the cancellation itself caused.
 func (m *Manager) SetTitleModel(ctx context.Context, model string) error {
-	if m.settingStore == nil {
-		return ErrNoSettingStore
-	}
-
 	model = strings.TrimSpace(model)
 	// the write-through is serialized end to end: two setters may queue here,
 	// but neither can update the cache before its own store row landed
@@ -107,7 +98,7 @@ func (m *Manager) SetTitleModel(ctx context.Context, model string) error {
 
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeWriteWait)
 	defer cancel()
-	if err := m.settingStore.SetSetting(wctx, SettingKeyTitleModel, model); err != nil {
+	if err := m.store.SetSetting(wctx, SettingKeyTitleModel, model); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -129,10 +120,6 @@ func (m *Manager) AutoGroupLaunches() bool {
 // The reset fails unless the cleared pause set landed in the store too, so a
 // restart cannot resurrect a directory the operator cleared.
 func (m *Manager) SetAutoGroupLaunches(ctx context.Context, on bool) error {
-	if m.settingStore == nil {
-		return ErrNoSettingStore
-	}
-
 	value := "1"
 	if !on {
 		value = "0"
@@ -143,7 +130,7 @@ func (m *Manager) SetAutoGroupLaunches(ctx context.Context, on bool) error {
 
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeWriteWait)
 	defer cancel()
-	if err := m.settingStore.SetSetting(wctx, SettingKeyAutoGroup, value); err != nil {
+	if err := m.store.SetSetting(wctx, SettingKeyAutoGroup, value); err != nil {
 		return err
 	}
 
@@ -196,9 +183,6 @@ func (m *Manager) ResumeAutoGroup(sessionID, workspace string) *LaunchGroup {
 func (m *Manager) persistAutoGroupPausedLocked(
 	ctx context.Context, paused map[string]struct{},
 ) error {
-	if m.settingStore == nil {
-		return nil
-	}
 	paths := slices.Sorted(maps.Keys(paused))
 	if paths == nil {
 		paths = []string{} // an empty set persists as [], never null
@@ -210,7 +194,7 @@ func (m *Manager) persistAutoGroupPausedLocked(
 	}
 	wctx, cancel := context.WithTimeout(ctx, storeWriteWait)
 	defer cancel()
-	if err := m.settingStore.SetSetting(wctx, SettingKeyAutoGroupPaused, string(raw)); err != nil {
+	if err := m.store.SetSetting(wctx, SettingKeyAutoGroupPaused, string(raw)); err != nil {
 		m.log.Warn("writing paused directories failed", "err", err)
 		return err
 	}

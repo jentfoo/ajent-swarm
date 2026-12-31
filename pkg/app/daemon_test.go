@@ -79,10 +79,10 @@ func TestDaemon(t *testing.T) {
 			pid := entry.pid
 			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGTERM) })
 
-			// the child applied the handed-off value: it now logs in over HTTP.
+			// the child applied the handed-off value, it now logs in over HTTP.
 			// The unset itself cannot be observed here: /proc/<pid>/environ is an
 			// exec-time snapshot, so consumption stays a unit-level guarantee
-			// (resolveLoginPassword unsets before either flow answers).
+			// resolveLoginPassword unsets before either flow answers
 			u, err := user.Current()
 			require.NoError(t, err)
 			body, err := json.Marshal(map[string]string{"username": u.Username, "password": loginPW})
@@ -299,7 +299,7 @@ func TestDaemon(t *testing.T) {
 			stopDaemon(t)
 			// the turn ended while the service was down: the snapshot no longer
 			// holds a running turn, the restored chain delivers once the parent
-			// is free; no final prompt means the bare child prompt, no response
+			// is free, no final prompt means the bare child prompt, no response
 			parent.SetSnapshot(ctl.State{
 				Session: ctl.Session{ID: parent.SessionID()}, Head: "01A1", Idle: true})
 			startDaemon(t)

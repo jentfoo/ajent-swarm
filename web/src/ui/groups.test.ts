@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { groupLabel, groupsIn, inGroup } from './groups'
+import { groupLabel, groupsIn } from './groups'
 
 describe('groupsIn', () => {
   it('lists each group once with its first hue and member count', () => {
@@ -36,15 +36,6 @@ describe('groupsIn', () => {
 
   it('skips ungrouped rows', () => {
     expect(groupsIn([{}, { groupId: undefined }])).toEqual([])
-  })
-})
-
-describe('inGroup', () => {
-  it('matches the group id, undefined standing for ungrouped', () => {
-    expect(inGroup({ groupId: 'grp_1' }, { groupId: 'grp_1' })).toBe(true)
-    expect(inGroup({ groupId: 'grp_2' }, { groupId: 'grp_1' })).toBe(false)
-    expect(inGroup({}, { groupId: undefined })).toBe(true)
-    expect(inGroup({ groupId: 'grp_1' }, { groupId: undefined })).toBe(false)
   })
 })
 

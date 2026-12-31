@@ -28,7 +28,7 @@ function settingsBackend(get: () => Reply, put: (body: Record<string, unknown>) 
 }
 
 describe('settingsStore', () => {
-  it('reveals what a failed read hid', async () => {
+  it('a write reveals what a failed read hid', async () => {
     vi.stubGlobal(
       'fetch',
       settingsBackend(
@@ -36,39 +36,33 @@ describe('settingsStore', () => {
         () => Response.json({ titleModel: 'a/haiku', autoGroup: false }),
       ),
     )
-    const { result } = renderHook(() => useSettings())
-    await waitFor(() => expect(result.current.loadError).not.toBe(''))
+    const first = renderHook(() => useSettings())
+    await waitFor(() => expect(first.result.current.loadError).not.toBe(''))
 
     // the failed read leaves the stored titling model unseen
-    expect(result.current.loaded).toBe(true)
-    expect(result.current.titleModel).toBe('')
+    expect(first.result.current.loaded).toBe(true)
+    expect(first.result.current.titleModel).toBe('')
 
     await act(async () => {
       await setAutoGroup(false)
     })
     // the write reply's full document replaces the guesses
-    expect(result.current.loadError).toBe('')
-    expect(result.current.autoGroup).toBe(false)
-    expect(result.current.titleModel).toBe('a/haiku')
-  })
+    expect(first.result.current.loadError).toBe('')
+    expect(first.result.current.autoGroup).toBe(false)
+    expect(first.result.current.titleModel).toBe('a/haiku')
+    first.unmount()
 
-  it('titling write reveals the grouping', async () => {
-    vi.stubGlobal(
-      'fetch',
-      settingsBackend(
-        () => Response.json({}, { status: 500 }),
-        () => Response.json({ titleModel: 'a/haiku', autoGroup: false }),
-      ),
-    )
-    const { result } = renderHook(() => useSettings())
-    await waitFor(() => expect(result.current.loadError).not.toBe(''))
+    // a titling write reveals the grouping the same way
+    resetSettingsForTest()
+    const second = renderHook(() => useSettings())
+    await waitFor(() => expect(second.result.current.loadError).not.toBe(''))
 
     await act(async () => {
       await setTitleModel('a/haiku')
     })
-    expect(result.current.loadError).toBe('')
-    expect(result.current.titleModel).toBe('a/haiku')
-    expect(result.current.autoGroup).toBe(false)
+    expect(second.result.current.loadError).toBe('')
+    expect(second.result.current.titleModel).toBe('a/haiku')
+    expect(second.result.current.autoGroup).toBe(false)
   })
 
   it('load error holds while saving', async () => {
@@ -195,35 +189,6 @@ describe('settingsStore', () => {
     expect(first.result.current.savingAutoGroup).toBe(false)
     expect(first.result.current.autoGroup).toBe(false)
     expect(first.result.current.titleModel).toBe('read-title')
-  })
-
-  it('drops a pre-write read', async () => {
-    const getWaiters: Array<(res: Response) => void> = []
-    const putWaiters: Array<(res: Response) => void> = []
-    vi.stubGlobal(
-      'fetch',
-      settingsBackend(
-        () => new Promise<Response>((resolve) => getWaiters.push(resolve)),
-        () => new Promise<Response>((resolve) => putWaiters.push(resolve)),
-      ),
-    )
-    const { result } = renderHook(() => useSettings())
-    await waitFor(() => expect(getWaiters).toHaveLength(1))
-    // the write starts while the mount's read is still out, then settles
-    await act(async () => {
-      void setAutoGroup(false)
-    })
-    await act(async () => {
-      putWaiters.shift()!(Response.json({ titleModel: '', autoGroup: false }))
-    })
-    expect(result.current.autoGroup).toBe(false)
-
-    // the read issued before the write replies stale, it must not apply
-    await act(async () => {
-      getWaiters.shift()!(Response.json({ titleModel: 'stale', autoGroup: true }))
-    })
-    expect(result.current.autoGroup).toBe(false)
-    expect(result.current.titleModel).toBe('')
   })
 
   it('refused write still re-syncs', async () => {

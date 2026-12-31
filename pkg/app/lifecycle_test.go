@@ -3,10 +3,12 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -74,6 +76,9 @@ func TestStatus(t *testing.T) {
 	})
 
 	t.Run("legacy_pidfile_reports_stopped", func(t *testing.T) {
+		if !procIdentitySupported {
+			t.Skip("pid-only files are the only identity here")
+		}
 		// a pid-only file cannot be verified: even naming this very process
 		// must not read as the service running
 		pidPath := filepath.Join(t.TempDir(), pidFileName)
@@ -125,9 +130,17 @@ func TestStop(t *testing.T) {
 	})
 
 	t.Run("stopped_process_escalates_to_kill", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("only /proc shows a stop taking effect")
+		}
 		cmd := startSleeper(t)
-		// a stopped process never acts on SIGTERM, forcing the SIGKILL path
+		// a stopped process never acts on SIGTERM, forcing the SIGKILL path,
+		// Kill returns once the signal is queued, not once the kernel stopped
+		// the thread: a SIGTERM landing before the stop takes effect kills it
+		// outright, so the state is observed first
 		require.NoError(t, syscall.Kill(cmd.Process.Pid, syscall.SIGSTOP))
+		require.Eventually(t, func() bool { return processStopped(cmd.Process.Pid) },
+			2*time.Second, 5*time.Millisecond, "SIGSTOP never took effect")
 
 		hastenStop(t, 200*time.Millisecond)
 		pidPath := writeSleeperPidfile(t, cmd)
@@ -168,6 +181,9 @@ func TestStop(t *testing.T) {
 	})
 
 	t.Run("legacy_pidfile_not_signaled", func(t *testing.T) {
+		if !procIdentitySupported {
+			t.Skip("pid-only files are the only identity here")
+		}
 		// a pid-only file cannot be verified: even naming this very process
 		// must not end in a signal
 		pidPath := filepath.Join(t.TempDir(), pidFileName)
@@ -189,14 +205,18 @@ func hastenStop(t *testing.T, termWait time.Duration) {
 	t.Cleanup(func() { stopTermWait, stopPoll = prevTerm, prevPoll })
 }
 
-// writeSleeperPidfile records cmd's pid and identity at a temp path.
+// writeSleeperPidfile records cmd's pid and identity at a temp path, pid
+// only where the platform records no identity.
 func writeSleeperPidfile(t *testing.T, cmd *exec.Cmd) string {
 	t.Helper()
-	identity, err := processIdentity(cmd.Process.Pid)
-	require.NoError(t, err)
+	content := strconv.Itoa(cmd.Process.Pid)
+	if identity, err := processIdentity(cmd.Process.Pid); err == nil {
+		content += " " + identity
+	} else if procIdentitySupported {
+		require.NoError(t, err)
+	}
 	pidPath := filepath.Join(t.TempDir(), pidFileName)
-	require.NoError(t, os.WriteFile(pidPath,
-		[]byte(strconv.Itoa(cmd.Process.Pid)+" "+identity), 0o600))
+	require.NoError(t, os.WriteFile(pidPath, []byte(content), 0o600))
 	return pidPath
 }
 
@@ -215,6 +235,23 @@ func startSleeper(t *testing.T) *exec.Cmd {
 		<-waited
 	})
 	return cmd
+}
+
+// processStopped reports whether /proc shows pid in the stopped state, the
+// point past which a pending SIGTERM can no longer reach it. False off Linux
+// and for a gone pid.
+func processStopped(pid int) bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return false
+	}
+	// comm can hold spaces and parentheses, the state field follows its close
+	i := bytes.LastIndexByte(data, ')')
+	fields := strings.Fields(string(data)[i+1:])
+	return i >= 0 && len(fields) > 0 && fields[0] == "T"
 }
 
 // unlikelyFreePID picks a pid very unlikely to exist, raised past any wrapped

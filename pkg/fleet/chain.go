@@ -61,7 +61,7 @@ const (
 
 // Chain command bounds. The optional command runs through sh -c in the
 // child's workspace with a bounded wait, its output folded ahead of the
-// child line in the jobs' pre-run format; a failure never vetoes the
+// child line in the jobs' pre-run format. A failure never vetoes the
 // delivery. Mirrors pkg/sched's trigger gate, keep in step.
 const (
 	chainCommandMax       = 2000            // mirrors the job command bound
@@ -83,7 +83,7 @@ var (
 )
 
 // ChainStore persists the chain registry, so chains survive service
-// restarts and re-arm their pumps. nil keeps chains ephemeral.
+// restarts and re-arm their pumps.
 type ChainStore interface {
 	// SaveChain upserts one chain row by id.
 	SaveChain(ctx context.Context, ch Chain) error
@@ -111,7 +111,7 @@ type Chain struct {
 	// Composed is the child line collected at handoff, kept so a delivery
 	// completes without its parent. FinalAttempt numbers the final prompt's
 	// attempts from one, so a prompt that runs again never rebinds the entry
-	// of an earlier attempt. Neither rides the wire; a zero FinalAttempt is a
+	// of an earlier attempt. Neither rides the wire. A zero FinalAttempt is a
 	// row from before attempts were counted and reads as the first one.
 	Composed     string `json:"-"`
 	FinalAttempt int    `json:"-"`
@@ -265,11 +265,11 @@ func (m *Manager) CreateChain(ctx context.Context, parent, child string, p Chain
 	m.armChainLocked(m.ctx, run)
 	m.mu.Unlock()
 
-	// the chain's link joins or opens a session group; a group write failure
+	// the chain's link joins or opens a session group, a group write failure
 	// only logs, delivery matters more than the color
 	m.inheritChainGroup(parent, child)
 
-	// the queued child names from its start prompt at once, not at handoff; the
+	// the queued child names from its start prompt at once, not at handoff, the
 	// namer itself defers to a stored title, and the actor's gate keeps a first
 	// prompt the child already has ahead of the queued line
 	m.nameQueuedPrompt(child, created.ChildPrompt)
@@ -311,10 +311,8 @@ func (m *Manager) pruneChainsLocked() {
 			continue
 		}
 		delete(m.chains, id)
-		if m.chainStore != nil {
-			if err := m.chainStore.DeleteChain(m.storeCtx, id); err != nil {
-				m.log.Warn("chain row not deleted", "chain", id, "err", err)
-			}
+		if err := m.store.DeleteChain(m.storeCtx, id); err != nil {
+			m.log.Warn("chain row not deleted", "chain", id, "err", err)
 		}
 	}
 }
@@ -492,8 +490,7 @@ func (m *Manager) landPausedChains(paused *pausedChains, sessionID string) {
 	defer m.mu.Unlock()
 
 	// read before any landing so an earlier one cannot flip a mid-chain stop
-	// into reading as a leaf: every live chain with an endpoint on the stopped
-	// session sits in paused.runs
+	// into a leaf: every live chain touching the stopped session sits in paused.runs
 	outbound := slices.ContainsFunc(paused.runs, func(run *chainRun) bool {
 		cur, ok := m.chains[run.ch.ID]
 		return ok && cur == run && chainLive(cur.ch.State) &&
@@ -579,10 +576,7 @@ func (m *Manager) ChainList() []Chain {
 // registry lock, so persisted states land in order. Best effort: a wedged
 // store logs and leaves the registry authoritative. mu must be held.
 func (m *Manager) persistChainLocked(ch Chain) {
-	if m.chainStore == nil {
-		return
-	}
-	if err := m.chainStore.SaveChain(m.storeCtx, ch); err != nil {
+	if err := m.store.SaveChain(m.storeCtx, ch); err != nil {
 		m.log.Warn("chain not persisted", "chain", ch.ID, "err", err)
 	}
 }
@@ -595,10 +589,7 @@ func (m *Manager) persistChainLocked(ch Chain) {
 // inbound link landed broken without delivering dies with it, closing the
 // crash window between the landing link's row persist and its cascade's.
 func (m *Manager) restoreChains(ctx context.Context) {
-	if m.chainStore == nil {
-		return
-	}
-	rows, err := m.chainStore.LoadChains(ctx)
+	rows, err := m.store.LoadChains(ctx)
 	if err != nil {
 		m.log.Warn("reading chains failed", "err", err)
 		return
@@ -628,14 +619,12 @@ func (m *Manager) restoreChains(ctx context.Context) {
 		}
 		if chainTerminal(row.State) {
 			if row.State == ChainDone && row.StopParent && !m.lostLocked(row.ParentID) {
-				// the delivered stop-parent outlives the restart, it fires once
-				// adoption settles and no restored sibling still feeds the parent.
-				// A lost parent dropped its stop: its process already ended, and
-				// a session the operator brings back must not stop on arrival.
+				// the delivered stop-parent outlives the restart, firing once adoption
+				// settles and no sibling still feeds it, a lost parent never stops on return
 				m.pendingStops[row.ParentID] = row.ID
 			}
 			//nolint:contextcheck // row deletion rides the store context
-			if err := m.chainStore.DeleteChain(m.storeCtx, ch.ID); err != nil {
+			if err := m.store.DeleteChain(m.storeCtx, ch.ID); err != nil {
 				m.log.Warn("chain row not deleted", "chain", ch.ID, "err", err)
 			}
 			continue
@@ -674,7 +663,7 @@ func (m *Manager) reconcileChainCascadeLocked(byID map[string]*Chain, parentID, 
 		row.Reason = reason
 		row.UpdatedAt = now
 		//nolint:contextcheck // row repair rides the store context
-		if err := m.chainStore.SaveChain(m.storeCtx, *row); err != nil {
+		if err := m.store.SaveChain(m.storeCtx, *row); err != nil {
 			m.log.Warn("chain row not repaired", "chain", row.ID, "err", err)
 		}
 		reconciled[row.ID] = struct{}{}
@@ -752,14 +741,28 @@ type chainClaim struct {
 	seq       uint64 // registry order, ranks live links and breaks ties
 }
 
-// outranks reports whether c takes the slot ahead of o: a fresh failure
-// outranks a live link, a fresher failure outranks an older one, and registry
-// order breaks the rest, so no fold depends on the registry's map order.
+// outranks reports whether c takes a slot ahead of o: a live link holds its
+// slot over a failed one, so the picker's occupied edge and the cycle walk
+// keep naming the delivery the registry serves. Among failed links a fresher
+// one wins, among live ones registry order does, so no fold depends on the
+// registry's map order.
 func (c chainClaim) outranks(o chainClaim) bool {
 	if c.failed != o.failed {
-		return c.failed
+		return o.failed
 	}
 	if c.failed && c.at != o.at {
+		return c.at > o.at
+	}
+	return c.seq < o.seq
+}
+
+// fresher reports whether c's failure outranks o's: a non-empty cause over an
+// empty one, then the newer update, then registry order.
+func (c chainClaim) fresher(o chainClaim) bool {
+	if (c.reason != "") != (o.reason != "") {
+		return c.reason != ""
+	}
+	if c.at != o.at {
 		return c.at > o.at
 	}
 	return c.seq < o.seq
@@ -769,38 +772,41 @@ func (c chainClaim) outranks(o chainClaim) bool {
 type chainFoldAccum struct {
 	inbound  *chainClaim // the link this session waits behind
 	outbound *chainClaim // the link this session feeds
+	failure  *chainClaim // the freshest failure touching the session, any role
 	held     bool        // an outbound chain waits out this session's failed turn
 }
 
-// claim folds one claim onto its slot. The hold adds across every outbound
-// claim, so an unheld link never clears a real hold.
+// claim folds one claim onto its slot, the freshest failure onto the failure
+// line whichever slot it lands on. The hold adds across every outbound claim,
+// so an unheld link never clears a real hold.
 func (a *chainFoldAccum) claim(c chainClaim) {
+	slot := &a.outbound
 	if c.inbound {
-		if a.inbound == nil || c.outranks(*a.inbound) {
-			a.inbound = &c
-		}
-	} else {
-		if a.outbound == nil || c.outranks(*a.outbound) {
-			a.outbound = &c
-		}
+		slot = &a.inbound
+	}
+	if *slot == nil || c.outranks(**slot) {
+		*slot = &c
+	}
+	if c.failed && (a.failure == nil || c.fresher(*a.failure)) {
+		a.failure = &c
 	}
 	a.held = a.held || c.held
 }
 
-// fold renders the merged facts. The failure line rides the inbound link when
-// that one failed, else the outbound link's, so a row's failure always
-// describes a link the row names.
+// fold renders the merged facts. The failure line names the freshest failure
+// touching the session: usually the link holding a slot, during a notice
+// window that overlaps a replacement link it is the one the registry already
+// dropped, so the other endpoint's row carries that failure's own ids.
 func (a *chainFoldAccum) fold() chainFold {
 	f := chainFold{held: a.held}
 	if c := a.inbound; c != nil {
 		f.inbound, f.inboundID, f.inboundFailed = c.otherID, c.chainID, c.failed
-		f.failure = c.reason
 	}
 	if c := a.outbound; c != nil {
 		f.outbound, f.outboundID = c.otherID, c.chainID
-		if f.failure == "" {
-			f.failure = c.reason
-		}
+	}
+	if c := a.failure; c != nil {
+		f.failure = c.reason
 	}
 	return f
 }
@@ -837,9 +843,12 @@ func (m *Manager) chainFolds() map[string]chainFold {
 			continue
 		}
 		// the parent's own failed turn holds its link, the digest names the
-		// wait so the handoff never reads as imminent
+		// wait so the handoff never reads as imminent: a waiting link owes its
+		// final prompt or bare review, a final or handoff link owes its final
+		// turn's answer, past that the handoff rides collected facts and a later
+		// failure holds nothing
 		var held bool
-		if live && chainWaitsOnParent(ch.State) {
+		if live && (ch.State == ChainWaiting || ch.State == ChainFinal || ch.State == ChainHandoff) {
 			if st := m.liveStatusLocked(ch.ParentID); st != nil && turnFailed(st) {
 				held = true
 			}
@@ -881,15 +890,6 @@ func foldChainFacts(f *digestFacts, fold chainFold) {
 	f.ChainHold = fold.held
 }
 
-// chainWaitsOnParent reports whether a live link still gates on its parent's
-// review point, so the parent's failed turn holds it: a waiting link owes its
-// final prompt or bare review, a final or handoff link owes its final turn's
-// answer. Past that the handoff rides collected facts, a later failure holds
-// nothing.
-func chainWaitsOnParent(state string) bool {
-	return state == ChainWaiting || state == ChainFinal || state == ChainHandoff
-}
-
 // startPumpLocked spawns one chain's tick loop, a held run keeps no pump
 // until its release. mu must be held.
 func (m *Manager) startPumpLocked(ctx context.Context, run *chainRun) {
@@ -908,23 +908,18 @@ func (m *Manager) startPumpLocked(ctx context.Context, run *chainRun) {
 	go m.runChain(pctx, run)
 }
 
-// armChainLocked starts a live run's pump, or holds it while one of its
-// endpoints awaits recovery. mu must be held.
+// armChainLocked starts a live run's pump, or parks it without a pump while
+// one of its endpoints awaits recovery: its cancel is inert and its done
+// channel already closed, so every stop, pause and edit path returns at once
+// and nothing restarts it before the release. mu must be held.
 func (m *Manager) armChainLocked(ctx context.Context, run *chainRun) {
 	if m.lostLocked(run.ch.ParentID) || m.lostLocked(run.ch.ChildID) {
-		holdChainLocked(run)
+		run.held = true
+		run.cancel = func() {}
+		run.done = heldChainDone
 		return
 	}
 	m.startPumpLocked(ctx, run)
-}
-
-// holdChainLocked parks a live run without a pump: its cancel is inert and its
-// done channel already closed, so every stop, pause and edit path returns at
-// once and nothing restarts it before the release. mu must be held.
-func holdChainLocked(run *chainRun) {
-	run.held = true
-	run.cancel = func() {}
-	run.done = heldChainDone
 }
 
 // runChain ticks one chain until it lands terminally, its record stays for
@@ -1175,9 +1170,8 @@ func (m *Manager) chainWaiting(ctx context.Context, snap *chainSnap) bool {
 	if m.lostSession(ch.ParentID) {
 		return true // the parent owes its part once it comes back, a lost session is no exit
 	}
-	// the recorded final submit may already have landed before the restart. A
-	// recreated parent lost that transcript and runs its prompt again; a
-	// resumed one keeps it, so the entry binds as it stands.
+	// the recorded final submit may have landed before the restart, a recreated
+	// parent lost the transcript and reruns, a resumed one keeps the entry as it stands
 	if snap.restoredAt != 0 && ch.FinalPrompt != "" &&
 		(m.recoveredSince(ch.ParentID) == 0 || m.recoveredResumed(ch.ParentID)) {
 		if entry, landed := m.chainFinalLanded(ctx, snap); landed {
@@ -1281,7 +1275,7 @@ func (m *Manager) chainFinalSubmitted(snap *chainSnap, at int64) {
 // A restored actor can lose the live turn-end fact while its transcript still
 // proves the final answer landed, so a committed answer after the mark stands
 // in for the review event after a restart. A parent that came back resumed
-// keeps that transcript, so the same evidence applies; one that was recreated
+// keeps that transcript, so the same evidence applies. One that was recreated
 // owes a fresh turn end instead.
 func (m *Manager) chainFinalReview(ctx context.Context, snap *chainSnap, st *Status) bool {
 	if st == nil || chainInReview(st, snap.ch.FinalAt) {
@@ -1311,7 +1305,7 @@ func (m *Manager) chainFinalStalled(ctx context.Context, snap *chainSnap, st *St
 
 // chainFinalLanded finds the committed entry of the final submit's current
 // attempt. A re-run takes its own id, so it never rebinds the entry of an
-// earlier attempt; a row from before attempts were counted reads as the
+// earlier attempt. A row from before attempts were counted reads as the
 // first one.
 func (m *Manager) chainFinalLanded(ctx context.Context, snap *chainSnap) (ctl.Entry, bool) {
 	return m.chainFindQueueID(ctx, snap.ch.ParentID,
@@ -1549,7 +1543,7 @@ func (m *Manager) chainDelivering(ctx context.Context, snap *chainSnap) bool {
 // stopParentAfterDelivery ends the parent once the child line landed, tracked
 // on the manager's wait group and detached from the pump's context so a cancel
 // or a shutdown never leaves the stop half-done. Transient refusals pace
-// retries behind the same window the pump's submits use; a held seat is never
+// retries behind the same window the pump's submits use. A held seat is never
 // displaced and the attempts bound ends them.
 func (m *Manager) stopParentAfterDelivery(ctx context.Context, chainID, parentID string) {
 	m.wg.Add(1)
@@ -1616,7 +1610,7 @@ func (m *Manager) chainPrepare(ctx context.Context, snap *chainSnap, composed st
 			head, prompt = composed[:sep+len(chainLineSep)], composed[sep+len(chainLineSep):]
 		}
 		out, code, err := runChainCommand(ctx, m.chainCommandDir(snap.ch.ChildID), cmd)
-		line = head + chainPreRun(cmd, chainCommandOutcome(code, err), out, prompt)
+		line = head + PreRunBlock(cmd, CommandOutcome(code, err), out, prompt, chainCommandOutputMax)
 	}
 	m.mu.Lock()
 	if run := m.chains[snap.ch.ID]; run != nil && chainLive(run.ch.State) {
@@ -1652,9 +1646,10 @@ func runChainCommand(ctx context.Context, dir, command string) (string, int, err
 	return out.String(), 0, nil
 }
 
-// chainCommandOutcome names one command's ending for the block header.
-func chainCommandOutcome(code int, err error) string {
-	if err != nil && code < 0 { // never exited: cancelled or timed out
+// CommandOutcome names one command's ending for a pre-run block header: a
+// negative code with an error never exited, cancelled or timed out.
+func CommandOutcome(code int, err error) string {
+	if err != nil && code < 0 {
 		return "did not finish"
 	}
 	if code != 0 {
@@ -1663,12 +1658,14 @@ func chainCommandOutcome(code int, err error) string {
 	return "succeeded"
 }
 
-// chainPreRun folds one command's outcome and output ahead of the line in
-// the jobs' pre-run format.
-func chainPreRun(command, outcome, out, line string) string {
+// PreRunBlock folds one pre-run command's outcome and output ahead of line in
+// the jobs' pre-run format: a header naming how it ended, the head of its
+// combined output clipped to outputMax runes, then the line. Sched trigger
+// gates and chain commands share the shape, so prompts land identically.
+func PreRunBlock(command, outcome, out, line string, outputMax int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Pre-run command `%s` %s; its output:\n\n", command, outcome)
-	b.WriteString(clipRunes(strings.TrimRight(out, "\n"), chainCommandOutputMax))
+	b.WriteString(ClipRunes(strings.TrimRight(out, "\n"), outputMax))
 	b.WriteString("\n\n---\n\n")
 	b.WriteString(line)
 	return b.String()
@@ -1743,7 +1740,7 @@ func (m *Manager) findQueueIDIn(ctx context.Context, sessionID, pendingID string
 			entries, cursor = page.Entries, page.Cursor
 		}
 		for i := len(entries) - 1; i >= 0; i-- {
-			if entryHasQueueID(entries[i], pendingID) {
+			if EntryLandedUnder(entries[i], pendingID) {
 				return entries[i], true
 			}
 		}
@@ -1767,8 +1764,10 @@ func entryMessage(e ctl.Entry) (session.MessageData, bool) {
 	return md, true
 }
 
-// entryHasQueueID reports whether one entry's message landed under pendingID.
-func entryHasQueueID(e ctl.Entry, pendingID string) bool {
+// EntryLandedUnder reports whether one committed message entry landed under
+// the pending id, the predicate the chain's transcript lookup and sched's
+// stream watcher both match optimistic rows by.
+func EntryLandedUnder(e ctl.Entry, pendingID string) bool {
 	md, ok := entryMessage(e)
 	return ok && slices.Contains(md.QueueIDs, pendingID)
 }
@@ -1868,7 +1867,7 @@ func (m *Manager) collectLatestResponse(ctx context.Context, parentID string) (s
 
 // latestResponseIn walks one source newest first for the answer above its
 // newest human prompt. A human line met before any text means that prompt
-// earned none; a recording with no prompt left hands off its newest reply.
+// earned none. A recording with no prompt left hands off its newest reply.
 func (m *Manager) latestResponseIn(ctx context.Context, parentID string, live bool) (string, bool) {
 	before := ""
 	answer := ""

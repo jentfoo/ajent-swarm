@@ -132,8 +132,6 @@ func (s *apiServer) handleSessionTitle(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, fleet.ErrUnknownSession):
 		// SetTitle refuses only on an empty id, renames never touch ajent names
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, "sessionId must not be empty")
-	case errors.Is(err, fleet.ErrNoTitleStore):
-		writeError(w, http.StatusInternalServerError, codeInternalError, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, codeInternalError, "writing the title failed")
 	}

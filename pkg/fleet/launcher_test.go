@@ -3,7 +3,6 @@
 package fleet
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,12 +14,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/go-analyze/bulk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -31,105 +28,13 @@ import (
 	"github.com/jentfoo/ajent/pkg/session"
 )
 
-// fakeChildStore keeps child rows in memory, mirroring the SQLite store's
-// contract for launcher tests.
-type fakeChildStore struct {
-	mu   sync.Mutex
-	next int64
-	rows map[int64]ChildRecord
-	// oldestFirst serves rows oldest first, so tests can prove adopt never
-	// leans on the store's read order
-	oldestFirst bool
-}
-
-func newFakeChildStore() *fakeChildStore {
-	return &fakeChildStore{rows: make(map[int64]ChildRecord)}
-}
-
-func (f *fakeChildStore) CreateChild(_ context.Context, rec ChildRecord) (int64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.next++
-	rec.ID = f.next
-	if rec.Origin == "" {
-		rec.Origin = SpawnedBySwarm
-	}
-	f.rows[f.next] = rec
-	return f.next, nil
-}
-
-// CreateChildIfAbsent inserts unless the pid already names the same session,
-// mirroring the SQLite store's dedupe: repeated discovery passes over the
-// same process never duplicate a row, a reused pid records beside the old
-// row's history.
-func (f *fakeChildStore) CreateChildIfAbsent(_ context.Context, rec ChildRecord) (int64, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, row := range f.rows {
-		if row.PID == rec.PID && row.SessionID == rec.SessionID {
-			return row.ID, false, nil
-		}
-	}
-	f.next++
-	rec.ID = f.next
-	if rec.Origin == "" {
-		rec.Origin = SpawnedBySwarm
-	}
-	f.rows[f.next] = rec
-	return f.next, true, nil
-}
-
-func (f *fakeChildStore) UpdateChild(_ context.Context, rec ChildRecord) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if _, ok := f.rows[rec.ID]; !ok {
-		return fmt.Errorf("no child row %d", rec.ID)
-	}
-	f.rows[rec.ID] = rec
-	return nil
-}
-
-// DeleteChild removes one row, mirroring the SQLite store: an unknown id is
-// already gone.
-func (f *fakeChildStore) DeleteChild(_ context.Context, id int64) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.rows, id)
-	return nil
-}
-
-func (f *fakeChildStore) Children(_ context.Context) ([]ChildRecord, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := bulk.MapValuesSlice(f.rows)
-	// the SQLite store reads newest first, adopt must stay order-agnostic
-	slices.SortFunc(out, func(a, b ChildRecord) int { return cmp.Compare(b.ID, a.ID) })
-	if f.oldestFirst {
-		slices.Reverse(out)
-	}
-	return out, nil
-}
-
-// byPID returns the newest row recorded for the pid: a reused pid keeps one
-// row per process generation, and the newest is the one the manager retains.
-func (f *fakeChildStore) byPID(pid int) (ChildRecord, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	matches := bulk.SliceFilter(func(rec ChildRecord) bool { return rec.PID == pid },
-		bulk.MapValuesSlice(f.rows))
-	if len(matches) == 0 {
-		return ChildRecord{}, false
-	}
-	return slices.MaxFunc(matches, func(a, b ChildRecord) int { return cmp.Compare(a.ID, b.ID) }), true
-}
-
 // launchEnv bundles what launcher tests need: an isolated ajent home, a stub
 // ajent binary and a fast manager wired for launching.
 type launchEnv struct {
 	m    *Manager
 	bin  string
 	home string
-	cs   *fakeChildStore
+	cs   *memStore
 }
 
 // stubChildScript stands in for the ajent binary. Its behavior follows the
@@ -227,7 +132,7 @@ func newLaunchEnv(t *testing.T, killOnExit bool) *launchEnv {
 	t.Helper()
 	home := testutil.IsolateDir(t)
 
-	env := &launchEnv{bin: writeStubBin(t, home), home: home, cs: newFakeChildStore()}
+	env := &launchEnv{bin: writeStubBin(t, home), home: home, cs: newMemStore()}
 	env.m = New(Options{
 		Log:           testLogger(),
 		Discover:      discoverAt(home),
@@ -237,7 +142,7 @@ func newLaunchEnv(t *testing.T, killOnExit bool) *launchEnv {
 		BackoffMax:    testBackoffHi,
 		AjentBin:      env.bin,
 		ChildrenDir:   filepath.Join(home, "children"),
-		ChildStore:    env.cs,
+		Store:         env.cs,
 		KillOnExit:    killOnExit,
 		// generous: CI runners can stall the stub's fork/exec chain
 		LaunchWait: 5 * time.Second,
@@ -261,7 +166,7 @@ func setStubRecord(t *testing.T, home, sessionID string) {
 // spawnOrphanRow starts the stub ajent directly and persists its child row,
 // the shape a live child whose spawning service died leaves behind. No
 // manager owns the process, so whoever stops it records the exit alone.
-func spawnOrphanRow(t *testing.T, home, bin string, cs *fakeChildStore, sid, workspace string) *exec.Cmd {
+func spawnOrphanRow(t *testing.T, home, bin string, cs *memStore, sid, workspace string) *exec.Cmd {
 	t.Helper()
 	setStubRecord(t, home, sid)
 	cmd := exec.CommandContext(t.Context(), bin) // canceled at test end, like the kill below
@@ -506,7 +411,7 @@ func TestLauncher(t *testing.T) {
 			BackoffMax:    testBackoffHi,
 			AjentBin:      env2.bin,
 			ChildrenDir:   filepath.Join(env2.home, "children"),
-			ChildStore:    env2.cs,
+			Store:         env2.cs,
 			KillOnExit:    true,
 		})
 		env2.m.Start(t.Context())
@@ -531,7 +436,7 @@ func TestLauncher(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
 		bin := writeStubBin(t, home)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		const sid = "01STUBRELIVE00001"
 		ws := launchWorkspace(t, home)
 
@@ -562,7 +467,7 @@ func TestLauncher(t *testing.T) {
 			BackoffMax:    testBackoffHi,
 			AjentBin:      bin,
 			ChildrenDir:   filepath.Join(home, "children"),
-			ChildStore:    cs,
+			Store:         cs,
 			KillOnExit:    true,
 			ExitGrace:     40 * time.Millisecond,
 			TermGrace:     40 * time.Millisecond,
@@ -591,7 +496,7 @@ func TestLauncher(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
 		ws := launchWorkspace(t, home)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		const sid = "01STUTEXTRESUME001"
 
 		// an older swarm run of the session died while the service was down
@@ -605,7 +510,7 @@ func TestLauncher(t *testing.T) {
 			Log: testLogger(), Discover: discoverAt(home), PollInterval: testPoll,
 			BackoffBase: testBackoff, BackoffMax: testBackoffHi,
 			AjentBin:    writeStubBin(t, home),
-			ChildrenDir: filepath.Join(home, "children"), ChildStore: cs,
+			ChildrenDir: filepath.Join(home, "children"), Store: cs,
 			ExitGrace: 200 * time.Millisecond, TermGrace: 200 * time.Millisecond,
 		})
 		m.Start(t.Context())
@@ -862,7 +767,7 @@ func TestLauncher(t *testing.T) {
 				BackoffMax:    testBackoffHi,
 				AjentBin:      env2.bin,
 				ChildrenDir:   filepath.Join(env2.home, "children"),
-				ChildStore:    env2.cs,
+				Store:         env2.cs,
 			})
 			env2.m.Start(t.Context())
 			t.Cleanup(env2.m.Stop)
@@ -933,7 +838,7 @@ func TestLauncher(t *testing.T) {
 	t.Run("launch_not_configured", func(t *testing.T) {
 		t.Parallel()
 		testutil.IsolateDir(t)
-		m := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }})
+		m := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }, Store: newMemStore()})
 		m.Start(t.Context())
 		t.Cleanup(m.Stop)
 
@@ -945,7 +850,7 @@ func TestLauncher(t *testing.T) {
 		home := testutil.IsolateDir(t)
 
 		ws := launchWorkspace(t, home)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		ctx := t.Context()
 
 		// a child that died while the previous service was down
@@ -985,7 +890,7 @@ func TestLauncher(t *testing.T) {
 			BackoffMax:    testBackoffHi,
 			AjentBin:      writeStubBin(t, home),
 			ChildrenDir:   filepath.Join(home, "children"),
-			ChildStore:    cs,
+			Store:         cs,
 		})
 		m.Start(t.Context())
 		t.Cleanup(m.Stop)
@@ -1033,15 +938,17 @@ func TestLauncher(t *testing.T) {
 		ws := filepath.Join(home, "workspace")
 		require.NoError(t, os.MkdirAll(ws, 0o700))
 
-		env := &launchEnv{bin: bin, home: home, cs: newFakeChildStore()}
+		env := &launchEnv{bin: bin, home: home, cs: newMemStore()}
 		env.m = New(Options{
-			Log:          testLogger(),
-			PollInterval: testPoll,
-			BackoffBase:  testBackoff,
-			BackoffMax:   testBackoffHi,
-			AjentBin:     bin,
-			ChildrenDir:  filepath.Join(home, "children"),
-			ChildStore:   env.cs,
+			Discover:      discoverAt(home),
+			SavedSessions: savedAt(home),
+			Log:           testLogger(),
+			PollInterval:  testPoll,
+			BackoffBase:   testBackoff,
+			BackoffMax:    testBackoffHi,
+			AjentBin:      bin,
+			ChildrenDir:   filepath.Join(home, "children"),
+			Store:         env.cs,
 		})
 		env.m.Start(t.Context())
 		t.Cleanup(env.m.Stop)
@@ -1204,7 +1111,7 @@ func assertSubmitRefused(t *testing.T, sessionID string, pid int) {
 
 // failingDeleteStore answers every delete with an error, the shape a broken
 // store takes, every other verb forwards to the in-memory fake.
-type failingDeleteStore struct{ *fakeChildStore }
+type failingDeleteStore struct{ *memStore }
 
 func (f failingDeleteStore) DeleteChild(context.Context, int64) error {
 	return errors.New("store down")
@@ -1341,6 +1248,7 @@ func TestStopSession(t *testing.T) {
 			Log:          testLogger(),
 			PollInterval: time.Hour,
 			Discover:     func() ([]ctl.Instance, error) { return nil, nil },
+			Store:        newMemStore(),
 		})
 		m.Start(t.Context())
 		t.Cleanup(m.Stop)
@@ -1408,6 +1316,7 @@ func TestStopSession(t *testing.T) {
 			Log: testLogger(), Discover: discoverAt(home), PollInterval: testPoll,
 			BackoffBase: testBackoff, BackoffMax: testBackoffHi,
 			ExitGrace: 40 * time.Millisecond, TermGrace: 40 * time.Millisecond,
+			Store: newMemStore(),
 		})
 		m.Start(t.Context())
 		t.Cleanup(m.Stop)
@@ -1445,7 +1354,7 @@ func TestSignalChild(t *testing.T) {
 
 	t.Run("signals_spawned_child", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		pid := strangerProcess(t)
 		cp := seedChild(m, ChildRecord{
 			PID: pid, SessionID: "01SIGOWN0000000001", StartedAt: liveStart(t, pid),
@@ -1457,7 +1366,7 @@ func TestSignalChild(t *testing.T) {
 
 	t.Run("refuses_reused_pid", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		pid := strangerProcess(t)
 		cp := seedChild(m, ChildRecord{
 			PID: pid, SessionID: "01SIGREUSE000000001", StartedAt: time.Now().Add(-time.Hour),
@@ -1470,7 +1379,7 @@ func TestSignalChild(t *testing.T) {
 
 	t.Run("refuses_exited_row", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		pid := strangerProcess(t)
 		// the pid still answers for a process matching the stamp, but the
 		// recorded exit ends the row as a signal target regardless
@@ -1517,7 +1426,7 @@ func TestKillChildren(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
 		bin := writeStubBin(t, home)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		const sid = "01KILLADOPT0000001"
 		cmd := spawnOrphanRow(t, home, bin, cs, sid, launchWorkspace(t, home))
 
@@ -1526,7 +1435,7 @@ func TestKillChildren(t *testing.T) {
 			Discover:     func() ([]ctl.Instance, error) { return nil, nil },
 			PollInterval: time.Hour,
 			ChildrenDir:  filepath.Join(home, "children"),
-			ChildStore:   cs,
+			Store:        cs,
 			TermGrace:    40 * time.Millisecond,
 		})
 		m.Start(t.Context()) // adopt re-owns the orphan before the kill
@@ -1547,7 +1456,7 @@ func TestKillChildren(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
 		bin := writeStubBin(t, home)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		const sid = "01KILLGONE00000001"
 		cmd := spawnOrphanRow(t, home, bin, cs, sid, launchWorkspace(t, home))
 
@@ -1556,7 +1465,7 @@ func TestKillChildren(t *testing.T) {
 			Discover:     func() ([]ctl.Instance, error) { return nil, nil },
 			PollInterval: time.Hour,
 			ChildrenDir:  filepath.Join(home, "children"),
-			ChildStore:   cs,
+			Store:        cs,
 		})
 		m.Start(t.Context())
 		t.Cleanup(m.Stop)
@@ -1598,7 +1507,7 @@ func TestAwaitReapers(t *testing.T) {
 
 	t.Run("waits_for_landed_reaper", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		cp := &childProc{exit: make(chan struct{})}
 		release := make(chan struct{})
 		go func() {
@@ -1624,7 +1533,7 @@ func TestAwaitReapers(t *testing.T) {
 
 	t.Run("bounds_stuck_reaper", func(t *testing.T) {
 		t.Parallel()
-		m := New(Options{Log: testLogger()})
+		m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 		// no reaper will ever close this channel, the wait must stay bounded
 		cp := &childProc{exit: make(chan struct{})}
 
@@ -1638,7 +1547,7 @@ func TestAdopt(t *testing.T) {
 	t.Parallel()
 	skipWithoutProcStart(t)
 
-	newManager := func(t *testing.T, home string, cs *fakeChildStore) *Manager {
+	newManager := func(t *testing.T, home string, cs *memStore) *Manager {
 		t.Helper()
 		m := New(Options{
 			Log:           testLogger(),
@@ -1649,7 +1558,7 @@ func TestAdopt(t *testing.T) {
 			BackoffMax:    testBackoffHi,
 			AjentBin:      writeStubBin(t, home),
 			ChildrenDir:   filepath.Join(home, "children"),
-			ChildStore:    cs,
+			Store:         cs,
 		})
 		m.Start(t.Context()) // adopt runs before the watch starts
 		t.Cleanup(m.Stop)
@@ -1659,7 +1568,7 @@ func TestAdopt(t *testing.T) {
 	t.Run("reused_pid_stays_unowned", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		const sid = "01ADOPTREUSE000001"
 		// the pid was recycled since this row was written: the live process
 		// started long after the recorded spawn
@@ -1687,7 +1596,7 @@ func TestAdopt(t *testing.T) {
 	t.Run("own_child_stays_owned", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		const sid = "01ADOPTOWN00000001"
 		_, err := cs.CreateChild(t.Context(), ChildRecord{
 			PID: os.Getpid(), SessionID: sid, Workspace: "/w", Argv: "--serve",
@@ -1709,7 +1618,7 @@ func TestAdopt(t *testing.T) {
 		t.Parallel()
 		skipWithoutProcStart(t)
 		home := testutil.IsolateDir(t)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		// one pid, two rows: the run exited, the pid was recycled and the
 		// newer row recorded the live stranger's run
 		pid := strangerProcess(t)
@@ -1748,8 +1657,8 @@ func TestAdopt(t *testing.T) {
 		t.Parallel()
 		skipWithoutProcStart(t)
 		home := testutil.IsolateDir(t)
-		cs := newFakeChildStore()
-		cs.oldestFirst = true
+		cs := newMemStore()
+		cs.childOldestFirst = true
 		pid := strangerProcess(t)
 		// the store reads oldest first: every duplicate lands the opposite way
 		// around, the outcomes must not move
@@ -1789,7 +1698,7 @@ func TestAdopt(t *testing.T) {
 	t.Run("exited_duplicates_keep_newest", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		_, err := cs.CreateChild(t.Context(), ChildRecord{
 			PID: 4242, SessionID: "01ADOPEXITOLD0001", Workspace: "/w",
 			StartedAt: time.Now().Add(-2 * time.Hour), ExitedAt: time.Now().Add(-time.Hour),
@@ -1814,7 +1723,7 @@ func TestAdopt(t *testing.T) {
 		t.Parallel()
 		skipWithoutProcStart(t)
 		home := testutil.IsolateDir(t)
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		pid := strangerProcess(t)
 		_, err := cs.CreateChild(t.Context(), ChildRecord{
 			PID: pid, SessionID: "01ADOPTOLD00000001", Workspace: "/w", Argv: "--serve",
@@ -1864,7 +1773,7 @@ func TestReconcileAdopted(t *testing.T) {
 	skipWithoutProcStart(t)
 	t.Parallel()
 
-	m := New(Options{Log: testLogger()})
+	m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 	pid := strangerProcess(t)
 	// an adopted row whose child died and whose pid another process took
 	cp := seedChild(m, ChildRecord{
@@ -1888,9 +1797,9 @@ func TestDropChild(t *testing.T) {
 
 	t.Run("removes_one_run_everywhere", func(t *testing.T) {
 		t.Parallel()
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		m := New(Options{
-			Log: testLogger(), PollInterval: time.Hour, ChildStore: cs,
+			Log: testLogger(), PollInterval: time.Hour, Store: cs,
 			Discover: func() ([]ctl.Instance, error) { return nil, nil },
 		})
 		m.Start(t.Context())
@@ -1932,9 +1841,9 @@ func TestDropChild(t *testing.T) {
 
 	t.Run("recycled_pid_keeps_the_live_row", func(t *testing.T) {
 		t.Parallel()
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		m := New(Options{
-			Log: testLogger(), PollInterval: time.Hour, ChildStore: cs,
+			Log: testLogger(), PollInterval: time.Hour, Store: cs,
 			Discover: func() ([]ctl.Instance, error) { return nil, nil },
 		})
 		m.Start(t.Context())
@@ -1972,9 +1881,9 @@ func TestDropChild(t *testing.T) {
 
 	t.Run("failed_delete_keeps_the_row", func(t *testing.T) {
 		t.Parallel()
-		cs := newFakeChildStore()
+		cs := newMemStore()
 		m := New(Options{
-			Log: testLogger(), PollInterval: time.Hour, ChildStore: failingDeleteStore{cs},
+			Log: testLogger(), PollInterval: time.Hour, Store: failingDeleteStore{cs},
 			Discover: func() ([]ctl.Instance, error) { return nil, nil },
 		})
 		m.Start(t.Context())
@@ -2002,7 +1911,7 @@ func TestDropChild(t *testing.T) {
 func TestHoldsLog(t *testing.T) {
 	t.Parallel()
 
-	m := New(Options{Log: testLogger()})
+	m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 	seedChild(m, ChildRecord{PID: 4242, LogPath: "/state/children/4242.log"})
 	seedChild(m, ChildRecord{
 		PID: 5152, SessionID: "01HOLDSLOG000000001",
@@ -2032,7 +1941,7 @@ func TestHoldsLog(t *testing.T) {
 }
 
 func TestEmptyRunProof(t *testing.T) {
-	m := New(Options{Log: testLogger()})
+	m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
 	rec := ChildRecord{PID: 4242, SessionID: "01EMPTYRUN00000001"}
 	cp := &childProc{rec: rec}
 	m.children[rec.PID] = cp
@@ -2088,7 +1997,7 @@ func TestLaunchWorkspaceGroup(t *testing.T) {
 	env := newLaunchEnv(t, true)
 	wsA := launchWorkspace(t, env.home)
 
-	// two launches from one directory group; a third elsewhere stays out
+	// two launches from one directory group, a third elsewhere stays out
 	setStubRecord(t, env.home, "01LAUNCHONE0000000A")
 	res1, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: wsA})
 	require.NoError(t, err)

@@ -159,17 +159,17 @@ func TestValidateTokenName(t *testing.T) {
 func TestValidateTokenAddress(t *testing.T) {
 	t.Parallel()
 
+	// ValidateTokenName owns the dot-segment rejections, so this table only
+	// carries what differs from it: dot names stay addressable and one row
+	// per regex rejection branch.
 	tests := []struct {
 		name    string
 		token   string
 		wantErr bool
 	}{
-		{name: "letters", token: "ci"},
 		{name: "mixed_safe_chars", token: "laptop.v2_3-a"},
 		{name: "dot", token: "."},
 		{name: "dot_dot", token: ".."},
-		{name: "empty", token: "", wantErr: true},
-		{name: "spaces", token: "my token", wantErr: true},
 		{name: "slash", token: "a/b", wantErr: true},
 		{name: "too_long", token: strings.Repeat("a", 65), wantErr: true},
 	}

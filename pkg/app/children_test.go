@@ -12,12 +12,12 @@ import (
 )
 
 // newTestChainStore opens a throwaway database behind the production adapter.
-func newTestChainStore(t *testing.T) chainStore {
+func newTestChainStore(t *testing.T) fleetStore {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), store.FileName))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
-	return chainStore{st: st}
+	return fleetStore{st: st}
 }
 
 func TestChainStore(t *testing.T) {

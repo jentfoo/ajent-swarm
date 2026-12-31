@@ -40,8 +40,7 @@ type RecallLine struct {
 }
 
 // RecallStore persists the workspace recall mirror of typed submits. Scrubbing
-// withholds a row's text across its workspace's mirror rows. A nil store
-// disables recording, and listings then serve ajent's own sources alone.
+// withholds a row's text across its workspace's mirror rows.
 type RecallStore interface {
 	RecordRecallLine(ctx context.Context, workspace, text string, at time.Time) (int64, error)
 	ScrubRecallLine(ctx context.Context, id int64) error
@@ -89,7 +88,7 @@ func (m *Manager) RecallLinesForWorkspace(ctx context.Context, workspace, query 
 }
 
 // recallRank leads with recorded rows newest first, so the newest prompt is
-// the first result; typed-only rows (zero record time) trail in source order.
+// the first result. Typed-only rows (zero record time) trail in source order.
 // Stable, so ties and the tail keep source order.
 func recallRank(a, b RecallLine) int {
 	if a.CreatedAt.IsZero() != b.CreatedAt.IsZero() {
@@ -104,12 +103,9 @@ func recallRank(a, b RecallLine) int {
 // mirrorRecallLines reads the recall mirror's page for workspace. A read
 // failure logs and serves nothing, recall staying best effort everywhere.
 func (m *Manager) mirrorRecallLines(ctx context.Context, ws string) []RecallLine {
-	if m.recallStore == nil {
-		return nil
-	}
 	wctx, cancel := context.WithTimeout(ctx, storeWriteWait)
 	defer cancel()
-	rows, err := m.recallStore.RecallLines(wctx, ws, "", recallMirrorPage)
+	rows, err := m.store.RecallLines(wctx, ws, "", recallMirrorPage)
 	if err != nil {
 		m.log.Warn("recall mirror not read", "workspace", ws, "err", err)
 		return nil
@@ -176,7 +172,7 @@ func mergeRecallLines(mirror, ajent []RecallLine) []RecallLine {
 // waits in the ledger for the committed entry's classification. Runs on the
 // actor goroutine, after the submit reply, so recall never gates the send.
 func (a *sessionActor) recordRecallSubmit(params ctl.SubmitParams) {
-	if a.mgr.recallStore == nil || a.view.workspace == "" {
+	if a.view.workspace == "" {
 		return
 	}
 	line := command.ParseLine(params.Line)
@@ -189,7 +185,7 @@ func (a *sessionActor) recordRecallSubmit(params ctl.SubmitParams) {
 	}
 	wctx, cancel := context.WithTimeout(a.mgr.storeCtx, storeWriteWait)
 	defer cancel()
-	id, err := a.mgr.recallStore.RecordRecallLine(wctx, a.view.workspace, text, time.Now())
+	id, err := a.mgr.store.RecordRecallLine(wctx, a.view.workspace, text, time.Now())
 	if err != nil {
 		a.log.Warn("prompt not recorded for recall", "err", err)
 		return
@@ -299,7 +295,7 @@ func (a *sessionActor) recallDropWait(pendingID string) {
 func (a *sessionActor) recallWithhold(row int64) {
 	wctx, cancel := context.WithTimeout(a.mgr.storeCtx, storeWriteWait)
 	defer cancel()
-	if err := a.mgr.recallStore.ScrubRecallLine(wctx, row); err != nil {
+	if err := a.mgr.store.ScrubRecallLine(wctx, row); err != nil {
 		a.log.Warn("recall row not withheld", "row", row, "err", err)
 	}
 }

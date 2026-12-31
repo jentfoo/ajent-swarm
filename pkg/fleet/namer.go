@@ -35,7 +35,7 @@ var namerWait = 2 * time.Minute
 
 // firstPromptOpen reports whether the session still awaits its first prompt:
 // none committed in the view and none submitted upstream awaiting its entry.
-// A queued line may claim the title only while this holds; an unseeded view
+// A queued line may claim the title only while this holds. An unseeded view
 // proves nothing.
 func (a *sessionActor) firstPromptOpen() bool {
 	return a.view != nil && a.view.firstPrompt == "" && !a.firstPromptSent
@@ -76,7 +76,7 @@ func (m *Manager) maybeNameSession(a *sessionActor) {
 // wins, so a rename landing while the labeler runs is never overwritten.
 // A one-shot is never titled.
 func (m *Manager) maybeNameSessionFrom(a *sessionActor, prompt string) {
-	if m.bin == "" || m.noNaming || m.titleStore == nil || prompt == "" || a.oneshot.Load() {
+	if m.bin == "" || m.noNaming || prompt == "" || a.oneshot.Load() {
 		return
 	}
 	m.mu.Lock()
@@ -109,7 +109,7 @@ func (m *Manager) autoName(sessionID, startPrompt string) error {
 	if err != nil {
 		return err
 	}
-	wrote, err := m.setTitleIfUnset(m.ctx, sessionID, clipRunes(title, maxTitleLabelRunes))
+	wrote, err := m.setTitleIfUnset(m.ctx, sessionID, ClipRunes(title, maxTitleLabelRunes))
 	if err != nil {
 		return fmt.Errorf("title not stored: %w", err)
 	}
@@ -138,7 +138,7 @@ func (m *Manager) sessionTitleFor(ctx context.Context, startPrompt string) (stri
 	prompt := fmt.Sprintf(
 		"A coding agent session started with this request:\n\n%s\n\n"+
 			"Reply with a short title for that session, at most five words.",
-		clipRunes(startPrompt, namerPromptMax),
+		ClipRunes(startPrompt, namerPromptMax),
 	)
 
 	if model := m.TitleModel(); model != "" {
@@ -149,7 +149,7 @@ func (m *Manager) sessionTitleFor(ctx context.Context, startPrompt string) (stri
 		if ctx.Err() != nil {
 			// the caller went away, not the model: a stopping manager must not
 			// erase the setting, and no fallback can run against a dead context
-			return "", fmt.Errorf("titling canceled: %w", err)
+			return "", ctx.Err()
 		}
 		// the model is gone or unusable: switch to the default, then name with
 		// it right away so this session still gets a label
@@ -188,9 +188,8 @@ func runNamer(ctx context.Context, bin, dir, prompt, model string) (string, erro
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
-	// a five-word label needs no reasoning, only latency: the env layer
-	// overrides any reasoning.level the operator's config or environment sets.
-	// control.oneshot stays off so a labeler run never joins the registry.
+	// a five-word label needs no reasoning, only latency: the env layer overrides
+	// any reasoning.level, and control.oneshot stays off so a labeler run never joins the registry
 	cmd.Env = append(os.Environ(), "AJENT_REASONING_LEVEL=off", "AJENT_CONTROL_ONESHOT=false")
 	out, err := cmd.Output()
 	if err != nil {
@@ -230,9 +229,10 @@ func sanitizeSessionTitle(s string) string {
 	return ""
 }
 
-// clipRunes bounds s to at most n runes, then trims, mirroring the store's
-// SetSessionTitle so the cache always holds the value the row keeps.
-func clipRunes(s string, n int) string {
+// ClipRunes bounds s to at most n runes, then trims, mirroring the store's
+// SetSessionTitle so the cache always holds the value the row keeps. Sched
+// reuses it for bounded notes and pre-run output.
+func ClipRunes(s string, n int) string {
 	runes := []rune(s)
 	if len(runes) > n {
 		runes = runes[:n]

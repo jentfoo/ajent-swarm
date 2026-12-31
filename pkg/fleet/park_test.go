@@ -1,15 +1,11 @@
 package fleet
 
 import (
-	"context"
 	"encoding/json"
 	"os"
-	"slices"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/go-analyze/bulk"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -32,6 +28,7 @@ func newParkFleet(t *testing.T, window time.Duration) (*Manager, *fleettest.Stub
 		BackoffBase:    testBackoff,
 		BackoffMax:     testBackoffHi,
 		ParkIdleWindow: window,
+		Store:          newMemStore(),
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -84,6 +81,7 @@ func newProviderFleet(t *testing.T, window time.Duration,
 		BackoffBase:    testBackoff,
 		BackoffMax:     testBackoffHi,
 		ParkIdleWindow: window,
+		Store:          newMemStore(),
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -111,55 +109,9 @@ func bindProviderStub(t *testing.T, m *Manager, home, sessionID, token, model st
 	return f
 }
 
-// memParkStore is an in-memory ParkStore, the persistence seam restart
-// tests drive.
-type memParkStore struct {
-	mu   sync.Mutex
-	rows []ParkedPrompt
-	next int64
-}
-
-func newMemParkStore() *memParkStore { return &memParkStore{next: 1} }
-
-func (s *memParkStore) SavePark(_ context.Context, p ParkedPrompt) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	p.ID = s.next
-	s.next++
-	s.rows = append(s.rows, p)
-	return p.ID, nil
-}
-
-func (s *memParkStore) DeletePark(_ context.Context, id int64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.rows = bulk.SliceFilterInPlace(func(p ParkedPrompt) bool { return p.ID != id }, s.rows)
-	return nil
-}
-
-func (s *memParkStore) ClearParks(_ context.Context, sessionID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.rows = bulk.SliceFilterInPlace(func(p ParkedPrompt) bool { return p.SessionID != sessionID }, s.rows)
-	return nil
-}
-
-func (s *memParkStore) LoadParks(_ context.Context) ([]ParkedPrompt, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.rows), nil
-}
-
-// all snapshots the store for assertions.
-func (s *memParkStore) all() []ParkedPrompt {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.rows)
-}
-
 // startParkFleetAt starts a manager over an existing isolated home with the
 // persistence seam bound, so restart tests share one store across managers.
-func startParkFleetAt(t *testing.T, store ParkStore, window time.Duration, home string) *Manager {
+func startParkFleetAt(t *testing.T, store *memStore, window time.Duration, home string) *Manager {
 	t.Helper()
 	m := New(Options{
 		Log:            testLogger(),
@@ -169,7 +121,7 @@ func startParkFleetAt(t *testing.T, store ParkStore, window time.Duration, home 
 		BackoffBase:    testBackoff,
 		BackoffMax:     testBackoffHi,
 		ParkIdleWindow: window,
-		ParkStore:      store,
+		Store:          store,
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -191,6 +143,7 @@ func newChainParkFleet(t *testing.T) (*Manager, *fleettest.Stub, *fleettest.Stub
 		BackoffMax:     testBackoffHi,
 		ParkIdleWindow: chainWindow,
 		ChainPoll:      chainTickEvery,
+		Store:          newMemStore(),
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -211,11 +164,11 @@ func newChainParkFleet(t *testing.T) (*Manager, *fleettest.Stub, *fleettest.Stub
 // park store seeded with the given lines: the view is unseeded, standing in
 // for the reconnect wait a recreated session's parks land in. A short park
 // window lets the queue flush once the test connects the actor.
-func newBackoffActor(t *testing.T, lines ...string) (*sessionActor, *fleettest.Stub, *memParkStore) {
+func newBackoffActor(t *testing.T, lines ...string) (*sessionActor, *fleettest.Stub, *memStore) {
 	t.Helper()
 	const sid = "01PARKBACKOFF000000"
 	home := testutil.IsolateDir(t)
-	store := newMemParkStore()
+	store := newMemStore()
 	for _, line := range lines {
 		_, err := store.SavePark(t.Context(), ParkedPrompt{SessionID: sid, Line: line, QueuedAt: time.Now()})
 		require.NoError(t, err)
@@ -237,7 +190,7 @@ func newBackoffActor(t *testing.T, lines ...string) (*sessionActor, *fleettest.S
 		BackoffBase:    testBackoff,
 		BackoffMax:     testBackoffHi,
 		ParkIdleWindow: 50 * time.Millisecond,
-		ParkStore:      store,
+		Store:          store,
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -251,18 +204,18 @@ func TestParkPersistence(t *testing.T) {
 	t.Run("parked_lines_survive_restart", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemParkStore()
+		store := newMemStore()
 		f := chainPersistStub(t, home, "01PARKSESSION000000", "park.jsonl")
 
 		m1 := startParkFleetAt(t, store, time.Hour, home) // hold the flush past the stop
 		waitForState(t, m1, f.SessionID(), ChildOnline)
 		require.NoError(t, m1.QueueSubmit(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "later", PendingID: "p1"}))
-		require.Eventually(t, func() bool { return len(store.all()) == 1 }, time.Second, testPoll)
+		require.Eventually(t, func() bool { return len(store.allParks()) == 1 }, time.Second, testPoll)
 
 		m1.Stop()
 
-		// the restart re-adopts the session and its queue; a short window lets it flush
+		// the restart re-adopts the session and its queue, a short window lets it flush
 		m2 := startParkFleetAt(t, store, 50*time.Millisecond, home)
 		waitForState(t, m2, f.SessionID(), ChildOnline)
 		require.Eventually(t, func() bool { return len(submittedLines(f)) == 1 },
@@ -271,20 +224,20 @@ func TestParkPersistence(t *testing.T) {
 		lines := submittedLines(f)
 		assert.Equal(t, "later", lines[0])
 		// the delivered row is gone, so a second restart never resubmits it
-		assert.Empty(t, store.all())
+		assert.Empty(t, store.allParks())
 	})
 
 	t.Run("restart_recall_pops_the_stored_row", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemParkStore()
+		store := newMemStore()
 		f := chainPersistStub(t, home, "01PARKSESSION000000", "park.jsonl")
 
 		m1 := startParkFleetAt(t, store, time.Hour, home) // hold the flush past the stop
 		waitForState(t, m1, f.SessionID(), ChildOnline)
 		require.NoError(t, m1.QueueSubmit(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "held", PendingID: "p1"}))
-		require.Eventually(t, func() bool { return len(store.all()) == 1 }, time.Second, testPoll)
+		require.Eventually(t, func() bool { return len(store.allParks()) == 1 }, time.Second, testPoll)
 		m1.Stop()
 
 		m2 := startParkFleetAt(t, store, time.Hour, home) // keep holding, read it back
@@ -294,26 +247,26 @@ func TestParkPersistence(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, "held", params.Line)
 		// the recalled row is gone, nothing resubmits it after another restart
-		require.Eventually(t, func() bool { return len(store.all()) == 0 }, time.Second, testPoll)
+		require.Eventually(t, func() bool { return len(store.allParks()) == 0 }, time.Second, testPoll)
 	})
 
 	t.Run("exit_after_restart_clears_stored_rows", func(t *testing.T) {
 		t.Parallel()
 		home := testutil.IsolateDir(t)
-		store := newMemParkStore()
+		store := newMemStore()
 		f := chainPersistStub(t, home, "01PARKSESSION000000", "park.jsonl")
 
 		m1 := startParkFleetAt(t, store, time.Hour, home) // hold the flush past the stop
 		waitForState(t, m1, f.SessionID(), ChildOnline)
 		require.NoError(t, m1.QueueSubmit(t.Context(), f.SessionID(), ctl.SubmitParams{Line: "never"}))
-		require.Eventually(t, func() bool { return len(store.all()) == 1 }, time.Second, testPoll)
+		require.Eventually(t, func() bool { return len(store.allParks()) == 1 }, time.Second, testPoll)
 		m1.Stop()
 
 		m2 := startParkFleetAt(t, store, time.Hour, home) // keep holding past the exit
 		waitForState(t, m2, f.SessionID(), ChildOnline)
 		f.Exit("done")
 		waitForState(t, m2, f.SessionID(), ChildExited)
-		assert.Empty(t, store.all()) // nothing can flush past an exit, rows go with it
+		assert.Empty(t, store.allParks()) // nothing can flush past an exit, rows go with it
 	})
 }
 
@@ -646,13 +599,13 @@ func TestRestoreParks(t *testing.T) {
 		require.Nil(t, a.view) // never dialed: the reconnect backoff holds the actor
 
 		// a rebind's parks land while the actor still waits to connect, the
-		// recreate race the CI run hit; prepare arms the flush at connect
+		// recreate race the CI run hit, prepare arms the flush at connect
 		a.handle(msgRestoreParks{})
 		require.Len(t, a.parked, 1)
 		assert.Equal(t, "later", a.parked[0].params.Line)
 		assert.Nil(t, a.parkTimer) // nothing flushes while disconnected
 		assert.True(t, a.busyFloor.IsZero())
-		assert.Len(t, store.all(), 1) // the row stays until the line lands
+		assert.Len(t, store.allParks(), 1) // the row stays until the line lands
 	})
 
 	t.Run("flush_after_reconnect", func(t *testing.T) {
@@ -676,6 +629,6 @@ func TestRestoreParks(t *testing.T) {
 			return len(submittedLines(f)) == 1
 		}, 2*time.Second, testPoll)
 		assert.Equal(t, []string{"later"}, submittedLines(f))
-		assert.Empty(t, store.all()) // the delivered row never resubmits
+		assert.Empty(t, store.allParks()) // the delivered row never resubmits
 	})
 }

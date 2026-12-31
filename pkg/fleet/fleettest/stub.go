@@ -527,8 +527,8 @@ func (c *stubConn) requireSeat(req ctl.Request) bool {
 	return false
 }
 
-// oneshotRefusal answers ajent's one-shot refusal for a seat verb; false when
-// the stub is no one-shot.
+// oneshotRefusal answers ajent's one-shot refusal for a seat verb, false when
+// the stub is not a one-shot.
 func (c *stubConn) oneshotRefusal(req ctl.Request) bool {
 	if !c.s.oneshot {
 		return false

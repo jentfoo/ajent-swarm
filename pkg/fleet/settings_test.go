@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,56 +23,6 @@ import (
 	"github.com/jentfoo/ajent/pkg/session"
 )
 
-// settingsMemStore is an in-memory SettingsStore for manager-level tests,
-// recording whether each write-through arrived with a deadline.
-type settingsMemStore struct {
-	mu       sync.Mutex
-	settings map[string]string
-	bounded  map[string]bool // key -> its newest write carried a deadline
-}
-
-func newSettingsMemStore() *settingsMemStore {
-	return &settingsMemStore{
-		settings: make(map[string]string),
-		bounded:  make(map[string]bool),
-	}
-}
-
-func (s *settingsMemStore) SetSetting(ctx context.Context, key, value string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, s.bounded[key] = ctx.Deadline()
-	if value == "" {
-		delete(s.settings, key)
-		return nil
-	}
-	s.settings[key] = value
-	return nil
-}
-
-// wroteBounded reports whether the key's newest write arrived with a deadline.
-func (s *settingsMemStore) wroteBounded(key string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.bounded[key]
-}
-
-func (s *settingsMemStore) Setting(_ context.Context, key string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.settings[key], nil
-}
-
-func (s *settingsMemStore) snapshot() map[string]string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make(map[string]string, len(s.settings))
-	for k, v := range s.settings {
-		out[k] = v
-	}
-	return out
-}
-
 // storeDoor is one SetSetting parked before its row lands, released by the test.
 type storeDoor struct {
 	value string
@@ -83,15 +32,15 @@ type storeDoor struct {
 // gatedSettingsStore parks every SetSetting at a door until the test releases
 // it, so tests pace write-throughs deterministically and watch their order.
 type gatedSettingsStore struct {
-	settingsMemStore
+	*memStore
 	started atomic.Int64 // writes that reached a door
 	doors   chan *storeDoor
 }
 
 func newGatedSettingsStore() *gatedSettingsStore {
 	return &gatedSettingsStore{
-		settingsMemStore: *newSettingsMemStore(),
-		doors:            make(chan *storeDoor, 16),
+		memStore: newMemStore(),
+		doors:    make(chan *storeDoor, 16),
 	}
 }
 
@@ -100,7 +49,7 @@ func (s *gatedSettingsStore) SetSetting(ctx context.Context, key, value string) 
 	s.started.Add(1)
 	s.doors <- door
 	<-door.pass
-	return s.settingsMemStore.SetSetting(ctx, key, value)
+	return s.memStore.SetSetting(ctx, key, value)
 }
 
 // nextDoor waits for the next write to reach its door.
@@ -121,7 +70,7 @@ var errPausedWriteFailed = errors.New("paused write failed")
 // failingPausedStore rejects paused-set writes while armed, so tests can hold
 // the auto-group reset's persistence back.
 type failingPausedStore struct {
-	settingsMemStore
+	*memStore
 	failPaused atomic.Bool
 }
 
@@ -129,7 +78,7 @@ func (s *failingPausedStore) SetSetting(ctx context.Context, key, value string) 
 	if key == SettingKeyAutoGroupPaused && s.failPaused.Load() {
 		return errPausedWriteFailed
 	}
-	return s.settingsMemStore.SetSetting(ctx, key, value)
+	return s.memStore.SetSetting(ctx, key, value)
 }
 
 func TestSettings(t *testing.T) {
@@ -143,7 +92,7 @@ func TestSettings(t *testing.T) {
 		go func() { doneA <- m.SetTitleModel(ctx, "alpha") }()
 		doorA := store.nextDoor(t)
 		require.Equal(t, "alpha", doorA.value)
-		assert.Empty(t, store.snapshot()) // parked before the row landed
+		assert.Empty(t, store.settingsSnapshot()) // parked before the row landed
 
 		doneB := make(chan error, 1)
 		go func() { doneB <- m.SetTitleModel(ctx, "beta") }()
@@ -155,13 +104,13 @@ func TestSettings(t *testing.T) {
 
 		doorA.pass <- struct{}{}
 		require.Eventually(t, func() bool { return m.TitleModel() == "alpha" }, time.Second, testPoll)
-		assert.Equal(t, "alpha", store.snapshot()[SettingKeyTitleModel])
+		assert.Equal(t, "alpha", store.settingsSnapshot()[SettingKeyTitleModel])
 
 		doorB := store.nextDoor(t) // beta enters only after alpha fully landed
 		require.Equal(t, "beta", doorB.value)
 		doorB.pass <- struct{}{}
 		require.Eventually(t, func() bool { return m.TitleModel() == "beta" }, time.Second, testPoll)
-		assert.Equal(t, "beta", store.snapshot()[SettingKeyTitleModel])
+		assert.Equal(t, "beta", store.settingsSnapshot()[SettingKeyTitleModel])
 
 		require.NoError(t, <-doneA)
 		require.NoError(t, <-doneB)
@@ -187,7 +136,7 @@ func TestSettings(t *testing.T) {
 
 		doorOff.pass <- struct{}{}
 		require.Eventually(t, func() bool { return !m.AutoGroupLaunches() }, time.Second, testPoll)
-		assert.Equal(t, "0", store.snapshot()[SettingKeyAutoGroup])
+		assert.Equal(t, "0", store.settingsSnapshot()[SettingKeyAutoGroup])
 
 		doorOn := store.nextDoor(t)
 		require.Equal(t, "1", doorOn.value)
@@ -207,14 +156,14 @@ func TestSettings(t *testing.T) {
 		assert.Equal(t, map[string]string{
 			SettingKeyAutoGroup:       "1",
 			SettingKeyAutoGroupPaused: "[]",
-		}, store.snapshot())
+		}, store.settingsSnapshot())
 
 		require.NoError(t, <-doneA)
 		require.NoError(t, <-doneB)
 	})
 
 	t.Run("reset_failed_write_reports", func(t *testing.T) {
-		store := &failingPausedStore{settingsMemStore: *newSettingsMemStore()}
+		store := &failingPausedStore{memStore: newMemStore()}
 		bin, _ := fakeNamerBin(t)
 		m, _ := newTestFleetWithSettings(t, store, bin)
 		dirA, dirB := t.TempDir(), t.TempDir()
@@ -237,7 +186,7 @@ func TestSettings(t *testing.T) {
 		// a retry once the store recovers clears memory and persistence together
 		store.failPaused.Store(false)
 		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), true))
-		assert.Equal(t, "[]", store.snapshot()[SettingKeyAutoGroupPaused])
+		assert.Equal(t, "[]", store.settingsSnapshot()[SettingKeyAutoGroupPaused])
 		m.mu.Lock()
 		remaining := len(m.autoGroupPaused)
 		m.mu.Unlock()
@@ -245,7 +194,7 @@ func TestSettings(t *testing.T) {
 	})
 
 	t.Run("reset_clears_persisted_pauses", func(t *testing.T) {
-		store := newSettingsMemStore()
+		store := newMemStore()
 		dir := filepath.Clean(t.TempDir())
 		require.NoError(t, store.SetSetting(t.Context(), SettingKeyAutoGroupPaused, `["`+dir+`"]`))
 		bin, _ := fakeNamerBin(t)
@@ -253,7 +202,7 @@ func TestSettings(t *testing.T) {
 
 		// the reset reports success only once the stored set cleared
 		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), true))
-		assert.Equal(t, "[]", store.snapshot()[SettingKeyAutoGroupPaused])
+		assert.Equal(t, "[]", store.settingsSnapshot()[SettingKeyAutoGroupPaused])
 
 		// a fresh manager over the same store finds nothing to resurrect
 		reborn, _ := newTestFleetWithSettings(t, store, bin)
@@ -265,7 +214,7 @@ func TestSettings(t *testing.T) {
 	})
 
 	t.Run("paused_persist_bounded", func(t *testing.T) {
-		store := newSettingsMemStore()
+		store := newMemStore()
 		bin, _ := fakeNamerBin(t)
 		m, _ := newTestFleetWithSettings(t, store, bin)
 
@@ -283,12 +232,12 @@ func TestSettings(t *testing.T) {
 		m.autoGroupPaused[filepath.Clean(dirB)] = struct{}{}
 		m.mu.Unlock()
 		assert.Nil(t, m.ResumeAutoGroup("", dirA))
-		assert.Equal(t, `["`+filepath.Clean(dirB)+`"]`, store.snapshot()[SettingKeyAutoGroupPaused])
+		assert.Equal(t, `["`+filepath.Clean(dirB)+`"]`, store.settingsSnapshot()[SettingKeyAutoGroupPaused])
 		assert.True(t, store.wroteBounded(SettingKeyAutoGroupPaused))
 	})
 
 	t.Run("paused_array_survives_restart", func(t *testing.T) {
-		store := newSettingsMemStore()
+		store := newMemStore()
 		bin, _ := fakeNamerBin(t)
 
 		// a pause set many times a model key's length: the array must persist
@@ -313,7 +262,7 @@ func TestSettings(t *testing.T) {
 		// resuming one directory rewrites the set whole, the rest parse back
 		assert.Nil(t, m.ResumeAutoGroup("", dirs[0]))
 		var kept []string
-		require.NoError(t, json.Unmarshal([]byte(store.snapshot()[SettingKeyAutoGroupPaused]), &kept))
+		require.NoError(t, json.Unmarshal([]byte(store.settingsSnapshot()[SettingKeyAutoGroupPaused]), &kept))
 		assert.Equal(t, dirs[1:], kept)
 
 		// a fresh manager over the same store restores every remaining path
@@ -325,7 +274,7 @@ func TestSettings(t *testing.T) {
 	})
 
 	t.Run("title_model_roundtrip", func(t *testing.T) {
-		store := newSettingsMemStore()
+		store := newMemStore()
 		bin, _ := fakeNamerBin(t)
 		m, _ := newTestFleetWithSettings(t, store, bin)
 
@@ -333,29 +282,15 @@ func TestSettings(t *testing.T) {
 
 		require.NoError(t, m.SetTitleModel(t.Context(), " namer-model "))
 		assert.Equal(t, "namer-model", m.TitleModel())
-		assert.Equal(t, map[string]string{SettingKeyTitleModel: "namer-model"}, store.snapshot())
+		assert.Equal(t, map[string]string{SettingKeyTitleModel: "namer-model"}, store.settingsSnapshot())
 
 		require.NoError(t, m.SetTitleModel(t.Context(), ""))
 		assert.Empty(t, m.TitleModel())
-		assert.Empty(t, store.snapshot()) // clearing removes the row
-	})
-
-	t.Run("title_model_needs_store", func(t *testing.T) {
-		testutil.IsolateHome(t)
-		m := New(Options{Log: testLogger(), PollInterval: testPoll,
-			BackoffBase: testBackoff, BackoffMax: testBackoffHi})
-		ctx, cancel := context.WithCancel(t.Context())
-		m.Start(ctx)
-		t.Cleanup(func() {
-			cancel()
-			m.Stop()
-		})
-
-		assert.ErrorIs(t, m.SetTitleModel(t.Context(), "m"), ErrNoSettingStore)
+		assert.Empty(t, store.settingsSnapshot()) // clearing removes the row
 	})
 
 	t.Run("auto_group_roundtrip", func(t *testing.T) {
-		store := newSettingsMemStore()
+		store := newMemStore()
 		bin, _ := fakeNamerBin(t)
 		m, _ := newTestFleetWithSettings(t, store, bin)
 
@@ -363,7 +298,7 @@ func TestSettings(t *testing.T) {
 
 		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), false))
 		assert.False(t, m.AutoGroupLaunches())
-		assert.Equal(t, map[string]string{SettingKeyAutoGroup: "0"}, store.snapshot())
+		assert.Equal(t, map[string]string{SettingKeyAutoGroup: "0"}, store.settingsSnapshot())
 
 		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), true))
 		assert.True(t, m.AutoGroupLaunches())
@@ -371,11 +306,11 @@ func TestSettings(t *testing.T) {
 		assert.Equal(t, map[string]string{
 			SettingKeyAutoGroup:       "1",
 			SettingKeyAutoGroupPaused: "[]",
-		}, store.snapshot())
+		}, store.settingsSnapshot())
 	})
 
 	t.Run("auto_group_off_survives_restart", func(t *testing.T) {
-		store := newSettingsMemStore()
+		store := newMemStore()
 		bin, _ := fakeNamerBin(t)
 		m, _ := newTestFleetWithSettings(t, store, bin)
 		require.NoError(t, m.SetAutoGroupLaunches(t.Context(), false))
@@ -385,17 +320,9 @@ func TestSettings(t *testing.T) {
 		assert.False(t, reborn.AutoGroupLaunches())
 	})
 
-	t.Run("auto_group_needs_store", func(t *testing.T) {
-		testutil.IsolateHome(t)
-		m := New(Options{Log: testLogger(), PollInterval: testPoll,
-			BackoffBase: testBackoff, BackoffMax: testBackoffHi})
-
-		assert.ErrorIs(t, m.SetAutoGroupLaunches(t.Context(), false), ErrNoSettingStore)
-	})
-
 	t.Run("namer_runs_configured_model", func(t *testing.T) {
 		logPath := filepath.Join(t.TempDir(), "namer-args.log")
-		store := newSettingsMemStore()
+		store := newMemStore()
 		m, home := newTestFleetWithSettings(t, store, argsNamerBin(t, logPath, false))
 		require.NoError(t, m.SetTitleModel(t.Context(), "namer-model"))
 
@@ -404,12 +331,12 @@ func TestSettings(t *testing.T) {
 		run, err := os.ReadFile(logPath)
 		require.NoError(t, err)
 		assert.Contains(t, string(run), "--model namer-model")
-		assert.Equal(t, map[string]string{SettingKeyTitleModel: "namer-model"}, store.snapshot())
+		assert.Equal(t, map[string]string{SettingKeyTitleModel: "namer-model"}, store.settingsSnapshot())
 	})
 
 	t.Run("namer_falls_back_to_default", func(t *testing.T) {
 		logPath := filepath.Join(t.TempDir(), "namer-args.log")
-		store := newSettingsMemStore()
+		store := newMemStore()
 		m, home := newTestFleetWithSettings(t, store, argsNamerBin(t, logPath, true))
 		require.NoError(t, m.SetTitleModel(t.Context(), "missing-model"))
 
@@ -417,7 +344,7 @@ func TestSettings(t *testing.T) {
 		// naming attempt still lands a label through the plain run
 		nameOneSession(t, m, home, "01NAMERFALLBK00000001")
 
-		assert.Empty(t, store.snapshot())
+		assert.Empty(t, store.settingsSnapshot())
 		assert.Empty(t, m.TitleModel())
 		run, err := os.ReadFile(logPath)
 		require.NoError(t, err)
@@ -437,7 +364,7 @@ func argsNamerBin(t *testing.T, logPath string, failWithModel bool) string {
 	return path
 }
 
-func newTestFleetWithSettings(t *testing.T, store SettingsStore, bin string) (*Manager, string) {
+func newTestFleetWithSettings(t *testing.T, store Store, bin string) (*Manager, string) {
 	t.Helper()
 	home := testutil.IsolateHome(t)
 	m := New(Options{
@@ -448,8 +375,7 @@ func newTestFleetWithSettings(t *testing.T, store SettingsStore, bin string) (*M
 		BackoffBase:   testBackoff,
 		BackoffMax:    testBackoffHi,
 		AjentBin:      bin,
-		TitleStore:    newTitleMemStore(),
-		SettingStore:  store,
+		Store:         store,
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	m.Start(ctx)

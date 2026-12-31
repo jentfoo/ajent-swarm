@@ -145,7 +145,7 @@ func TestRebindSession(t *testing.T) {
 		_, err = st.CreateChild(ctx, Child{PID: 1, SessionID: "01OLD", StartedAt: time.UnixMilli(1)})
 		require.NoError(t, err)
 		// two resume jobs reach the old session, by id and by transcript
-		// path; a named job reaches a name and never moves
+		// path, a named job reaches a name and never moves
 		for _, job := range []Job{
 			{Name: "by id", SpawnMode: "resume", SessionTarget: "01OLD"},
 			{Name: "by path", SpawnMode: "resume", SessionTarget: "/home/you/.ajent/sessions/01OLD.jsonl"},

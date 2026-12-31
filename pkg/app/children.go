@@ -9,23 +9,25 @@ import (
 	"github.com/jentfoo/ajent-swarm/pkg/store"
 )
 
-// childStore adapts the SQLite store to fleet's ChildStore interface, so
-// neither package carries the other's types.
-type childStore struct{ st *store.Store }
+// fleetStore adapts the SQLite store to fleet's Store interface, so neither
+// package carries the other's types.
+type fleetStore struct{ st *store.Store }
 
-func (a childStore) CreateChild(ctx context.Context, rec fleet.ChildRecord) (int64, error) {
+var _ fleet.Store = fleetStore{}
+
+func (a fleetStore) CreateChild(ctx context.Context, rec fleet.ChildRecord) (int64, error) {
 	return a.st.CreateChild(ctx, childRow(rec))
 }
 
-func (a childStore) CreateChildIfAbsent(ctx context.Context, rec fleet.ChildRecord) (int64, bool, error) {
+func (a fleetStore) CreateChildIfAbsent(ctx context.Context, rec fleet.ChildRecord) (int64, bool, error) {
 	return a.st.CreateChildIfAbsent(ctx, childRow(rec))
 }
 
-func (a childStore) UpdateChild(ctx context.Context, rec fleet.ChildRecord) error {
+func (a fleetStore) UpdateChild(ctx context.Context, rec fleet.ChildRecord) error {
 	return a.st.UpdateChild(ctx, childRow(rec))
 }
 
-func (a childStore) DeleteChild(ctx context.Context, id int64) error {
+func (a fleetStore) DeleteChild(ctx context.Context, id int64) error {
 	return a.st.DeleteChild(ctx, id)
 }
 
@@ -54,7 +56,7 @@ func childRow(rec fleet.ChildRecord) store.Child {
 	}
 }
 
-func (a childStore) Children(ctx context.Context) ([]fleet.ChildRecord, error) {
+func (a fleetStore) Children(ctx context.Context) ([]fleet.ChildRecord, error) {
 	rows, err := a.st.Children(ctx)
 	if err != nil {
 		return nil, err
@@ -85,42 +87,33 @@ func (a childStore) Children(ctx context.Context) ([]fleet.ChildRecord, error) {
 	return out, nil
 }
 
-// titleStore adapts the SQLite store to fleet's TitleStore interface.
-type titleStore struct{ st *store.Store }
-
-func (a titleStore) SetSessionTitle(ctx context.Context, sessionID, title string) error {
+func (a fleetStore) SetSessionTitle(ctx context.Context, sessionID, title string) error {
 	return a.st.SetSessionTitle(ctx, sessionID, title)
 }
 
-func (a titleStore) SessionTitles(ctx context.Context) (map[string]string, error) {
+func (a fleetStore) SessionTitles(ctx context.Context) (map[string]string, error) {
 	return a.st.SessionTitles(ctx)
 }
 
-func (a titleStore) SessionTitle(ctx context.Context, sessionID string) (string, bool, error) {
+func (a fleetStore) SessionTitle(ctx context.Context, sessionID string) (string, bool, error) {
 	return a.st.SessionTitle(ctx, sessionID)
 }
 
-// settingsStore adapts the SQLite store to fleet's SettingsStore interface.
-type settingsStore struct{ st *store.Store }
-
-func (a settingsStore) Setting(ctx context.Context, key string) (string, error) {
+func (a fleetStore) Setting(ctx context.Context, key string) (string, error) {
 	return a.st.Setting(ctx, key)
 }
 
-func (a settingsStore) SetSetting(ctx context.Context, key, value string) error {
+func (a fleetStore) SetSetting(ctx context.Context, key, value string) error {
 	return a.st.SetSetting(ctx, key, value)
 }
 
-// recallStore adapts the SQLite store to fleet's RecallStore interface.
-type recallStore struct{ st *store.Store }
-
-func (a recallStore) RecordRecallLine(ctx context.Context,
+func (a fleetStore) RecordRecallLine(ctx context.Context,
 	workspace, text string, at time.Time,
 ) (int64, error) {
 	return a.st.RecordRecallLine(ctx, workspace, text, at)
 }
 
-func (a recallStore) ScrubRecallLine(ctx context.Context, id int64) error {
+func (a fleetStore) ScrubRecallLine(ctx context.Context, id int64) error {
 	err := a.st.ScrubRecallLine(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil // the cap already pruned the row, nothing to withhold
@@ -128,7 +121,7 @@ func (a recallStore) ScrubRecallLine(ctx context.Context, id int64) error {
 	return err
 }
 
-func (a recallStore) RecallLines(ctx context.Context,
+func (a fleetStore) RecallLines(ctx context.Context,
 	workspace, query string, limit int,
 ) ([]fleet.RecallLine, error) {
 	rows, err := a.st.RecallLines(ctx, workspace, query, limit)
@@ -142,22 +135,19 @@ func (a recallStore) RecallLines(ctx context.Context,
 	return out, nil
 }
 
-// ackStore adapts the SQLite store to fleet's AckStore interface.
-type ackStore struct{ st *store.Store }
-
-func (a ackStore) AckDialog(ctx context.Context,
+func (a fleetStore) AckDialog(ctx context.Context,
 	sessionID string, pid int, dialogID uint64, at time.Time,
 ) error {
 	return a.st.AckDialog(ctx, sessionID, pid, dialogID, at)
 }
 
-func (a ackStore) AckTurn(ctx context.Context,
+func (a fleetStore) AckTurn(ctx context.Context,
 	sessionID string, turnEnd int64, at time.Time,
 ) error {
 	return a.st.AckTurn(ctx, sessionID, turnEnd, at)
 }
 
-func (a ackStore) DialogAcks(ctx context.Context) ([]fleet.DialogAck, error) {
+func (a fleetStore) DialogAcks(ctx context.Context) ([]fleet.DialogAck, error) {
 	rows, err := a.st.DialogAcks(ctx)
 	if err != nil {
 		return nil, err
@@ -172,22 +162,19 @@ func (a ackStore) DialogAcks(ctx context.Context) ([]fleet.DialogAck, error) {
 	return out, nil
 }
 
-func (a ackStore) TurnAcks(ctx context.Context) (map[string]int64, error) {
+func (a fleetStore) TurnAcks(ctx context.Context) (map[string]int64, error) {
 	return a.st.TurnAcks(ctx)
 }
 
-// chainStore adapts the SQLite store to fleet's ChainStore interface.
-type chainStore struct{ st *store.Store }
-
-func (a chainStore) SaveChain(ctx context.Context, ch fleet.Chain) error {
+func (a fleetStore) SaveChain(ctx context.Context, ch fleet.Chain) error {
 	return a.st.SaveChain(ctx, chainRow(ch))
 }
 
-func (a chainStore) DeleteChain(ctx context.Context, id string) error {
+func (a fleetStore) DeleteChain(ctx context.Context, id string) error {
 	return a.st.DeleteChain(ctx, id)
 }
 
-func (a chainStore) LoadChains(ctx context.Context) ([]fleet.Chain, error) {
+func (a fleetStore) LoadChains(ctx context.Context) ([]fleet.Chain, error) {
 	rows, err := a.st.LoadChains(ctx)
 	if err != nil {
 		return nil, err
@@ -218,25 +205,22 @@ func chainRow(ch fleet.Chain) store.Chain {
 	}
 }
 
-// parkStore adapts the SQLite store to fleet's ParkStore interface.
-type parkStore struct{ st *store.Store }
-
-func (a parkStore) SavePark(ctx context.Context, p fleet.ParkedPrompt) (int64, error) {
+func (a fleetStore) SavePark(ctx context.Context, p fleet.ParkedPrompt) (int64, error) {
 	return a.st.SavePark(ctx, store.Park{
 		SessionID: p.SessionID, Line: p.Line, PendingID: p.PendingID,
 		QueuedAt: p.QueuedAt.UnixMilli(),
 	})
 }
 
-func (a parkStore) DeletePark(ctx context.Context, id int64) error {
+func (a fleetStore) DeletePark(ctx context.Context, id int64) error {
 	return a.st.DeletePark(ctx, id)
 }
 
-func (a parkStore) ClearParks(ctx context.Context, sessionID string) error {
+func (a fleetStore) ClearParks(ctx context.Context, sessionID string) error {
 	return a.st.ClearParks(ctx, sessionID)
 }
 
-func (a parkStore) LoadParks(ctx context.Context) ([]fleet.ParkedPrompt, error) {
+func (a fleetStore) LoadParks(ctx context.Context) ([]fleet.ParkedPrompt, error) {
 	rows, err := a.st.LoadParks(ctx)
 	if err != nil {
 		return nil, err
@@ -255,22 +239,19 @@ func (a parkStore) LoadParks(ctx context.Context) ([]fleet.ParkedPrompt, error) 
 	return out, nil
 }
 
-// groupStore adapts the SQLite store to fleet's GroupStore interface.
-type groupStore struct{ st *store.Store }
-
-func (a groupStore) SaveGroup(ctx context.Context, g fleet.Group) error {
+func (a fleetStore) SaveGroup(ctx context.Context, g fleet.Group) error {
 	return a.st.SaveGroup(ctx, groupRow(g))
 }
 
-func (a groupStore) AssignSessions(ctx context.Context, groupID string, sessionIDs []string) error {
+func (a fleetStore) AssignSessions(ctx context.Context, groupID string, sessionIDs []string) error {
 	return a.st.AssignSessions(ctx, groupID, sessionIDs)
 }
 
-func (a groupStore) DeleteGroup(ctx context.Context, id string) error {
+func (a fleetStore) DeleteGroup(ctx context.Context, id string) error {
 	return a.st.DeleteGroup(ctx, id)
 }
 
-func (a groupStore) LoadGroups(ctx context.Context) ([]fleet.Group, error) {
+func (a fleetStore) LoadGroups(ctx context.Context) ([]fleet.Group, error) {
 	rows, err := a.st.LoadGroups(ctx)
 	if err != nil {
 		return nil, err
@@ -293,10 +274,7 @@ func groupRow(g fleet.Group) store.Group {
 	}
 }
 
-// recoveryStore adapts the SQLite store to fleet's RecoveryStore interface.
-type recoveryStore struct{ st *store.Store }
-
-func (a recoveryStore) LoadRecovery(ctx context.Context) (fleet.RecoveryRecord, bool, error) {
+func (a fleetStore) LoadRecovery(ctx context.Context) (fleet.RecoveryRecord, bool, error) {
 	rec, ok, err := a.st.LoadRecovery(ctx)
 	return fleet.RecoveryRecord{
 		State: rec.State, CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt,
@@ -304,13 +282,13 @@ func (a recoveryStore) LoadRecovery(ctx context.Context) (fleet.RecoveryRecord, 
 	}, ok, err
 }
 
-func (a recoveryStore) SaveRecovery(ctx context.Context, rec fleet.RecoveryRecord) error {
+func (a fleetStore) SaveRecovery(ctx context.Context, rec fleet.RecoveryRecord) error {
 	return a.st.SaveRecovery(ctx, store.Recovery{
 		State: rec.State, CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt,
 		ResolvedAt: rec.ResolvedAt, Payload: rec.Payload,
 	})
 }
 
-func (a recoveryStore) RebindSession(ctx context.Context, oldID, newID string) error {
+func (a fleetStore) RebindSession(ctx context.Context, oldID, newID string) error {
 	return a.st.RebindSession(ctx, oldID, newID)
 }

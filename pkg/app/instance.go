@@ -57,7 +57,7 @@ func holderDescription(dir string) string {
 
 // ensureStateDir creates the state directory when missing and tightens its
 // permissions, reporting what changed. The default resolves beside ajent's own
-// data through paths.SubDir so both share one tightening behavior.
+// data, tightened the same way ajent tightens its directories.
 func ensureStateDir(state string) (dir string, warn string, err error) {
 	if state == "" {
 		return paths.SubDir(swarmDirName)

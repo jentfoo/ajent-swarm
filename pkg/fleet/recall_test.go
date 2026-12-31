@@ -1,12 +1,10 @@
 package fleet
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,78 +18,9 @@ import (
 	"github.com/jentfoo/ajent/pkg/session"
 )
 
-// fakeRecallStore records what the actors mirror, so tests assert on the
-// rows a submit path wrote and the scrubs a commit or redaction applied.
-type fakeRecallStore struct {
-	mu     sync.Mutex
-	rows   map[int64]recallRow
-	nextID int64
-	scrubs []int64
-}
-
-type recallRow struct {
-	workspace string
-	text      string
-	at        time.Time
-}
-
-func newFakeRecallStore() *fakeRecallStore {
-	return &fakeRecallStore{rows: make(map[int64]recallRow), nextID: 100}
-}
-
-func (f *fakeRecallStore) RecordRecallLine(_ context.Context, workspace, text string, at time.Time) (int64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.nextID++
-	f.rows[f.nextID] = recallRow{workspace: workspace, text: text, at: at}
-	return f.nextID, nil
-}
-
-func (f *fakeRecallStore) ScrubRecallLine(_ context.Context, id int64) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	row, ok := f.rows[id]
-	if !ok {
-		return assert.AnError
-	}
-	f.scrubs = append(f.scrubs, id)
-	row.text = ""
-	f.rows[id] = row
-	return nil
-}
-
-func (f *fakeRecallStore) RecallLines(_ context.Context, workspace, _ string, _ int) ([]RecallLine, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []RecallLine
-	for id, row := range f.rows {
-		if row.workspace != workspace || row.text == "" {
-			continue
-		}
-		out = append(out, RecallLine{ID: id, Text: row.text, CreatedAt: row.at})
-	}
-	return out, nil
-}
-
-func (f *fakeRecallStore) texts() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	out := make([]string, 0, len(f.rows))
-	for _, row := range f.rows {
-		out = append(out, row.workspace+"|"+row.text)
-	}
-	return out
-}
-
-func (f *fakeRecallStore) scrubbed() []int64 {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]int64(nil), f.scrubs...)
-}
-
 // recallFleet starts a manager with the fake recall store over one stub
 // session serving the usual /repo workspace.
-func recallFleet(t *testing.T, rs *fakeRecallStore) (*Manager, *fleettest.Stub) {
+func recallFleet(t *testing.T, rs *memStore) (*Manager, *fleettest.Stub) {
 	t.Helper()
 	home := testutil.IsolateHome(t)
 	m := New(Options{
@@ -101,7 +30,7 @@ func recallFleet(t *testing.T, rs *fakeRecallStore) (*Manager, *fleettest.Stub) 
 		PollInterval:  testPoll,
 		BackoffBase:   testBackoff,
 		BackoffMax:    testBackoffHi,
-		RecallStore:   rs,
+		Store:         rs,
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -140,7 +69,7 @@ func waitForCommit(t *testing.T, m *Manager, sessionID, id string) {
 
 // waitForRecord waits until the wanted recall rows landed in the mirror: the
 // submit reply intentionally outruns the mirror write.
-func waitForRecord(t *testing.T, rs *fakeRecallStore, want ...string) {
+func waitForRecord(t *testing.T, rs *memStore, want ...string) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		texts := rs.texts()
@@ -155,7 +84,7 @@ func waitForRecord(t *testing.T, rs *fakeRecallStore, want ...string) {
 
 func TestSubmitTrackedRecall(t *testing.T) {
 	t.Run("typed_prompt_records", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "explain this diff", PendingID: "c1"}))
@@ -165,7 +94,7 @@ func TestSubmitTrackedRecall(t *testing.T) {
 	})
 
 	t.Run("slash_and_shell_never_record", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		for _, line := range []string{"/compact", "!ls -la", "!!rm -rf /"} {
 			require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
@@ -175,7 +104,7 @@ func TestSubmitTrackedRecall(t *testing.T) {
 	})
 
 	t.Run("escaped_lines_are_prompts", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "//not a command", PendingID: "c1"}))
@@ -189,7 +118,7 @@ func TestSubmitTrackedRecall(t *testing.T) {
 	})
 
 	t.Run("secret_prefix_records_withheld", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "secret:hunter2", PendingID: "c1"}))
@@ -210,7 +139,7 @@ func TestSubmitTrackedRecall(t *testing.T) {
 	})
 
 	t.Run("refused_submit_records_nothing", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		f.Refuse(ctl.MethodSubmit, ctl.CodeBusy, "prompt queue is full")
 		require.Error(t, m.SubmitTracked(t.Context(), f.SessionID(),
@@ -219,7 +148,7 @@ func TestSubmitTrackedRecall(t *testing.T) {
 	})
 
 	t.Run("scheduler_path_records_nothing", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.Submit(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "scheduled prompt", PendingID: "run-1"}))
@@ -229,7 +158,7 @@ func TestSubmitTrackedRecall(t *testing.T) {
 
 func TestRecallLedger(t *testing.T) {
 	t.Run("normal_commit_resolves", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "queued prompt", PendingID: "c1"}))
@@ -247,7 +176,7 @@ func TestRecallLedger(t *testing.T) {
 	})
 
 	t.Run("injected_commit_withholds", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "odd landing", PendingID: "c1"}))
@@ -259,7 +188,7 @@ func TestRecallLedger(t *testing.T) {
 	})
 
 	t.Run("redacted_queue_row_withholds", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "turned secret", PendingID: "c1"}))
@@ -271,7 +200,7 @@ func TestRecallLedger(t *testing.T) {
 	})
 
 	t.Run("drop_is_absence_not_redaction", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "interrupted", PendingID: "c1"}))
@@ -291,13 +220,13 @@ func TestRecallLedger(t *testing.T) {
 	})
 
 	t.Run("backfill_resolves_after_reconnect", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "dropped mid-flight", PendingID: "c1"}))
 
 		// the commit rides the transcript a reconnect backfills, no live
-		// entry.append announces it again; write before the drop so the
+		// entry.append announces it again, write before the drop so the
 		// reconnect's one backfill always sees the settled head
 		data, err := json.Marshal(session.MessageData{
 			Message:  llm.Text(llm.RoleUser, "typed body"),
@@ -313,7 +242,7 @@ func TestRecallLedger(t *testing.T) {
 	})
 
 	t.Run("backfill_redaction_withholds", func(t *testing.T) {
-		rs := newFakeRecallStore()
+		rs := newMemStore()
 		m, f := recallFleet(t, rs)
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "secret while queued", PendingID: "c1"}))
@@ -330,13 +259,12 @@ func TestRecallLedger(t *testing.T) {
 }
 
 func TestRecallLines(t *testing.T) {
-	// the listing merges ajent's own recall store with the mirror; IsolateHome
+	// the listing merges ajent's own recall store with the mirror, IsolateHome
 	// pins AJENT_HOME so helpers writing through session.NewStore land where
 	// the manager reads
 
 	t.Run("serves_the_session_workspace", func(t *testing.T) {
-		rs := newFakeRecallStore()
-		m, f := recallFleet(t, rs)
+		m, f := recallFleet(t, newMemStore())
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "listed prompt", PendingID: "c1"}))
 
@@ -351,7 +279,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("unknown_session_refused", func(t *testing.T) {
-		m, _ := recallFleet(t, newFakeRecallStore())
+		m, _ := recallFleet(t, newMemStore())
 		_, err := m.RecallLines(t.Context(), "01NOBODY00000000", "", 10)
 		require.ErrorIs(t, err, ErrUnknownSession)
 	})
@@ -371,7 +299,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("serves_cli_typed_lines", func(t *testing.T) {
-		m, f := recallFleet(t, newFakeRecallStore())
+		m, f := recallFleet(t, newMemStore())
 		appendTypedLine(t, "/repo", "typed in the cli")
 		appendTypedLine(t, "/repo", "secret:hunter2")
 
@@ -383,7 +311,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("backfills_recorded_prompts", func(t *testing.T) {
-		m, f := recallFleet(t, newFakeRecallStore())
+		m, f := recallFleet(t, newMemStore())
 		recordPromptTranscript(t, "/repo", "prompt from an older transcript")
 
 		rows, err := m.RecallLines(t.Context(), f.SessionID(), "", 10)
@@ -395,7 +323,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("typed_line_joins_recorded_time", func(t *testing.T) {
-		m, f := recallFleet(t, newFakeRecallStore())
+		m, f := recallFleet(t, newMemStore())
 		recordPromptTranscript(t, "/repo", "shared text")
 		appendTypedLine(t, "/repo", "shared text")
 
@@ -406,8 +334,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("mirror_row_dedupes", func(t *testing.T) {
-		rs := newFakeRecallStore()
-		m, f := recallFleet(t, rs)
+		m, f := recallFleet(t, newMemStore())
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "from the web", PendingID: "c1"}))
 		appendTypedLine(t, "/repo", "from the web") // upstream's serve driver records it too
@@ -426,7 +353,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("query_narrows_all_sources", func(t *testing.T) {
-		m, f := recallFleet(t, newFakeRecallStore())
+		m, f := recallFleet(t, newMemStore())
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "web filler prompt", PendingID: "c1"}))
 		appendTypedLine(t, "/repo", "cli SEARCH target")
@@ -437,7 +364,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("page_cap_truncates_typed_tail", func(t *testing.T) {
-		m, f := recallFleet(t, newFakeRecallStore())
+		m, f := recallFleet(t, newMemStore())
 		// a page of recorded prompts, all newer than any typed-only line
 		batch := make([]string, 0, 250)
 		for i := 0; i < 500; i++ {
@@ -458,7 +385,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("recorded_leads_typed_only", func(t *testing.T) {
-		m, f := recallFleet(t, newFakeRecallStore())
+		m, f := recallFleet(t, newMemStore())
 		recordPromptTranscript(t, "/repo", "recorded prompt")
 		appendTypedLine(t, "/repo", "typed only line")
 
@@ -469,8 +396,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("workspace_variant_serves_the_listing", func(t *testing.T) {
-		rs := newFakeRecallStore()
-		m, f := recallFleet(t, rs)
+		m, f := recallFleet(t, newMemStore())
 		require.NoError(t, m.SubmitTracked(t.Context(), f.SessionID(),
 			ctl.SubmitParams{Line: "workspace prompt", PendingID: "c1"}))
 		appendTypedLine(t, "/repo", "cli workspace prompt")
@@ -486,7 +412,7 @@ func TestRecallLines(t *testing.T) {
 	})
 
 	t.Run("workspace_variant_empty_answers_empty", func(t *testing.T) {
-		m, _ := recallFleet(t, newFakeRecallStore())
+		m, _ := recallFleet(t, newMemStore())
 		rows := m.RecallLinesForWorkspace(t.Context(), "", "", 10)
 		assert.NotNil(t, rows)
 		assert.Empty(t, rows)

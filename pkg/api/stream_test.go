@@ -83,6 +83,50 @@ func sendFrame(t *testing.T, ws *websocket.Conn, f fleet.ClientFrame) {
 	require.NoError(t, ws.WriteJSON(f))
 }
 
+func TestStreamSink(t *testing.T) {
+	t.Parallel()
+
+	t.Run("live_until_retired", func(t *testing.T) {
+		s := newStreamSink()
+		assert.True(t, s.live())
+		s.retire()
+		assert.False(t, s.live())
+		s.retire() // a second unsubscribe or teardown path stays quiet
+		assert.False(t, s.live())
+	})
+}
+
+func TestStreamConnDeliverFrame(t *testing.T) {
+	t.Parallel()
+
+	t.Run("retired_sink_never_queues", func(t *testing.T) {
+		sc := &streamConn{send: make(chan streamFrame, 1), done: make(chan struct{})}
+		sink := newStreamSink()
+		sink.retire()
+		sc.deliverFrame(sink, []byte("stale"))
+		assert.Empty(t, sc.send)
+	})
+
+	t.Run("retire_releases_a_parked_forwarder", func(t *testing.T) {
+		sc := &streamConn{send: make(chan streamFrame, 1), done: make(chan struct{})}
+		sink := newStreamSink()
+		sc.deliverFrame(sink, []byte("first")) // the queue is full behind it
+		released := make(chan struct{})
+		go func() {
+			sc.deliverFrame(sink, []byte("second"))
+			close(released)
+		}()
+		sink.retire()
+		select {
+		case <-released:
+		case <-time.After(2 * time.Second):
+			t.Fatal("retire left the forwarder parked on the full queue")
+		}
+		require.Len(t, sc.send, 1)
+		assert.Equal(t, []byte("first"), (<-sc.send).data)
+	})
+}
+
 func TestStream(t *testing.T) {
 	t.Run("requires_auth", func(t *testing.T) {
 		server, _, _ := newFleetAPI(t)
@@ -216,7 +260,7 @@ func TestStream(t *testing.T) {
 			assert.Equal(t, f.SessionID(), init.SessionID)
 		}
 
-		// One viewer leaves, the other keeps streaming.
+		// one viewer leaves, the other keeps streaming
 		sendFrame(t, ws1, fleet.ClientFrame{Type: "unsubscribe", SessionID: f.SessionID()})
 		f.Broadcast(ctl.EventIdle, ctl.IdleData{Idle: true})
 		ev := expectWSFrame(t, ws2, "event")

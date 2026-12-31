@@ -29,7 +29,7 @@ func TestMigrate(t *testing.T) {
 
 	t.Run("pre_release_upgrade", func(t *testing.T) {
 		// a database migrated by a pre-collapse build records the old version
-		// range; Open sees the baseline as already applied, skips every file and
+		// range, Open sees the baseline as already applied, skips every file and
 		// leaves working state untouched
 		path := filepath.Join(t.TempDir(), FileName)
 		db, err := sql.Open("sqlite", "file:"+path)

@@ -14,7 +14,7 @@ func TestServe(t *testing.T) {
 	t.Parallel()
 
 	t.Run("shuts_down_cleanly", func(t *testing.T) {
-		svc := newTestService(t)
+		svc, _ := newTestService(t)
 		var lc net.ListenConfig
 		ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 		require.NoError(t, err)

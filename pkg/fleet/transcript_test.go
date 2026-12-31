@@ -233,7 +233,7 @@ func TestSavedSessions(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := New(Options{Log: testLogger(), SavedSessions: savedListingStub(listing)})
+			m := New(Options{Log: testLogger(), SavedSessions: savedListingStub(listing), Store: newMemStore(), Discover: noLive})
 			for _, rec := range tt.children {
 				seedChild(m, rec)
 			}

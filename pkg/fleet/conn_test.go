@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -21,7 +22,7 @@ func TestMailboxCall(t *testing.T) {
 
 	newStoppedActor := func(t *testing.T) *sessionActor {
 		t.Helper()
-		m := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }})
+		m := New(Options{Log: testLogger(), Discover: func() ([]ctl.Instance, error) { return nil, nil }, Store: newMemStore()})
 		m.Start(t.Context())
 		t.Cleanup(m.Stop)
 		return newSessionActor(m, ctl.Instance{SessionID: "01TESTACTOR00"})
@@ -75,6 +76,7 @@ func newDrivenActor(t *testing.T) (*sessionActor, *fleettest.Stub) {
 		BackoffBase:  testBackoff,
 		BackoffMax:   testBackoffHi,
 		Discover:     func() ([]ctl.Instance, error) { return []ctl.Instance{inst}, nil },
+		Store:        newMemStore(),
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
@@ -116,6 +118,64 @@ func TestApplyEvent(t *testing.T) {
 		a.handle(msgUpstream{gen: a.gen, ev: fresh})
 		fr := expectFrame(t, out, FrameEvent)
 		assert.Equal(t, fresh.Seq, fr.env.Event.Seq)
+	})
+}
+
+func TestBuildInit(t *testing.T) {
+	t.Parallel()
+
+	t.Run("reaped_exit_rides_along", func(t *testing.T) {
+		t.Parallel()
+		a, _ := newDrivenActor(t)
+		require.True(t, a.tryConnect())
+		// the reaper settled the row before any subscriber attached: a watcher
+		// rebuilding after the lost frame still learns how the process ended
+		code := 3
+		a.mgr.mu.Lock()
+		a.mgr.childBySession[a.key.sessionID] = &childProc{rec: ChildRecord{
+			PID: a.inst.PID, SessionID: a.key.sessionID, Origin: SpawnedBySwarm,
+			ExitedAt: time.Now(), ExitCode: &code, ExitNote: "exit status 3",
+		}}
+		a.mgr.mu.Unlock()
+
+		var init InitFrame
+		require.NoError(t, json.Unmarshal(a.buildInit(), &init))
+		require.NotNil(t, init.ExitCode)
+		assert.Equal(t, 3, *init.ExitCode)
+		assert.Equal(t, "exit status 3", init.ExitNote)
+	})
+
+	t.Run("live_child_carries_no_exit", func(t *testing.T) {
+		t.Parallel()
+		a, _ := newDrivenActor(t)
+		require.True(t, a.tryConnect())
+		a.mgr.mu.Lock()
+		a.mgr.childBySession[a.key.sessionID] = &childProc{rec: ChildRecord{
+			PID: a.inst.PID, SessionID: a.key.sessionID, Origin: SpawnedBySwarm,
+		}}
+		a.mgr.mu.Unlock()
+
+		var init InitFrame
+		require.NoError(t, json.Unmarshal(a.buildInit(), &init))
+		assert.Nil(t, init.ExitCode)
+		assert.Empty(t, init.ExitNote)
+	})
+
+	t.Run("other_spawn_never_answers", func(t *testing.T) {
+		t.Parallel()
+		a, _ := newDrivenActor(t)
+		require.True(t, a.tryConnect())
+		code := 1
+		a.mgr.mu.Lock()
+		a.mgr.childBySession[a.key.sessionID] = &childProc{rec: ChildRecord{
+			PID: deadPID(t), SessionID: a.key.sessionID, Origin: SpawnedBySwarm,
+			ExitedAt: time.Now(), ExitCode: &code, ExitNote: "exit status 1",
+		}}
+		a.mgr.mu.Unlock()
+
+		var init InitFrame
+		require.NoError(t, json.Unmarshal(a.buildInit(), &init))
+		assert.Nil(t, init.ExitCode)
 	})
 }
 

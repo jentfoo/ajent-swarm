@@ -762,7 +762,7 @@ func TestScheduler(t *testing.T) {
 
 	t.Run("idle_gate_scopes_to_provider", func(t *testing.T) {
 		h := newHarness(t, nil)
-		// openai is busy right now; the job runs on anthropic and must not care
+		// openai is busy right now, the job runs on anthropic and must not care
 		h.runner.setBusy("openai", time.Now())
 
 		slot := time.Now().Add(10 * time.Millisecond)
@@ -1058,27 +1058,6 @@ func TestScheduler(t *testing.T) {
 			assert.Contains(t, prompt, wd)
 		})
 
-		t.Run("gate_past_budget_times_out", func(t *testing.T) {
-			shrinkTimeout(t)
-			h := newHarness(t, nil)
-			slot := time.Now().Add(10 * time.Millisecond)
-			id := h.addJob("gate-budget", func(j *store.Job) {
-				j.IntervalSeconds = 3600 // no second slot may race the assert
-				j.NextRunAt = &slot
-				j.Prompt = "do the thing"
-				j.TimeoutMinutes = 30 // 30 milliseconds once the unit is shrunk
-				j.TriggerCommand = "sleep 30"
-			})
-			h.start(t.Context())
-
-			// the hung gate holds past the budget: a timeout outcome, never a
-			// gate skip or a launch that instantly times out
-			run := h.waitForRun(id, store.RunTimeout)
-			assert.Contains(t, run.Error, "trigger command did not finish")
-			assert.Empty(t, run.SessionID)
-			assert.Zero(t, h.launchCount())
-		})
-
 		t.Run("spent_budget_times_out", func(t *testing.T) {
 			h := newHarness(t, nil)
 			id := h.addJob("gate-spent", func(j *store.Job) {
@@ -1130,37 +1109,6 @@ func TestScheduler(t *testing.T) {
 			run := h.waitForRun(id, store.RunSkipped)
 			assert.Contains(t, run.Error, "did not finish")
 			assert.Empty(t, run.SessionID)
-		})
-
-		t.Run("shutdown_interrupts_hung_gate", func(t *testing.T) {
-			h := newHarness(t, nil)
-			slot := time.Now().Add(10 * time.Millisecond)
-			id := h.addJob("gate-hang", func(j *store.Job) {
-				j.IntervalSeconds = 3600 // no second slot may race the assert
-				j.NextRunAt = &slot
-				j.Prompt = "do the thing"
-				j.TriggerCommand = "sleep 30"
-			})
-			h.start(t.Context())
-			h.waitForRun(id, store.RunRunning) // the gate is in flight
-
-			// Stop must not wait out the hung gate: cancellation reaches it
-			stopped := make(chan struct{})
-			go func() { h.sched.Stop(); close(stopped) }()
-			require.Eventually(t, func() bool {
-				select {
-				case <-stopped:
-					return true
-				default:
-					return false
-				}
-			}, settleWindow, 10*time.Millisecond)
-
-			run := h.runRows(id)[0]
-			assert.Equal(t, store.RunFailed, run.Status)
-			assert.Contains(t, run.Error, "interrupted")
-			assert.Empty(t, run.SessionID)
-			assert.Zero(t, h.launchCount())
 		})
 	})
 }

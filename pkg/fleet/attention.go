@@ -72,12 +72,12 @@ func (m *Manager) loadAcks(ctx context.Context) {
 
 	wctx, cancel := context.WithTimeout(ctx, storeWriteWait)
 	defer cancel()
-	dialogs, err := m.ackStore.DialogAcks(wctx)
+	dialogs, err := m.store.DialogAcks(wctx)
 	if err != nil {
 		m.log.Warn("reading attention acks failed", "err", err)
 		return
 	}
-	turns, err := m.ackStore.TurnAcks(wctx)
+	turns, err := m.store.TurnAcks(wctx)
 	if err != nil {
 		m.log.Warn("reading attention acks failed", "err", err)
 		return
@@ -102,9 +102,6 @@ func (m *Manager) AckDialog(ctx context.Context, sessionID string, pid int, dial
 	if dialogID == 0 {
 		return errors.New("dialog id must not be zero")
 	}
-	if m.ackStore == nil {
-		return ErrNoAckStore
-	}
 
 	m.ackWriteMu.Lock()
 	defer m.ackWriteMu.Unlock()
@@ -112,7 +109,7 @@ func (m *Manager) AckDialog(ctx context.Context, sessionID string, pid int, dial
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeWriteWait)
 	defer cancel()
 	now := time.Now()
-	if err := m.ackStore.AckDialog(wctx, sessionID, pid, dialogID, now); err != nil {
+	if err := m.store.AckDialog(wctx, sessionID, pid, dialogID, now); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -166,16 +163,13 @@ func (m *Manager) AckTurn(ctx context.Context, sessionID string, turnEnd int64) 
 	if turnEnd <= 0 {
 		return errors.New("turn end must be positive")
 	}
-	if m.ackStore == nil {
-		return ErrNoAckStore
-	}
 
 	m.ackWriteMu.Lock()
 	defer m.ackWriteMu.Unlock()
 
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), storeWriteWait)
 	defer cancel()
-	if err := m.ackStore.AckTurn(wctx, sessionID, turnEnd, time.Now()); err != nil {
+	if err := m.store.AckTurn(wctx, sessionID, turnEnd, time.Now()); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -260,7 +254,11 @@ func deriveAttention(st *Status, acks ackFacts) Attention {
 
 	if st.Oneshot {
 		row.Kind = AttentionWorking
-		row.Reason = oneshotActivity(st.Activity)
+		if text := strings.TrimSpace(st.Activity); text != "" {
+			row.Reason = text
+		} else {
+			row.Reason = "one-shot run"
+		}
 		return row
 	}
 
@@ -301,14 +299,6 @@ func deriveAttention(st *Status, acks ackFacts) Attention {
 	row.Kind = AttentionWorking
 	row.Reason = st.Activity
 	return row
-}
-
-// oneshotActivity is a one-shot's digest reason: its top activity, else the run.
-func oneshotActivity(activity string) string {
-	if text := strings.TrimSpace(activity); text != "" {
-		return text
-	}
-	return "one-shot run"
 }
 
 // stopReasonText renders one turn end as the digest's one-line reason. Mirrors

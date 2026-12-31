@@ -48,21 +48,7 @@ const liveRunStatuses = `('` + RunRunning + `','` + RunAwaitingInput + `')`
 var terminalRunStatuses = []string{RunOK, RunFailed, RunTimeout, RunSkipped}
 
 // terminalRunFilter is the SQL form of terminalRunStatuses.
-var terminalRunFilter = `status IN ` + sqlInList(terminalRunStatuses)
-
-// isTerminalRun reports whether status is terminal.
-func isTerminalRun(status string) bool {
-	return slices.Contains(terminalRunStatuses, status)
-}
-
-// sqlInList renders values as a quoted SQL IN list.
-func sqlInList(values []string) string {
-	quoted := make([]string, len(values))
-	for i, v := range values {
-		quoted[i] = "'" + v + "'"
-	}
-	return "(" + strings.Join(quoted, ",") + ")"
-}
+var terminalRunFilter = "status IN ('" + strings.Join(terminalRunStatuses, "','") + "')"
 
 // ErrLiveRun reports a fire refused by the job's skip-if-running policy.
 var ErrLiveRun = errors.New("previous run is still active")
@@ -228,7 +214,7 @@ func (s *Store) DueJobs(ctx context.Context, now time.Time) ([]Job, error) {
 	const q = `SELECT ` + jobColumns + ` FROM jobs
         WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
         ORDER BY next_run_at, id`
-	return s.queryJobs(ctx, q, unixSec(now))
+	return s.queryJobs(ctx, q, now.Unix())
 }
 
 // EarliestNextRun returns the soonest scheduled fire among enabled jobs, or
@@ -239,11 +225,7 @@ func (s *Store) EarliestNextRun(ctx context.Context) (*time.Time, error) {
 	if err := s.db.QueryRowContext(ctx, q).Scan(&sec); err != nil {
 		return nil, fmt.Errorf("read earliest next run: %w", err)
 	}
-	if !sec.Valid {
-		return nil, nil
-	}
-	t := time.Unix(sec.Int64, 0) // a stored 0 is a slot at the epoch, not absence
-	return &t, nil
+	return fromUnixSecPtr(sec), nil
 }
 
 // jobColumns is the projection every jobs query reads.
@@ -303,11 +285,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	j.RunWhenIdle = runWhenIdle != 0
 	j.IdleMaxDelaySeconds = int(idleMaxDelay)
 	j.CreatedAt = fromUnixSec(createdAt)
-	if nextRun.Valid {
-		// a stored 0 is a slot at the epoch, only NULL means absence
-		t := time.Unix(nextRun.Int64, 0)
-		j.NextRunAt = &t
-	}
+	j.NextRunAt = fromUnixSecPtr(nextRun)
 	return j, nil
 }
 
@@ -330,7 +308,7 @@ func (s *Store) StartScheduledFire(ctx context.Context, jobID int64,
 
 	res, err := tx.ExecContext(ctx,
 		`UPDATE jobs SET next_run_at = ? WHERE id = ? AND next_run_at = ?`,
-		unixSecPtr(newNext), jobID, unixSec(expectedNext))
+		unixSecPtr(newNext), jobID, expectedNext.Unix())
 	if err != nil {
 		return 0, "", false, fmt.Errorf("fire job %d: %w", jobID, err)
 	}
@@ -366,10 +344,11 @@ func (s *Store) StartScheduledFire(ctx context.Context, jobID int64,
 }
 
 // BeginManualRun records a manual fire of one job without touching its
-// schedule. A job deleted before the fire commits reports ErrNotFound, so run
-// history never references a gone row. The job's skip-if-running policy and
-// the global run limit refuse with ErrLiveRun or ErrCapacity instead of
-// creating a row.
+// schedule. The stored row references jobID, zero records an ad-hoc run. A
+// job deleted before the fire commits reports ErrNotFound, so run history
+// never references a gone row. The job's skip-if-running policy and the
+// global run limit refuse with ErrLiveRun or ErrCapacity instead of creating
+// a row.
 func (s *Store) BeginManualRun(ctx context.Context, jobID int64,
 	enforceOverlap bool, maxConcurrent int, run Run,
 ) (int64, error) {
@@ -379,11 +358,13 @@ func (s *Store) BeginManualRun(ctx context.Context, jobID int64,
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// a named job must survive until the run commits: whichever of this fire
-	// or a delete commits first wins, so no row dangles off a gone job
-	if run.JobID != nil {
+	// the stored row names the job the guards count against, it must survive
+	// to the commit: whichever of fire or delete lands first, no row dangles
+	run.JobID = nil
+	if jobID != 0 {
+		run.JobID = &jobID
 		var one int
-		err = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id = ?`, *run.JobID).Scan(&one)
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id = ?`, jobID).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, fmt.Errorf("manual fire job %d: %w", jobID, ErrNotFound)
 		} else if err != nil {
@@ -475,7 +456,7 @@ func (s *Store) UpdateRun(ctx context.Context, r Run) error {
 // lack one, so no caller can store a terminal row that reads as running. The
 // start stands in: nothing ran past it.
 func withTerminalFinish(r Run) Run {
-	if isTerminalRun(r.Status) && r.FinishedAt == nil {
+	if slices.Contains(terminalRunStatuses, r.Status) && r.FinishedAt == nil {
 		r.FinishedAt = &r.StartedAt
 	}
 	return r
@@ -645,7 +626,7 @@ type PrunedQueued struct {
 // scheduled slot and no live run, so nothing else will ever remove them. Only
 // enabled rows match, since the queue endpoint never stores a disabled one and
 // a user-disabled row deserves its restart. Rows a live run still holds are
-// kept and reported as Held; run rows survive unlinked, reading as ad-hoc
+// kept and reported as Held. Run rows survive unlinked, reading as ad-hoc
 // manual runs afterwards.
 func (s *Store) PruneAbandonedQueued(ctx context.Context) (PrunedQueued, error) {
 	const (
@@ -769,6 +750,16 @@ func boolInt(b bool) int64 {
 		return 1
 	}
 	return 0
+}
+
+// fromUnixSecPtr restores an optional stored slot: only NULL reads as absent,
+// a stored 0 is a slot at the Unix epoch.
+func fromUnixSecPtr(sec sql.NullInt64) *time.Time {
+	if !sec.Valid {
+		return nil
+	}
+	t := time.Unix(sec.Int64, 0)
+	return &t
 }
 
 // unixSecPtr converts an optional time to stored unix seconds, nil and the

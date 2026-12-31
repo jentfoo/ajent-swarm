@@ -24,7 +24,7 @@ func stillOurs(pid int, startedAt time.Time) bool {
 
 // childGone reports whether the process a record spawned has provably ended:
 // by start time where the kernel keeps them, signal-zero liveness where it
-// does not. A live stranger holding a recycled pid reads as alive here, so
+// does not. Where start times are missing a live stranger reads as alive, so
 // bookkeeping keeps the row and only identity-proven actions refuse it.
 func childGone(pid int, startedAt time.Time) bool {
 	if !procStartSupported() {

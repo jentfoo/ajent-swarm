@@ -270,7 +270,7 @@ func TestGroupEndpoints(t *testing.T) {
 		first := requireGroup(t, h, parent, child)
 		requireGroup(t, h, other, fourth.SessionID())
 
-		// one write moves every named session into the anchor's group; the
+		// one write moves every named session into the anchor's group, the
 		// batch carries a duplicate, which names one session
 		code, g := post[fleet.Group](h, sessionGroup, map[string]any{
 			"others": []string{other, fourth.SessionID(), other},

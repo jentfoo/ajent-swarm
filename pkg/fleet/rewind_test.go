@@ -155,6 +155,29 @@ func TestRewind(t *testing.T) {
 		assert.Equal(t, "├── ", byID["a2"].Guide)
 	})
 
+	t.Run("active_chain", func(t *testing.T) {
+		// the picker walk skips an unmeasured compaction, the branch walk still
+		// finds it on the head's chain
+		entries := []session.Entry{
+			prompt(t, "u1", "", "first"),
+			mustEntry(t, "a2", "u1", session.TypeMessage,
+				session.MessageData{Message: llm.Text(llm.RoleAssistant, "")}),
+			mustEntry(t, "c3", "a2", session.TypeCompaction,
+				session.CompactionData{Summary: "unmeasured"}),
+		}
+		res := rewindCandidates(entries, "c3")
+		require.Len(t, res.Candidates, 3)
+		for _, c := range res.Candidates {
+			assert.True(t, c.Active, c.ID)
+		}
+		assert.True(t, res.Candidates[2].IsHead)
+
+		// a head the transcript never recorded marks nothing
+		res = rewindCandidates([]session.Entry{prompt(t, "u1", "", "hello")}, "nope")
+		require.Len(t, res.Candidates, 1)
+		assert.False(t, res.Candidates[0].Active)
+	})
+
 	t.Run("candidate_text", func(t *testing.T) {
 		t.Run("user_prompts_carry_full_text", func(t *testing.T) {
 			res := rewindCandidates([]session.Entry{prompt(t, "u1", "", "  the whole prompt ")}, "")

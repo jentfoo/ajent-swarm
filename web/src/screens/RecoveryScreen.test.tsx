@@ -267,10 +267,8 @@ describe('RecoveryScreen', () => {
         e.sessionId === PARENT ? { ...e, status: 'resumed' as const } : e,
       ),
     }
-    await waitFor(
-      () => expect(screen.getByTestId(`status-${PARENT}`)).toHaveTextContent('Resumed'),
-      { timeout: 3000 },
-    )
+    pollNow()
+    await waitFor(() => expect(screen.getByTestId(`status-${PARENT}`)).toHaveTextContent('Resumed'))
 
     await user.click(screen.getByRole('button', { name: 'Resume selected (2)' }))
 

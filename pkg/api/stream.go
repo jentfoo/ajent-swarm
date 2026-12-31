@@ -48,17 +48,55 @@ func sameOrigin(r *http.Request) bool {
 	return u.Host == r.Host
 }
 
+// streamSink cancels one subscription's frames on the shared socket queue:
+// retired before the fleet unsubscribe, so a frame already queued behind
+// others never reaches a client that dropped or replaced its subscription.
+type streamSink struct {
+	done chan struct{}
+	once sync.Once
+}
+
+func newStreamSink() *streamSink { return &streamSink{done: make(chan struct{})} }
+
+// retire marks the sink dead and never blocks, the read loop and teardown
+// both run it.
+func (s *streamSink) retire() { s.once.Do(func() { close(s.done) }) }
+
+func (s *streamSink) live() bool {
+	select {
+	case <-s.done:
+		return false
+	default:
+		return true
+	}
+}
+
+// streamFrame is one queued socket write, tagged with its subscription's
+// sink so a retired subscription's leftovers drop before the socket sees
+// them. Connection-level frames carry none.
+type streamFrame struct {
+	data []byte
+	sink *streamSink
+}
+
+// streamSubscription pairs a fleet subscription with the sink its frames
+// retire with.
+type streamSubscription struct {
+	sub  *fleet.Subscription
+	sink *streamSink
+}
+
 // streamConn is one browser's multiplexed connection: a single send queue all
 // of its subscriptions feed, one write pump, one read loop.
 type streamConn struct {
 	srv  *apiServer
 	ws   *websocket.Conn
-	send chan []byte
+	send chan streamFrame
 	done chan struct{}
 	once sync.Once
 
 	mu           sync.Mutex
-	subs         map[string]*fleet.Subscription
+	subs         map[string]*streamSubscription
 	noticeCancel func() // unregisters the broadcast sink, nil before registration
 }
 
@@ -71,9 +109,9 @@ func (s *apiServer) handleStream(w http.ResponseWriter, r *http.Request) {
 	sc := &streamConn{
 		srv:  s,
 		ws:   wsc,
-		send: make(chan []byte, sendQueueSize),
+		send: make(chan streamFrame, sendQueueSize),
 		done: make(chan struct{}),
-		subs: make(map[string]*fleet.Subscription),
+		subs: make(map[string]*streamSubscription),
 	}
 	notices := make(chan []byte, noticeQueue)
 	sc.noticeCancel = s.fleet.OnNotice(func(frame []byte) {
@@ -97,13 +135,27 @@ func (sc *streamConn) fail() {
 	})
 }
 
-// deliver blocks until the write pump accepts a frame or the conn dies. It
-// runs on each subscription's forwarder, so one stalled session never delays
-// another.
+// deliver queues a connection-level frame: notices, errors and the like. It
+// blocks until the write pump accepts it or the conn dies.
 func (sc *streamConn) deliver(frame []byte) {
 	select {
-	case sc.send <- frame:
+	case sc.send <- streamFrame{data: frame}:
 	case <-sc.done:
+	}
+}
+
+// deliverFrame queues one subscription's frame, released when its sink
+// retires so a forwarder parked on a full queue never holds the unsubscribe.
+// It runs on each subscription's forwarder, so one stalled session never
+// delays another. A sink already retired drops before the queue sees it.
+func (sc *streamConn) deliverFrame(sink *streamSink, frame []byte) {
+	if !sink.live() {
+		return
+	}
+	select {
+	case sc.send <- streamFrame{data: frame, sink: sink}:
+	case <-sc.done:
+	case <-sink.done:
 	}
 }
 
@@ -155,7 +207,10 @@ func (sc *streamConn) subscribe(f *fleet.ClientFrame) {
 		return
 	}
 
-	sub, err := sc.srv.fleet.Subscribe(f.SessionID, sc.deliver, sc.fail)
+	sink := newStreamSink()
+	sub, err := sc.srv.fleet.Subscribe(f.SessionID, func(frame []byte) {
+		sc.deliverFrame(sink, frame)
+	}, sc.fail)
 	if err != nil {
 		sc.mu.Unlock()
 		code := "unknown_session"
@@ -165,7 +220,7 @@ func (sc *streamConn) subscribe(f *fleet.ClientFrame) {
 		sc.pushError(code, "", f.SessionID)
 		return
 	}
-	sc.subs[f.SessionID] = sub
+	sc.subs[f.SessionID] = &streamSubscription{sub: sub, sink: sink}
 	sc.mu.Unlock()
 }
 
@@ -175,9 +230,18 @@ func (sc *streamConn) unsubscribe(sessionID string) {
 		return
 	}
 	sc.mu.Lock()
-	sub := sc.subs[sessionID]
+	tracked := sc.subs[sessionID]
 	delete(sc.subs, sessionID)
 	sc.mu.Unlock()
+	// retired first: a frame of this subscription already queued for the
+	// socket drops there, never behind a replacement's init
+	if tracked != nil {
+		tracked.sink.retire()
+	}
+	var sub *fleet.Subscription
+	if tracked != nil {
+		sub = tracked.sub
+	}
 	sc.srv.fleet.Unsubscribe(sub) // nil when the client unsubscribes an unknown session
 }
 
@@ -188,13 +252,13 @@ func (sc *streamConn) sync(f *fleet.ClientFrame) {
 		return
 	}
 	sc.mu.Lock()
-	sub := sc.subs[f.SessionID]
+	tracked := sc.subs[f.SessionID]
 	sc.mu.Unlock()
-	if sub == nil {
+	if tracked == nil {
 		sc.pushError("not_subscribed", "", f.SessionID)
 		return
 	}
-	sc.srv.fleet.Resync(sub)
+	sc.srv.fleet.Resync(tracked.sub)
 }
 
 // pushError queues one error frame, the connection stays open. SessionID may
@@ -211,11 +275,20 @@ func (sc *streamConn) teardown() {
 	sc.fail()
 	sc.mu.Lock()
 	subs := bulk.MapValuesSlice(sc.subs)
-	sc.subs = make(map[string]*fleet.Subscription)
+	sc.subs = make(map[string]*streamSubscription)
 	sc.mu.Unlock()
-	for _, sub := range subs {
-		sc.srv.fleet.Unsubscribe(sub)
+	for _, tracked := range subs {
+		tracked.sink.retire()
 	}
+	for _, tracked := range subs {
+		sc.srv.fleet.Unsubscribe(tracked.sub)
+	}
+}
+
+// writeFrame sends one frame under the write deadline.
+func (sc *streamConn) writeFrame(frame []byte) error {
+	_ = sc.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
+	return sc.ws.WriteMessage(websocket.TextMessage, frame)
 }
 
 // writePump owns the socket's writes: subscriber frames, broadcast notices
@@ -231,19 +304,19 @@ func (sc *streamConn) writePump(notices <-chan []byte) {
 		select {
 		case <-sc.done:
 			return
-		case frame := <-sc.send:
-			_ = sc.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
-			if err := sc.ws.WriteMessage(websocket.TextMessage, frame); err != nil {
+		case item := <-sc.send:
+			if item.sink != nil && !item.sink.live() {
+				continue // its subscription retired while the frame sat queued
+			}
+			if err := sc.writeFrame(item.data); err != nil {
 				return
 			}
 		case frame := <-notices:
-			_ = sc.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
-			if err := sc.ws.WriteMessage(websocket.TextMessage, frame); err != nil {
+			if err := sc.writeFrame(frame); err != nil {
 				return
 			}
 		case <-ticker.C:
-			_ = sc.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
-			if err := sc.ws.WriteMessage(websocket.TextMessage, heartbeat); err != nil {
+			if err := sc.writeFrame(heartbeat); err != nil {
 				return
 			}
 			// also pings the protocol: browsers pong, surfacing half-opens for free

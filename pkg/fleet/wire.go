@@ -45,10 +45,12 @@ type SessionState struct {
 // InitFrame answers a subscribe or sync: the reconciled snapshot plus a
 // bounded tail of committed entries, oldest first. Cursor is the id of the
 // oldest entry included, empty when the retained history starts there. PID
-// names the serving instance, so twin rows ack their own dialogs. Receiving
-// an init replaces everything the client holds for that session and resets
-// its watermark: ajent renumbers seq from zero on each instance, so an init
-// never merges into prior state.
+// names the serving instance, so twin rows ack their own dialogs. ExitCode
+// and ExitNote replay a reaped process's end, which the exit frame carries
+// once and a subscriber attaching after it would otherwise never learn.
+// Receiving an init replaces everything the client holds for that session and
+// resets its watermark: ajent renumbers seq from zero on each instance, so an
+// init never merges into prior state.
 type InitFrame struct {
 	Type      string       `json:"type"`
 	SessionID string       `json:"sessionId"`
@@ -56,6 +58,8 @@ type InitFrame struct {
 	State     SessionState `json:"state"`
 	Entries   []ctl.Entry  `json:"entries"`
 	Cursor    string       `json:"cursor,omitempty"`
+	ExitCode  *int         `json:"exitCode,omitempty"`
+	ExitNote  string       `json:"exitNote,omitempty"`
 }
 
 // EventFrame forwards one upstream event verbatim beside the session it

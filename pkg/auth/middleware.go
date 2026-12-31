@@ -48,7 +48,7 @@ func (s *Service) Middleware(exempt func(*http.Request) bool) func(http.Handler)
 				writeGateError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			// Bearer callers skip the check: no ambient credential to ride.
+			// bearer callers skip the check: no ambient credential to ride
 			if p.Via == ViaCookie && rejectCrossSiteWrite(w, r) {
 				return
 			}

@@ -302,7 +302,7 @@ func TestView(t *testing.T) {
 	})
 
 	t.Run("backfill_seeds_turn_end", func(t *testing.T) {
-		// a rebuilt view loses the live turn-end stamp; the branch proves where
+		// a rebuilt view loses the live turn-end stamp, the branch proves where
 		// its last turn ended and how, so review attention survives reattach
 		user := session.Entry{ID: "a", Type: session.TypeMessage, TS: 100,
 			Data: mustJSON(session.MessageData{Message: llm.Text(llm.RoleUser, "go")})}

@@ -32,7 +32,7 @@ type Writer struct {
 	file    *os.File
 	size    int64 // current live file size, tracked to avoid a stat per write
 
-	closed      bool      // set by Close; distinct from a rotation failure leaving no file
+	closed      bool      // set by Close, distinct from a rotation failure leaving no file
 	lastFailure string    // last reported error text, so one persistent condition reports once
 	errOut      io.Writer // report sink while no file is open, os.Stderr when nil
 }
@@ -54,7 +54,7 @@ func NewWriter(path string, maxBytes int64, backups int) (*Writer, error) {
 
 // Write appends p, rotating first when the cap would be crossed. A failed
 // rotation step is reported into the stream and the write still lands on the
-// live file; a writer left without any file retries the reopen each call.
+// live file. A writer left without any file retries the reopen each call.
 func (w *Writer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -123,7 +123,7 @@ func (w *Writer) rotateLocked() error {
 	}
 	f, size, err := openLive(w.path)
 	if err != nil {
-		// the handle now points into path.1; drop it so writes never land there
+		// the handle now points into path.1, drop it so writes never land there
 		_ = w.file.Close()
 		w.file = nil
 		return err
@@ -174,9 +174,9 @@ func openLive(path string) (*os.File, int64, error) {
 // TruncateRotate copytruncates path once it exceeds maxBytes: content moves to
 // path.1, older archives shift, at most backups are kept, then the live file
 // is truncated to zero. Truncation stays safe for writers holding the file
-// open in append mode, which is how child logs are inherited, writes landing
-// in the copy-to-truncate window are lost, which is acceptable for captured
-// process output. A missing or under-cap file is not an error.
+// open in append mode, which is how child logs are inherited. Writes landing
+// in the copy-to-truncate window are lost, acceptable for captured process
+// output. A missing or under-cap file is not an error.
 func TruncateRotate(path string, maxBytes int64, backups int) error {
 	info, err := os.Stat(path)
 	if err != nil {

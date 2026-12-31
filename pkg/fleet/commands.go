@@ -505,8 +505,8 @@ func (m *Manager) Resolve(ctx context.Context, sessionID string, params ctl.Reso
 	return err
 }
 
-// Recall pops the newest queued prompt by its row id so a composer can offer
-// edit-and-resubmit. A zero result means nothing was queued.
+// Recall pops the newest queued prompt for edit-and-resubmit and returns its
+// row id beside the text. A zero result means nothing was queued.
 func (m *Manager) Recall(ctx context.Context, sessionID string) (ctl.RecallResult, error) {
 	a := m.route(sessionID)
 	if a == nil {
@@ -646,8 +646,8 @@ func (m *Manager) AgentsList(ctx context.Context, sessionID string) (ctl.AgentsL
 }
 
 // AgentsStop cancels one sub-agent job by id, or every in-flight job with
-// All. The reply counts the jobs actually cancelled, exactly one of the two
-// shapes is upstream's rule, so refusals carry its codes.
+// All. The reply counts the jobs actually cancelled, the exactly-one-shape
+// rule is upstream's, so refusals carry its codes.
 func (m *Manager) AgentsStop(ctx context.Context, sessionID string, params ctl.AgentsStopParams) (ctl.AgentsStopResult, error) {
 	a := m.route(sessionID)
 	if a == nil {

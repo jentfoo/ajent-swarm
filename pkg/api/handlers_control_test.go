@@ -2,14 +2,11 @@ package api
 
 import (
 	"net/http"
-	"net/http/cookiejar"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/jentfoo/ajent-swarm/pkg/fleet"
 	fleettest "github.com/jentfoo/ajent-swarm/pkg/fleet/fleettest"
 	"github.com/jentfoo/ajent/pkg/ctl"
 )
@@ -157,27 +154,5 @@ func TestControlHandlers(t *testing.T) {
 		// an empty session id is a usage error, never a stored row
 		code, _ = post[struct{}](h, "/api/sessions/%20/title", map[string]string{"title": "x"})
 		require.Equal(t, http.StatusBadRequest, code)
-	})
-
-	t.Run("title_without_store_refused", func(t *testing.T) {
-		// a manager without a title store refuses renames loudly at the API too
-		mgr := fleet.New(fleet.Options{
-			Log:      testLogger(),
-			Discover: func() ([]ctl.Instance, error) { return nil, nil },
-		})
-		mgr.Start(t.Context())
-		t.Cleanup(mgr.Stop)
-
-		server := httptest.NewServer(Handler(Config{Auth: newTestService(t), Fleet: mgr, Log: testLogger()}))
-		t.Cleanup(server.Close)
-
-		jar, err := cookiejar.New(nil)
-		require.NoError(t, err)
-		client := &http.Client{Jar: jar}
-		bootstrapAndLogin(t, client, server.URL)
-
-		code, _ := callJSON[struct{}](t, client, server.URL, http.MethodPost,
-			"/api/sessions/01ANYSESSION000000/title", map[string]string{"title": "x"})
-		assert.Equal(t, http.StatusInternalServerError, code)
 	})
 }

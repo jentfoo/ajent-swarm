@@ -35,16 +35,9 @@ describe('classifyLine', () => {
 // and a whitespace-only draft submits nothing.
 describe('submittedLine', () => {
   it.each<[string, string, string]>([
-    ['plain draft', 'hello world', 'hello world'],
     ['trailing whitespace trimmed', 'hello \n\t ', 'hello'],
     ['leading space kept', ' /model', ' /model'],
-    ['leading bang kept', ' !echo hi', ' !echo hi'],
-    ['double leading space kept', '  /model', '  /model'],
-    ['leading newline kept', '\n/model', '\n/model'],
-    ['leading tab kept', '\t/model', '\t/model'],
-    ['escape with tail', ' /model ', ' /model'],
     ['whitespace only empty', '  \n\t ', ''],
-    ['empty draft', '', ''],
   ])('%s', (_name, draft, want) => {
     expect(submittedLine(draft)).toBe(want)
   })

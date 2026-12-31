@@ -1,14 +1,12 @@
 package fleet
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -23,64 +21,20 @@ import (
 	"github.com/jentfoo/ajent/pkg/session"
 )
 
-// memRecoveryStore keeps the recovery record and the rebinds it saw.
-type memRecoveryStore struct {
-	mu      sync.Mutex
-	rec     RecoveryRecord
-	saved   bool
-	rebinds [][2]string
-}
-
-func newMemRecoveryStore() *memRecoveryStore { return &memRecoveryStore{} }
-
-func (s *memRecoveryStore) LoadRecovery(_ context.Context) (RecoveryRecord, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.rec, s.saved, nil
-}
-
-func (s *memRecoveryStore) SaveRecovery(_ context.Context, rec RecoveryRecord) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.rec, s.saved = rec, true
-	return nil
-}
-
-func (s *memRecoveryStore) RebindSession(_ context.Context, oldID, newID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.rebinds = append(s.rebinds, [2]string{oldID, newID})
-	return nil
-}
-
-func (s *memRecoveryStore) record() RecoveryRecord {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.rec
-}
-
 // recoveryEnv bundles a launch-capable manager over every store recovery
 // touches, started after the test seeded its dead rows.
 type recoveryEnv struct {
-	m      *Manager
-	home   string
-	ws     string
-	cs     *fakeChildStore
-	rs     *memRecoveryStore
-	chains *memChainStore
-	groups *memGroupStore
-	parks  *memParkStore
+	m    *Manager
+	home string
+	ws   string
+	ms   *memStore
 }
 
 // recoverySeed lets a test lay state down before the manager starts.
 type recoverySeed struct {
-	cs     *fakeChildStore
-	rs     *memRecoveryStore
-	chains *memChainStore
-	groups *memGroupStore
-	parks  *memParkStore
-	home   string
-	ws     string
+	ms   *memStore
+	home string
+	ws   string
 	// saved answers the home's saved-session listing, a seed may swap it
 	saved func() ([]session.Listed, error)
 }
@@ -92,8 +46,7 @@ func newRecoveryEnv(t *testing.T, seed func(t *testing.T, s *recoverySeed)) *rec
 	skipWithoutProcStart(t)
 	home := testutil.IsolateDir(t)
 	s := &recoverySeed{
-		cs: newFakeChildStore(), rs: newMemRecoveryStore(), chains: newMemChainStore(),
-		groups: newMemGroupStore(), parks: newMemParkStore(), home: home,
+		ms: newMemStore(), home: home,
 		saved: savedAt(home),
 	}
 	s.ws = filepath.Join(home, "workspace")
@@ -110,11 +63,7 @@ func newRecoveryEnv(t *testing.T, seed func(t *testing.T, s *recoverySeed)) *rec
 		BackoffMax:     testBackoffHi,
 		ParkIdleWindow: chainWindow,
 		ChainPoll:      chainTickEvery,
-		ChainStore:     s.chains,
-		GroupStore:     s.groups,
-		ParkStore:      s.parks,
-		ChildStore:     s.cs,
-		RecoveryStore:  s.rs,
+		Store:          s.ms,
 		AjentBin:       writeStubBin(t, home),
 		ChildrenDir:    filepath.Join(home, "children"),
 		LaunchWait:     5 * time.Second,
@@ -124,14 +73,13 @@ func newRecoveryEnv(t *testing.T, seed func(t *testing.T, s *recoverySeed)) *rec
 	})
 	m.Start(t.Context())
 	t.Cleanup(m.Stop)
-	return &recoveryEnv{m: m, home: home, ws: s.ws, cs: s.cs, rs: s.rs,
-		chains: s.chains, groups: s.groups, parks: s.parks}
+	return &recoveryEnv{m: m, home: home, ws: s.ws, ms: s.ms}
 }
 
 // lostRow writes one dead swarm child row for a session with its launch facts.
 func (s *recoverySeed) lostRow(t *testing.T, sid, model, prefix string) {
 	t.Helper()
-	_, err := s.cs.CreateChild(t.Context(), ChildRecord{
+	_, err := s.ms.CreateChild(t.Context(), ChildRecord{
 		PID: deadPID(t), SessionID: sid, Workspace: s.ws, Argv: "--serve",
 		StartedAt: time.Now().Add(-time.Hour), LaunchMode: string(LaunchNew),
 		Model: model, CommandPrefix: prefix,
@@ -145,7 +93,7 @@ func (s *recoverySeed) seedRecord(t *testing.T, rec RecoveryRecord, entries ...r
 	payload, err := json.Marshal(recoveryPayload{Version: 1, Entries: entries})
 	require.NoError(t, err)
 	rec.Payload = string(payload)
-	require.NoError(t, s.rs.SaveRecovery(t.Context(), rec))
+	require.NoError(t, s.ms.SaveRecovery(t.Context(), rec))
 }
 
 // failSaved swaps the seed's listing for one that fails until released,
@@ -164,9 +112,11 @@ func (s *recoverySeed) failSaved() *atomic.Bool {
 }
 
 // childRowOf reads one child row by session id.
-func childRowOf(t *testing.T, cs *fakeChildStore, sid string) ChildRecord {
+func childRowOf(t *testing.T, ms *memStore, sid string) ChildRecord {
 	t.Helper()
-	for _, rec := range cs.rows {
+	rows, err := ms.Children(t.Context())
+	require.NoError(t, err)
+	for _, rec := range rows {
 		if rec.SessionID == sid {
 			return rec
 		}
@@ -277,9 +227,9 @@ func TestDetectRecovery(t *testing.T) {
 		assert.False(t, entryOf(t, env.m, "01LOSTEMPTY0000002").Resumable)
 
 		// the exit marks persisted after the record named the loss
-		rec := childRowOf(t, env.cs, "01LOSTRESUMABLE001")
+		rec := childRowOf(t, env.ms, "01LOSTRESUMABLE001")
 		assert.Equal(t, "not running when the service started", rec.ExitNote)
-		stored := env.rs.record()
+		stored := env.ms.recoveryRecord()
 		assert.Equal(t, RecoveryStatePending, stored.State)
 		assert.Contains(t, stored.Payload, "01LOSTRESUMABLE001")
 
@@ -294,12 +244,12 @@ func TestDetectRecovery(t *testing.T) {
 			t.Helper()
 			s.lostRow(t, "01LOST0000000000001", "", "")
 			// a row that never served
-			_, err := s.cs.CreateChild(t.Context(), ChildRecord{
+			_, err := s.ms.CreateChild(t.Context(), ChildRecord{
 				PID: deadPID(t), Workspace: s.ws, StartedAt: time.Now().Add(-time.Hour),
 			})
 			require.NoError(t, err)
 			// a one-shot the cli prompted, never resumed
-			_, err = s.cs.CreateChild(t.Context(), ChildRecord{
+			_, err = s.ms.CreateChild(t.Context(), ChildRecord{
 				PID: deadPID(t), SessionID: "01ONESHOT00000000001", Workspace: s.ws,
 				StartedAt: time.Now().Add(-time.Hour), Origin: SpawnedByExternal, Oneshot: true,
 			})
@@ -321,7 +271,7 @@ func TestDetectRecovery(t *testing.T) {
 		t.Parallel()
 		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
 			t.Helper()
-			_, err := s.cs.CreateChild(t.Context(), ChildRecord{
+			_, err := s.ms.CreateChild(t.Context(), ChildRecord{
 				PID: deadPID(t), SessionID: "01TWICERESUMED0001", Workspace: "/old/ws",
 				StartedAt: time.Now().Add(-2 * time.Hour), Model: "old/model",
 			})
@@ -500,14 +450,14 @@ func TestDetectRecovery(t *testing.T) {
 		assert.False(t, env.m.lostSession(sid))
 		assert.Positive(t, env.m.recoveredSince(sid))
 		// the settled record persists nothing unresolved
-		assert.NotContains(t, env.rs.record().Payload, sid)
+		assert.NotContains(t, env.ms.recoveryRecord().Payload, sid)
 	})
 
 	t.Run("unreadable_payload_starts_over", func(t *testing.T) {
 		t.Parallel()
 		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
 			t.Helper()
-			require.NoError(t, s.rs.SaveRecovery(t.Context(), RecoveryRecord{
+			require.NoError(t, s.ms.SaveRecovery(t.Context(), RecoveryRecord{
 				State: RecoveryStatePending, CreatedAt: 10, UpdatedAt: 20, Payload: "{not json",
 			}))
 			s.lostRow(t, "01LOST0000000000001", "", "")
@@ -544,22 +494,22 @@ func TestRecoveryReply(t *testing.T) {
 		t.Helper()
 		s.lostRow(t, "01LOSTPARENT000001", "", "")
 		s.lostRow(t, "01LOSTCHILD0000002", "", "")
-		require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+		require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 			ID: "chn_lost", ParentID: "01LOSTPARENT000001", ChildID: "01LOSTCHILD0000002",
 			ChildPrompt: strings.Repeat("c", recoveryPreviewRun+10), State: ChainWaiting,
 			CreatedAt: 1, UpdatedAt: 1,
 		}))
-		require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+		require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 			ID: "chn_peer", ParentID: "01LOSTCHILD0000002", ChildID: "01LIVEPEER00000003",
 			FinalPrompt: "wrap up", ChildPrompt: "go on", State: ChainWaiting,
 			CreatedAt: 2, UpdatedAt: 2,
 		}))
-		require.NoError(t, s.groups.SaveGroup(t.Context(), Group{
+		require.NoError(t, s.ms.SaveGroup(t.Context(), Group{
 			ID: "grp_lost", Color: 3, CreatedAt: 1, UpdatedAt: 1,
 		}))
-		require.NoError(t, s.groups.AssignSessions(t.Context(), "grp_lost",
+		require.NoError(t, s.ms.AssignSessions(t.Context(), "grp_lost",
 			[]string{"01LOSTPARENT000001", "01LIVEPEER00000003"}))
-		_, err := s.parks.SavePark(t.Context(), ParkedPrompt{
+		_, err := s.ms.SavePark(t.Context(), ParkedPrompt{
 			SessionID: "01LOSTPARENT000001", Line: "next please", QueuedAt: time.Now(),
 		})
 		require.NoError(t, err)
@@ -607,7 +557,7 @@ func TestResumeRecoverySelection(t *testing.T) {
 		t.Helper()
 		s.lostRow(t, "01LOSTPARENT000001", "", "")
 		s.lostRow(t, "01LOSTCHILD0000002", "", "")
-		require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+		require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 			ID: "chn_lost", ParentID: "01LOSTPARENT000001", ChildID: "01LOSTCHILD0000002",
 			ChildPrompt: "go", State: ChainWaiting, CreatedAt: 1, UpdatedAt: 1,
 		}))
@@ -667,7 +617,7 @@ func TestResumeRecovery(t *testing.T) {
 			s.lostRow(t, parentID, "anthropic/claude-x", "")
 			writeSavedSession(t, s.home, parentID, prompt(t, "01U1", "", "old question"),
 				assistantEntry(t, "01A1", "01U1", "recorded before the crash"))
-			require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+			require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 				ID: "chn_bare", ParentID: parentID, ChildID: "01LIVECHILD0000002",
 				ChildPrompt: "continue", PendingID: "pd1", State: ChainWaiting,
 				CreatedAt: 1, UpdatedAt: 1,
@@ -700,7 +650,7 @@ func TestResumeRecovery(t *testing.T) {
 		waitState(t, env.m, RecoveryStateResumed)
 
 		// the launch rode the stored options, the model included
-		rec, ok := env.cs.byPID(env.launchedPID(parentID))
+		rec, ok := env.ms.byPID(env.launchedPID(parentID))
 		require.True(t, ok)
 		assert.Equal(t, string(LaunchResume), rec.LaunchMode)
 		assert.Equal(t, parentID, rec.LaunchTarget)
@@ -716,7 +666,7 @@ func TestResumeRecovery(t *testing.T) {
 			writeSavedSession(t, s.home, parentID,
 				finalPromptEntry(t, "01F1", "", "chn_final", "wrap up"),
 				assistantEntry(t, "01A1", "01F1", "recorded answer"))
-			require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+			require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 				ID: "chn_final", ParentID: parentID, ChildID: "01LIVECHILD0000002",
 				FinalPrompt: "wrap up", ChildPrompt: "continue", PendingID: "pd1",
 				State: ChainFinal, Mark: "01F1", FinalAt: 5, CreatedAt: 1, UpdatedAt: 5,
@@ -754,7 +704,7 @@ func TestResumeRecovery(t *testing.T) {
 			s.lostRow(t, parentID, "", "")
 			// the crash cut the final turn before any answer committed
 			writeSavedSession(t, s.home, parentID, finalPromptEntry(t, "01F1", "", "chn_final", "wrap up"))
-			require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+			require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 				ID: "chn_final", ParentID: parentID, ChildID: "01LIVECHILD0000002",
 				FinalPrompt: "wrap up", ChildPrompt: "continue", PendingID: "pd1",
 				State: ChainFinal, Mark: "01F1", FinalAt: 5, CreatedAt: 1, UpdatedAt: 5,
@@ -778,7 +728,7 @@ func TestResumeRecovery(t *testing.T) {
 		require.Len(t, runs, 1)
 		assert.Equal(t, "wrap up", runs[0].Line)
 		assert.Equal(t, chainFinalPendingID("chn_final", 2), runs[0].PendingID)
-		run := env.chains.rowOf("chn_final")
+		run := env.ms.chainRow("chn_final")
 		assert.Equal(t, 2, run.FinalAttempt)
 		assert.NotEqual(t, "01F1", run.Mark)
 	})
@@ -794,7 +744,7 @@ func TestResumeRecovery(t *testing.T) {
 			writeSavedSession(t, s.home, parentID,
 				finalPromptEntry(t, "01F1", "", "chn_final", "wrap up"),
 				failedEntry(t, "01A1", "01F1", "half an answer"))
-			require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+			require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 				ID: "chn_final", ParentID: parentID, ChildID: "01LIVECHILD0000002",
 				FinalPrompt: "wrap up", ChildPrompt: "continue", PendingID: "pd1",
 				State: ChainFinal, Mark: "01F1", FinalAt: 5, CreatedAt: 1, UpdatedAt: 5,
@@ -835,7 +785,7 @@ func TestResumeRecovery(t *testing.T) {
 			t.Helper()
 			s.lostRow(t, oldID, "", "")
 			writeSavedSession(t, s.home, oldID, prompt(t, "01U1", "", "question"))
-			require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+			require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 				ID: "chn_final", ParentID: oldID, ChildID: "01LIVECHILD0000002",
 				FinalPrompt: "wrap up", ChildPrompt: "continue", PendingID: "pd1",
 				State: ChainFinal, Mark: "01F1", FinalAt: 5, CreatedAt: 1, UpdatedAt: 5,
@@ -869,7 +819,7 @@ func TestResumeRecovery(t *testing.T) {
 		require.Eventually(t, func() bool {
 			return slices.Contains(parentSubmits(recreated), "wrap up")
 		}, 3*time.Second, testPoll)
-		run := env.chains.rowOf("chn_final")
+		run := env.ms.chainRow("chn_final")
 		assert.Equal(t, "01RECREATED00000001", run.ParentID)
 		assert.NotEqual(t, "01F1", run.Mark)
 		assert.Equal(t, 2, run.FinalAttempt)
@@ -883,16 +833,16 @@ func TestResumeRecovery(t *testing.T) {
 			// a no-op prefix the stub binary tolerates, the real one rides the row
 			s.lostRow(t, oldID, "openai/gpt-x", "env")
 			writeSavedSession(t, s.home, oldID, prompt(t, "01U1", "", "question"))
-			require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+			require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 				ID: "chn_down", ParentID: oldID, ChildID: "01LIVECHILD0000002",
 				FinalPrompt: "wrap up", ChildPrompt: "continue", PendingID: "pd1",
 				State: ChainWaiting, CreatedAt: 1, UpdatedAt: 1,
 			}))
-			require.NoError(t, s.groups.SaveGroup(t.Context(), Group{
+			require.NoError(t, s.ms.SaveGroup(t.Context(), Group{
 				ID: "grp_rebind", Color: 2, CreatedAt: 1, UpdatedAt: 1,
 			}))
-			require.NoError(t, s.groups.AssignSessions(t.Context(), "grp_rebind", []string{oldID}))
-			_, err := s.parks.SavePark(t.Context(), ParkedPrompt{
+			require.NoError(t, s.ms.AssignSessions(t.Context(), "grp_rebind", []string{oldID}))
+			_, err := s.ms.SavePark(t.Context(), ParkedPrompt{
 				SessionID: oldID, Line: "next please", QueuedAt: time.Now(),
 			})
 			require.NoError(t, err)
@@ -928,12 +878,12 @@ func TestResumeRecovery(t *testing.T) {
 
 		// every reference moved: the chain, the group, the parks, the record
 		// the recreated launch rode the stored options
-		launched, ok := env.cs.byPID(env.launchedPID("01RECREATED00000001"))
+		launched, ok := env.ms.byPID(env.launchedPID("01RECREATED00000001"))
 		require.True(t, ok)
 		assert.Equal(t, string(LaunchNew), launched.LaunchMode)
 		assert.Equal(t, "openai/gpt-x", launched.Model)
 		assert.Equal(t, "env", launched.CommandPrefix)
-		run := env.chains.rowOf("chn_down")
+		run := env.ms.chainRow("chn_down")
 		assert.Equal(t, "01RECREATED00000001", run.ParentID)
 		assert.Equal(t, ChainWaiting, run.State)
 		g, ok := env.m.Group("grp_rebind")
@@ -946,7 +896,7 @@ func TestResumeRecovery(t *testing.T) {
 			_, parked := env.m.restoredParks["01RECREATED00000001"]
 			return !parked
 		}, 3*time.Second, testPoll)
-		assert.Len(t, env.rs.rebinds, 1)
+		assert.Len(t, env.ms.rebinds, 1)
 		assert.False(t, env.m.lostSession(oldID))
 
 		// the moved park flushes first, then the chain's final prompt runs on
@@ -970,7 +920,7 @@ func TestResumeRecovery(t *testing.T) {
 			s.lostRow(t, childID, "", "")
 			writeSavedSession(t, s.home, parentID, prompt(t, "01U1", "", "question"))
 			writeSavedSession(t, s.home, childID, prompt(t, "01U2", "", "question"))
-			require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+			require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 				ID: "chn_lost", ParentID: parentID, ChildID: childID,
 				ChildPrompt: "go", State: ChainWaiting, CreatedAt: 1, UpdatedAt: 1,
 			}))
@@ -999,7 +949,7 @@ func TestResumeRecovery(t *testing.T) {
 			s.lostRow(t, "01LOSTPARENT0000003", "", "")
 			s.lostRow(t, childID, "", "")
 			for _, parent := range []string{"01LOSTPARENT000001", "01LOSTPARENT0000003"} {
-				require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+				require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 					ID: "chn_" + parent, ParentID: parent, ChildID: childID,
 					ChildPrompt: "go", State: ChainWaiting, CreatedAt: 1, UpdatedAt: 1,
 				}))
@@ -1041,7 +991,7 @@ func TestResumeRecovery(t *testing.T) {
 			s.lostRow(t, skippedID, "", "")
 			writeSavedSession(t, s.home, keptID, prompt(t, "01U1", "", "question"))
 			writeSavedSession(t, s.home, skippedID, prompt(t, "01U2", "", "question"))
-			require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+			require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 				ID: "chn_kept", ParentID: keptID, ChildID: skippedID,
 				ChildPrompt: "go", State: ChainWaiting, CreatedAt: 1, UpdatedAt: 1,
 			}))
@@ -1093,7 +1043,7 @@ func TestResumeRecovery(t *testing.T) {
 		assert.Equal(t, RecoveryStatusResumed, waitStatus(t, env.m, lostID, RecoveryStatusResumed).Status)
 
 		// the launch rode the resume target even though the listing never read
-		rec, ok := env.cs.byPID(env.launchedPID(lostID))
+		rec, ok := env.ms.byPID(env.launchedPID(lostID))
 		require.True(t, ok)
 		assert.Equal(t, string(LaunchResume), rec.LaunchMode)
 		assert.Equal(t, lostID, rec.LaunchTarget)
@@ -1119,7 +1069,7 @@ func TestResumeRecovery(t *testing.T) {
 		require.NoError(t, err)
 		entry := waitStatus(t, env.m, lostID, RecoveryStatusRecreated)
 		assert.NotEmpty(t, entry.NewSessionID)
-		assert.Len(t, env.rs.rebinds, 1)
+		assert.Len(t, env.ms.rebinds, 1)
 		waitState(t, env.m, RecoveryStateResumed)
 	})
 }
@@ -1146,7 +1096,7 @@ func TestHeldChain(t *testing.T) {
 			t.Helper()
 			s.lostRow(t, parentID, "", "")
 			writeSavedSession(t, s.home, parentID, prompt(t, "01U1", "", "question"))
-			require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+			require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 				ID: "chn_held", ParentID: parentID, ChildID: "01LIVECHILD0000002",
 				FinalPrompt: "wrap up", ChildPrompt: "continue", State: ChainWaiting,
 				CreatedAt: 1, UpdatedAt: 1,
@@ -1165,7 +1115,7 @@ func TestHeldChain(t *testing.T) {
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "edited", ch.ChildPrompt)
-		assert.Equal(t, "edited", env.chains.rowOf("chn_held").ChildPrompt)
+		assert.Equal(t, "edited", env.ms.chainRow("chn_held").ChildPrompt)
 		assert.True(t, runHeld(t, env.m, "chn_held"))
 		// a held run may gain or drop its final prompt, the pump waits for the
 		// parent either way
@@ -1213,7 +1163,7 @@ func TestRecoveryPendingStops(t *testing.T) {
 		t.Helper()
 		s.lostRow(t, "01LOSTPARENT000001", "", "")
 		writeSavedSession(t, s.home, "01LOSTPARENT000001", prompt(t, "01U1", "", "question"))
-		require.NoError(t, s.chains.SaveChain(t.Context(), Chain{
+		require.NoError(t, s.ms.SaveChain(t.Context(), Chain{
 			ID: "chn_done", ParentID: "01LOSTPARENT000001", ChildID: "01LIVECHILD0000002",
 			ChildPrompt: "go", State: ChainDone, StopParent: true, CreatedAt: 1, UpdatedAt: 1,
 		}))
@@ -1257,7 +1207,7 @@ func TestRecoveryNamedRecreate(t *testing.T) {
 	const oldID = "01LOSTNAMED00000001"
 	env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
 		t.Helper()
-		_, err := s.cs.CreateChild(t.Context(), ChildRecord{
+		_, err := s.ms.CreateChild(t.Context(), ChildRecord{
 			PID: deadPID(t), SessionID: oldID, Workspace: s.ws, Argv: "--serve",
 			StartedAt: time.Now().Add(-time.Hour), LaunchMode: string(LaunchSession),
 			LaunchTarget: "daily",
@@ -1276,22 +1226,22 @@ func TestRecoveryNamedRecreate(t *testing.T) {
 	// so the launch facts are read once the entry settles
 	entry := waitStatus(t, env.m, oldID, RecoveryStatusRecreated)
 
-	launched, ok := env.cs.byPID(env.launchedPID("01RECREATED00000001"))
+	launched, ok := env.ms.byPID(env.launchedPID("01RECREATED00000001"))
 	require.True(t, ok)
 	assert.Equal(t, string(LaunchSession), launched.LaunchMode)
 	assert.Equal(t, "daily", launched.LaunchTarget)
 	assert.Contains(t, launched.Argv, "--session daily")
 	assert.Equal(t, "01RECREATED00000001", entry.NewSessionID)
-	assert.Len(t, env.rs.rebinds, 1)
+	assert.Len(t, env.ms.rebinds, 1)
 }
 
 // newRebindManager builds a manager with only the recovery store wired, for
 // tests driving rebindSession directly.
 func newRebindManager() *Manager {
 	return New(Options{
-		Log:           testLogger(),
-		Discover:      func() ([]ctl.Instance, error) { return nil, nil },
-		RecoveryStore: newMemRecoveryStore(),
+		Log:      testLogger(),
+		Discover: func() ([]ctl.Instance, error) { return nil, nil },
+		Store:    newMemStore(),
 	})
 }
 
@@ -1423,8 +1373,7 @@ func TestRecoveryIntegration(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(home, "models.json"), []byte(integrationModels), 0o600))
 	ws := filepath.Join(home, "workspace")
 	require.NoError(t, os.MkdirAll(ws, 0o700))
-	cs := newFakeChildStore()
-	rs := newMemRecoveryStore()
+	ms := newMemStore()
 	newFleet := func(t *testing.T) *Manager {
 		t.Helper()
 		m := New(Options{
@@ -1436,8 +1385,7 @@ func TestRecoveryIntegration(t *testing.T) {
 			BackoffMax:    testBackoffHi,
 			AjentBin:      bin,
 			ChildrenDir:   filepath.Join(home, "children"),
-			ChildStore:    cs,
-			RecoveryStore: rs,
+			Store:         ms,
 			LaunchWait:    15 * time.Second,
 			AwaitPoll:     testPoll,
 			ExitGrace:     2 * time.Second,
@@ -1470,9 +1418,9 @@ func TestRecoveryIntegration(t *testing.T) {
 	require.Eventually(t, func() bool { return pidGone(res.PID) }, 10*time.Second, testPoll)
 	// this process still reaps the kill, a real crash leaves the row unreeaped
 	require.Eventually(t, func() bool { return reaped(cp) }, 10*time.Second, testPoll)
-	row := childRowOf(t, cs, res.SessionID)
+	row := childRowOf(t, ms, res.SessionID)
 	row.ExitedAt, row.ExitCode, row.ExitNote, row.LogTail = time.Time{}, nil, "", ""
-	require.NoError(t, cs.UpdateChild(t.Context(), row))
+	require.NoError(t, ms.UpdateChild(t.Context(), row))
 
 	second := newFleet(t)
 	reply := second.Recovery()
@@ -1502,7 +1450,9 @@ func TestRecoveryIntegration(t *testing.T) {
 	}, 15*time.Second, testPoll)
 	// the relaunched row sits beside the lost one, same session, resume mode
 	var launched ChildRecord
-	for _, row := range cs.rows {
+	rows, err := ms.Children(t.Context())
+	require.NoError(t, err)
+	for _, row := range rows {
 		if row.SessionID == res.SessionID && row.LaunchMode == string(LaunchResume) {
 			launched = row
 		}
@@ -1514,17 +1464,16 @@ func TestRecoveryIntegration(t *testing.T) {
 	t.Cleanup(func() { _ = signalGroup(launched.PID, syscall.SIGTERM) })
 }
 
-func TestRecoveryWithoutStore(t *testing.T) {
+func TestRecoveryWithoutLoss(t *testing.T) {
 	t.Parallel()
-	// a manager without a recovery store keeps today's behavior: dead
-	// endpoints fail their chains after the grace
+	// no lost sessions in the store, so chains fail their dead endpoints
+	// after the grace and recovery stays clear
 	home := testutil.IsolateDir(t)
-	store := newMemChainStore()
 	parent := chainPersistStub(t, home, "01PARENTSESSION00000A", "parent.jsonl",
 		prompt(t, "01U1", "", "first question"))
 	child := chainPersistStub(t, home, "01CHILDSESSION00000B", "child.jsonl")
 
-	m := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
+	m := startChainFleetAt(t, chainFleetConfig{store: newMemStore(), grace: 250 * time.Millisecond}, home)
 	waitForState(t, m, parent.SessionID(), ChildOnline)
 	waitForState(t, m, child.SessionID(), ChildOnline)
 	ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),

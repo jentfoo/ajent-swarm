@@ -149,7 +149,8 @@ func TestAuthHandlers(t *testing.T) {
 		})
 
 		t.Run("missing_cookie_stays_204", func(t *testing.T) {
-			srv := &apiServer{auth: newTestService(t)}
+			svc, _ := newTestService(t)
+			srv := &apiServer{auth: svc}
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/logout", nil)
 			rec := httptest.NewRecorder()
 			srv.handleLogout(rec, req)
@@ -160,7 +161,8 @@ func TestAuthHandlers(t *testing.T) {
 	})
 
 	t.Run("bootstrap_loopback_only", func(t *testing.T) {
-		handler := Handler(Config{Auth: newTestService(t), Fleet: newTestFleet(t), Log: testLogger()})
+		svc, _ := newTestService(t)
+		handler := Handler(Config{Auth: svc, Fleet: newTestFleet(t), Log: testLogger()})
 
 		t.Run("remote_peer_refused", func(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/auth/bootstrap", strings.NewReader(`{"password":"x"}`))
@@ -402,8 +404,9 @@ func TestAuthHandlers(t *testing.T) {
 		})
 
 		t.Run("secure_over_direct_tls", func(t *testing.T) {
+			svc, _ := newTestService(t)
 			server := httptest.NewUnstartedServer(Handler(Config{
-				Auth:  newTestService(t),
+				Auth:  svc,
 				Fleet: newTestFleet(t),
 				Log:   testLogger(),
 			}))
@@ -461,7 +464,7 @@ func bootstrapOnly(t *testing.T, client *http.Client, baseURL string) {
 // newLogoutSession returns a bootstrapped service and a live session token.
 func newLogoutSession(t *testing.T) (*auth.Service, string) {
 	t.Helper()
-	svc := newTestService(t)
+	svc, _ := newTestService(t)
 	ctx := t.Context()
 	require.NoError(t, svc.SetPassword(ctx, "hunter2"))
 	token, err := svc.Login(ctx, "jent", "hunter2")

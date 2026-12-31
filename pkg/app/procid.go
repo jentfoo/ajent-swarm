@@ -17,11 +17,16 @@ type pidEntry struct {
 
 // matches reports whether the entry names the same live process it was
 // written for: the pid must answer signal zero unwrapped and its current
-// start identity must equal the recorded one. A pid-only file never matches,
-// and neither does a pid recycled to another user.
+// start identity must equal the recorded one. A pid-only file, legacy or
+// written on a platform without identity support, matches only where identity
+// is unsupported, so on linux and darwin it never reads as the service, and
+// neither does a pid recycled to another user.
 func (e pidEntry) matches() bool {
 	if !signalZeroOK(e.pid) {
 		return false
+	}
+	if e.identity == "" {
+		return !procIdentitySupported
 	}
 	live, err := processIdentity(e.pid)
 	return err == nil && live == e.identity

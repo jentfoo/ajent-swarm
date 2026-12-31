@@ -34,7 +34,6 @@ var (
 )
 
 // GroupStore persists the group registry, so groups survive service restarts.
-// nil keeps groups ephemeral.
 type GroupStore interface {
 	SaveGroup(ctx context.Context, g Group) error
 	AssignSessions(ctx context.Context, groupID string, sessionIDs []string) error
@@ -80,11 +79,11 @@ func (r *groupRun) snapshot() Group {
 }
 
 // loadGroups reads every stored group into the registry. A failed read logs
-// and leaves the registry to the chain backfill.
+// and leaves the registry empty.
 func (m *Manager) loadGroups(ctx context.Context) {
 	wctx, cancel := context.WithTimeout(ctx, storeWriteWait)
 	defer cancel()
-	rows, err := m.groupStore.LoadGroups(wctx)
+	rows, err := m.store.LoadGroups(wctx)
 	if err != nil {
 		m.log.Warn("reading groups failed", "err", err)
 		return
@@ -124,10 +123,7 @@ func (m *Manager) unregisterGroupLocked(id string) {
 // persistGroupLocked writes one group row to the store, best effort. mu must
 // be held.
 func (m *Manager) persistGroupLocked(g Group) {
-	if m.groupStore == nil {
-		return
-	}
-	if err := m.groupStore.SaveGroup(m.storeCtx, g); err != nil {
+	if err := m.store.SaveGroup(m.storeCtx, g); err != nil {
 		m.log.Warn("group not persisted", "group", g.ID, "err", err)
 	}
 }
@@ -135,10 +131,7 @@ func (m *Manager) persistGroupLocked(g Group) {
 // persistMembersLocked writes one membership move to the store, best effort.
 // An empty group id clears membership. mu must be held.
 func (m *Manager) persistMembersLocked(groupID string, sessionIDs []string) {
-	if m.groupStore == nil {
-		return
-	}
-	if err := m.groupStore.AssignSessions(m.storeCtx, groupID, sessionIDs); err != nil {
+	if err := m.store.AssignSessions(m.storeCtx, groupID, sessionIDs); err != nil {
 		m.log.Warn("group membership not persisted", "group", groupID, "err", err)
 	}
 }
@@ -146,10 +139,7 @@ func (m *Manager) persistMembersLocked(groupID string, sessionIDs []string) {
 // dropGroupLocked deletes one group's row from the store, best effort. mu
 // must be held.
 func (m *Manager) dropGroupLocked(id string) {
-	if m.groupStore == nil {
-		return
-	}
-	if err := m.groupStore.DeleteGroup(m.storeCtx, id); err != nil {
+	if err := m.store.DeleteGroup(m.storeCtx, id); err != nil {
 		m.log.Warn("group not deleted", "group", id, "err", err)
 	}
 }
@@ -239,7 +229,7 @@ func (m *Manager) joinGroupLocked(groupID string, sessionIDs []string) *groupRun
 // grouped creates a group, one grouped has the ungrouped side join, and both
 // grouped moves only the others into the anchor's group, its former group
 // keeping the members left behind. An ungrouped anchor whose grouped others
-// share exactly one group joins that group whole; a batch split across groups
+// share exactly one group joins that group whole. A batch split across groups
 // opens one new group over them all rather than guessing a side. A batch
 // already inside one group answers without a write. At least one session in
 // the batch must be live: ended rows could only form a group the prune
@@ -364,7 +354,7 @@ func (m *Manager) GroupSessions(_ context.Context, sessionIDs []string) (Group, 
 	m.pruneGroupsWithLocked(listed, live)
 
 	// a batch that is exactly one whole group has nothing to group, so it
-	// answers without a write; a subset splits into a new group and leaves the
+	// answers without a write, a subset splits into a new group and leaves the
 	// members not named behind
 	first := m.groupOf[members[0]]
 	split := slices.ContainsFunc(members[1:], func(id string) bool { return m.groupOf[id] != first })
@@ -381,7 +371,7 @@ func (m *Manager) GroupSessions(_ context.Context, sessionIDs []string) (Group, 
 	return run.snapshot(), nil
 }
 
-// UpdateGroup applies one patch under a single lock hold: the color's range
+// UpdateGroup applies one patch atomically: the color's range
 // refuses first, so a refused patch leaves the name alone too. Overlong names
 // clip instead of poisoning rows.
 func (m *Manager) UpdateGroup(_ context.Context, id string, p GroupPatch) (Group, error) {
@@ -399,7 +389,7 @@ func (m *Manager) UpdateGroup(_ context.Context, id string, p GroupPatch) (Group
 		return Group{}, ErrGroupNotFound
 	}
 	if p.Name != nil {
-		run.g.Name = clipRunes(strings.TrimSpace(*p.Name), maxGroupNameRunes)
+		run.g.Name = ClipRunes(strings.TrimSpace(*p.Name), maxGroupNameRunes)
 	}
 	if p.Color != nil {
 		run.g.Color = *p.Color
@@ -586,7 +576,7 @@ func (m *Manager) listingLocked() (listed, live map[string]bool) {
 		}
 	}
 	// records speak only for sessions no actor serves, the listing gives an
-	// actor's row precedence; a running record lists as reconnecting
+	// actor's row precedence, a running record lists as reconnecting
 	note := func(rec ChildRecord) {
 		id := rec.SessionID
 		if id != "" && !listed[id] {
@@ -633,28 +623,17 @@ func (m *Manager) pruneGroupsWithLocked(listed, live map[string]bool) {
 
 // rebindGroupMemberLocked moves one session's group membership onto another
 // id, the registry side of a recreated session's rebind. A membership the new
-// id already carries gives way. mu must be held.
+// id already carries gives way. The members table moves with the store's
+// RebindSession, the writes here keep the group rows beside it. mu must be
+// held.
 func (m *Manager) rebindGroupMemberLocked(oldID, newID string) {
-	if _, grouped := m.groupOf[newID]; grouped {
-		m.dropMemberLocked(newID)
-	}
 	gid := m.groupOf[oldID]
+	m.dropMemberLocked(newID)
+	m.dropMemberLocked(oldID)
 	if gid == "" {
 		return
 	}
-	run := m.groups[gid]
-	delete(m.groupOf, oldID)
-	if run == nil {
-		return
-	}
-	delete(run.members, oldID)
-	run.g.Members = slices.DeleteFunc(run.g.Members, func(id string) bool { return id == oldID })
-	run.members[newID] = struct{}{}
-	m.groupOf[newID] = gid
-	run.g.Members = append(run.g.Members, newID)
-	slices.Sort(run.g.Members)
-	run.g.UpdatedAt = time.Now().UnixMilli()
-	m.persistGroupLocked(run.g)
+	m.joinGroupLocked(gid, []string{newID})
 }
 
 // inheritChainGroup moves the child and its chain descendants into the
@@ -773,11 +752,10 @@ func (m *Manager) oneshotsLocked() map[string]bool {
 // launch in, ungrouped mates open a group over all of them, and a directory
 // holding several groups leaves the launch ungrouped rather than guessing.
 // A mixed group, one whose members attest another directory even an ended
-// one, never absorbs a launch. One-shot
-// runs stay outside directory grouping entirely: a transient cli prompt
-// neither joins, anchors nor counts toward one. A skipped launch answers why,
-// so the client can explain a switch that stood down.
-// Runs at launch only, so a restart never re-applies it.
+// one, never absorbs a launch. One-shot runs stay outside directory grouping
+// entirely: a transient cli prompt neither joins, anchors nor counts toward
+// one. A skipped launch answers why, so the client can explain a switch that
+// stood down. Runs at launch only, so a restart never re-applies it.
 func (m *Manager) inheritWorkspaceGroup(sessionID, workspace string) *LaunchGroup {
 	workspace = strings.TrimSpace(workspace)
 	if sessionID == "" || workspace == "" {
@@ -791,9 +769,8 @@ func (m *Manager) inheritWorkspaceGroup(sessionID, workspace string) *LaunchGrou
 	if !m.autoGroup {
 		return nil // the focused-rail switch stands down new directory groups
 	}
-	// a registered membership still stands: most plausibly the resume of a
-	// grouped session, never yanked into its directory's group instead, and
-	// never reported as a skip the rules did not reach
+	// a registered membership still stands: plausibly the resume of a grouped
+	// session, never yanked into its directory's group nor reported a skip the rules did not reach
 	if _, ok := m.groups[m.groupOf[sessionID]]; ok {
 		return nil
 	}

@@ -767,6 +767,39 @@ func TestJobHandlers(t *testing.T) {
 			assert.True(t, on.Queued)
 			require.NotNil(t, on.NextRunAt)
 		})
+
+		t.Run("stale_slot_echo_never_rearms", func(t *testing.T) {
+			// a disabled queued row carries no slot, an editor holding the
+			// pre-disable copy echoes the old one back on re-enable, the slot is
+			// server-owned so the wait restarts from now instead of re-arming a
+			// slot that may already be in the past
+			code, created := queue(map[string]any{"name": "echoed"})
+			require.Equal(t, http.StatusCreated, code)
+			require.NotNil(t, created.NextRunAt)
+			stale := created.NextRunAt.Add(-time.Hour) // what a stale copy rounds to
+
+			code, off := callJSON[store.Job](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{"name": "echoed", "workspace": env.dir,
+					"prompt": "review the diff", "enabled": false})
+			require.Equal(t, http.StatusOK, code)
+			assert.Nil(t, off.NextRunAt)
+
+			code, on := callJSON[store.Job](t, client, env.server.URL,
+				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),
+				map[string]any{"name": "echoed", "workspace": env.dir,
+					"prompt": "review the diff", "enabled": true, "nextRunAt": stale})
+			require.Equal(t, http.StatusOK, code)
+			require.NotNil(t, on.NextRunAt)
+			assert.False(t, on.NextRunAt.Equal(stale)) // the echo never lands
+			assert.WithinDuration(t, time.Now(), *on.NextRunAt, time.Minute)
+
+			after, err := env.sched.JobByID(t.Context(), created.ID)
+			require.NoError(t, err)
+			require.NotNil(t, after.NextRunAt) // stored, not just replied
+			// the reply rides the wire's second precision, the row keeps its own
+			assert.WithinDuration(t, *after.NextRunAt, *on.NextRunAt, time.Second)
+		})
 	})
 
 	t.Run("parameterized_route_falls_to_json_404", func(t *testing.T) {

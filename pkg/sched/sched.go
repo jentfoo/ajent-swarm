@@ -154,11 +154,10 @@ func (s *Scheduler) Nudge() {
 func (s *Scheduler) loop() {
 	// one retention pass at startup keeps long-gone installs bounded
 	nextSweep := s.sweep()
-	// held tracks the providers with jobs still waiting for a quiet fleet:
-	// such a job keeps its past slot, so the earliest-slot hint would collapse
-	// every later wait to zero and spin the loop for the whole hold. Each
-	// entry carries the shortest idle window among that provider's held jobs,
-	// so the sleep targets the earliest release any class could see
+	// held tracks providers with jobs waiting for a quiet fleet: such a job
+	// keeps its past slot, so the earliest-slot hint would collapse to zero
+	// and spin the loop for the whole hold, each entry holding the provider's
+	// shortest idle window so the sleep targets its earliest release
 	held := make(map[string]time.Duration)
 	for s.baseCtx.Err() == nil {
 		select {
@@ -224,12 +223,7 @@ func jobProvider(j store.Job) string { return fleet.ProviderOf(j.Model) }
 // then executes asynchronously, a skipped or refused slot only records its
 // row. It reports whether the job stayed due waiting for an idle fleet.
 func (s *Scheduler) fireDue(j store.Job, now time.Time) bool {
-	// a due row always carries its slot, a broken one must not panic the loop
-	if j.NextRunAt == nil {
-		s.log.Error("due job has no slot", "job", j.Name)
-		return false
-	}
-	slot := *j.NextRunAt
+	slot := *j.NextRunAt // DueJobs only answers rows carrying a slot
 	provider := jobProvider(j)
 
 	lastBusy := s.runner.ProviderBusyAt(provider)

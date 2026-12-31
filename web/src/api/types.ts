@@ -136,6 +136,8 @@ export interface InitFrame {
   state: CtlState
   entries: Entry[]
   cursor?: string // id of the oldest entry included, empty when history starts there
+  exitCode?: number // a reaped process's exit, replayed for subscribers attaching after the frame
+  exitNote?: string
 }
 
 export interface WireEvent {

@@ -83,7 +83,7 @@ func completeFiles(cwd, query string) []FileSuggestion {
 	return items
 }
 
-// splitQuery resolves a completion query against the session cwd: it returns
+// splitQuery resolves a completion query against the given cwd: it returns
 // the directory to list, the (possibly empty) name prefix to match, and the
 // typed prefix a suggestion should keep in its replacement fragment.
 func splitQuery(cwd, query string) (dir, base, relPrefix string) {

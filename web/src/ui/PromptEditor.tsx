@@ -19,6 +19,7 @@ import {
   type SearchKey,
 } from './historySearch'
 import { touchKeyboard } from './touchKeyboard'
+import { caretRow } from './visualRows'
 
 // maxRows and minRows bound the autosize cap, capShare of the visible viewport
 // in line boxes picking the count between them: a tall window keeps every row,
@@ -758,30 +759,33 @@ export function PromptEditor({
     }
     // Plain arrows browse the recall list, an episode always arming from its
     // newest entry, including right after a search accept. Cursor-first like
-    // ajent: on the first visual row Up moves the caret to the prompt's start
-    // and only a press already on the very first character recalls older, Down
-    // mirrors this at the end. A recalled multi-line prompt is editable text,
-    // so its caret must reach an edge before the next step, and any edit
-    // landing a different draft disarms the browse. An IME mid-composition
-    // keeps its arrows: candidates ride them, a claimed press would walk the
-    // caret to an edge instead.
+    // ajent: Up on the field's first visual row moves the caret to the
+    // prompt's start and only a press already on the very first character
+    // recalls older, Down mirrors this at the end. Wrapped rows are rows
+    // (visualRows.ts): only a true top or bottom row jumps home, an inner
+    // wrapped row stays unclaimed so the browser steps one visual row. A
+    // recalled multi-line prompt is editable text, so its caret must reach an
+    // edge before the next step, and any edit landing a different draft
+    // disarms the browse. An IME mid-composition keeps its arrows: candidates
+    // ride them, a claimed press would walk the caret to an edge.
     if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && !ev.nativeEvent.isComposing) {
       const el = ev.currentTarget
       const from = el.selectionStart
       if (from === el.selectionEnd && from !== null) {
-        const firstBreak = value.indexOf('\n')
-        const rowStart = value.lastIndexOf('\n') + 1
         if (ev.key === 'ArrowUp') {
           if (from === 0) {
             if (recallStep(1)) {
               ev.preventDefault()
               return
             }
-          } else if (from <= (firstBreak === -1 ? value.length : firstBreak)) {
-            // already on the first visual row: jump to the prompt's start
-            ev.preventDefault()
-            el.setSelectionRange(0, 0)
-            return
+          } else if (value.lastIndexOf('\n', from - 1) === -1) {
+            // the caret's line is the first one: its top row jumps to the
+            // prompt's start, a wrapped row beneath steps natively
+            if (caretRow(el, from).row === 0) {
+              ev.preventDefault()
+              el.setSelectionRange(0, 0)
+              return
+            }
           }
         } else if (ev.key === 'ArrowDown') {
           if (from === value.length) {
@@ -789,11 +793,15 @@ export function PromptEditor({
               ev.preventDefault()
               return
             }
-          } else if (from >= rowStart) {
-            // already on the last visual row: jump to the prompt's end
-            ev.preventDefault()
-            el.setSelectionRange(value.length, value.length)
-            return
+          } else if (value.indexOf('\n', from) === -1) {
+            // the caret's line is the last one: its bottom row jumps to the
+            // prompt's end, a wrapped row above steps natively
+            const { row, count } = caretRow(el, from)
+            if (row === count - 1) {
+              ev.preventDefault()
+              el.setSelectionRange(value.length, value.length)
+              return
+            }
           }
         }
       }

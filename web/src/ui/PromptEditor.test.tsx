@@ -5,6 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PromptEditor } from './PromptEditor'
 import type { PromptRecall, PromptSource } from './PromptEditor'
+import { caretRow } from './visualRows'
+
+// the row measurement runs in a mirror only a real layout engine can fill;
+// tests pin the wrap they need per case and default to the one-row view
+vi.mock('./visualRows', () => ({ caretRow: vi.fn(() => ({ row: 0, count: 1 })) }))
 
 type Suggestion = { path: string; dir?: boolean }
 
@@ -97,6 +102,7 @@ function flushReply() {
 describe('PromptEditor', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.mocked(caretRow).mockReturnValue({ row: 0, count: 1 })
   })
 
   it('completes_workspace_at_paths', async () => {
@@ -450,6 +456,94 @@ describe('PromptEditor', () => {
     expect(area).toHaveValue('p1 oldest')
     await user.keyboard('{ArrowDown}')
     expect(area).toHaveValue('sitting draft')
+  })
+
+  it('wrapped_rows_step_natively', () => {
+    render(<Harness />)
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    fireEvent.change(area, { target: { value: 'aaaa bbbb cccc' } })
+
+    // a draft wrapped past its first row steps the browser's own visual row:
+    // a mid-wrap press is left unclaimed for the native arrow to run
+    vi.mocked(caretRow).mockReturnValue({ row: 1, count: 3 })
+    area.setSelectionRange(7, 7)
+    const up = createEvent.keyDown(area, { key: 'ArrowUp' })
+    fireEvent(area, up)
+    expect(up.defaultPrevented).toBe(false)
+    vi.mocked(caretRow).mockReturnValue({ row: 0, count: 3 })
+    const down = createEvent.keyDown(area, { key: 'ArrowDown' })
+    fireEvent(area, down)
+    expect(down.defaultPrevented).toBe(false)
+
+    // the top and bottom rows jump home so the next press recalls
+    vi.mocked(caretRow).mockReturnValue({ row: 2, count: 3 })
+    const bottom = createEvent.keyDown(area, { key: 'ArrowDown' })
+    fireEvent(area, bottom)
+    expect(bottom.defaultPrevented).toBe(true)
+    expect(area.selectionStart).toBe(area.value.length)
+    vi.mocked(caretRow).mockReturnValue({ row: 0, count: 3 })
+    const top = createEvent.keyDown(area, { key: 'ArrowUp' })
+    fireEvent(area, top)
+    expect(top.defaultPrevented).toBe(true)
+    expect(area.selectionStart).toBe(0)
+  })
+
+  it('multiline_wrapped_rows_step', () => {
+    render(<Harness />)
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    fireEvent.change(area, { target: { value: 'aaaa bbbb\nnext line' } })
+
+    // the first line wraps too: its second visual row steps natively instead
+    // of jumping to the prompt's start
+    vi.mocked(caretRow).mockReturnValue({ row: 1, count: 2 })
+    area.setSelectionRange(7, 7)
+    const up = createEvent.keyDown(area, { key: 'ArrowUp' })
+    fireEvent(area, up)
+    expect(up.defaultPrevented).toBe(false)
+
+    // and the last line's wrapped first row steps natively instead of jumping
+    // to the prompt's end
+    vi.mocked(caretRow).mockReturnValue({ row: 0, count: 2 })
+    area.setSelectionRange(12, 12)
+    const down = createEvent.keyDown(area, { key: 'ArrowDown' })
+    fireEvent(area, down)
+    expect(down.defaultPrevented).toBe(false)
+  })
+
+  it('newline_rows_keep_edge_jumps', () => {
+    render(<Harness />)
+    const area = screen.getByRole('textbox', { name: 'Prompt' }) as HTMLTextAreaElement
+    fireEvent.change(area, { target: { value: 'first\nsecond\nthird' } })
+
+    // mid first line: jumps to the prompt's start
+    area.setSelectionRange(2, 2)
+    const up = createEvent.keyDown(area, { key: 'ArrowUp' })
+    fireEvent(area, up)
+    expect(up.defaultPrevented).toBe(true)
+    expect(area.selectionStart).toBe(0)
+
+    // mid last line: jumps to the prompt's end
+    vi.mocked(caretRow).mockReturnValue({ row: 1, count: 2 })
+    area.setSelectionRange(16, 16)
+    const down = createEvent.keyDown(area, { key: 'ArrowDown' })
+    fireEvent(area, down)
+    expect(down.defaultPrevented).toBe(true)
+    expect(area.selectionStart).toBe(area.value.length)
+
+    // a middle line leaves both arrows to the browser
+    area.setSelectionRange(8, 8)
+    const midUp = createEvent.keyDown(area, { key: 'ArrowUp' })
+    fireEvent(area, midUp)
+    expect(midUp.defaultPrevented).toBe(false)
+    const midDown = createEvent.keyDown(area, { key: 'ArrowDown' })
+    fireEvent(area, midDown)
+    expect(midDown.defaultPrevented).toBe(false)
+
+    // and the last line still steps up across the newline natively
+    area.setSelectionRange(16, 16)
+    const cross = createEvent.keyDown(area, { key: 'ArrowUp' })
+    fireEvent(area, cross)
+    expect(cross.defaultPrevented).toBe(false)
   })
 
   it('menu_arrows_still_navigate', async () => {

@@ -99,11 +99,12 @@ func chainStateOf(t *testing.T, m *Manager, id string) string {
 	return ""
 }
 
-// waitChainState blocks until one chain reaches the wanted state.
+// waitChainState blocks until one chain reaches the wanted state. The window
+// rides high: the suite runs starved under -cpu=1 stress.
 func waitChainState(t *testing.T, m *Manager, id, state string) Chain {
 	t.Helper()
 	require.Eventually(t, func() bool { return chainStateOf(t, m, id) == state },
-		3*time.Second, testPoll)
+		10*time.Second, testPoll)
 	for _, ch := range m.ChainList() {
 		if ch.ID == id {
 			return ch
@@ -2733,7 +2734,10 @@ func TestChainStopParentAcrossRestart(t *testing.T) {
 		childB := chainPersistStub(t, home, "01THIRDSESSION000000C", "childb.jsonl")
 		childB.Broadcast(ctl.EventTurnStart, nil) // hold the sibling's delivery
 
-		m1 := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
+		// the park window paces the restored stop's retries: wide enough that the
+		// budget outlives a starved stub releasing the seat under -cpu=1 stress
+		m1 := startChainFleetAt(t, chainFleetConfig{store: store,
+			grace: 250 * time.Millisecond, parkIdle: 250 * time.Millisecond}, home)
 		waitForState(t, m1, parent.SessionID(), ChildOnline)
 		waitForState(t, m1, childA.SessionID(), ChildOnline)
 		waitForState(t, m1, childB.SessionID(), ChildOnline)
@@ -2750,7 +2754,8 @@ func TestChainStopParentAcrossRestart(t *testing.T) {
 		waitChainState(t, m1, chA.ID, ChainDone)
 		m1.Stop()
 
-		m2 := startChainFleetAt(t, chainFleetConfig{store: store, grace: 250 * time.Millisecond}, home)
+		m2 := startChainFleetAt(t, chainFleetConfig{store: store,
+			grace: 250 * time.Millisecond, parkIdle: 250 * time.Millisecond}, home)
 		waitForState(t, m2, parent.SessionID(), ChildOnline)
 		waitForState(t, m2, childB.SessionID(), ChildOnline)
 

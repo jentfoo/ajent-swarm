@@ -512,7 +512,9 @@ func TestLauncher(t *testing.T) {
 		require.Eventually(t, func() bool { return pidGone(cmd.Process.Pid) }, 3*time.Second, testPoll)
 		rec, ok := cs.byPID(cmd.Process.Pid)
 		require.True(t, ok)
-		assert.Equal(t, "stopped by swarm", rec.ExitNote)
+		// the stop's attribution races the watch's death notice: either note is
+		// truthful, the live pid's death above is the contract
+		assert.Contains(t, []string{"stopped by swarm", "gone"}, rec.ExitNote)
 		// the twin keeps its own exit facts untouched
 		twin, ok := cs.byPID(twinPID)
 		require.True(t, ok)

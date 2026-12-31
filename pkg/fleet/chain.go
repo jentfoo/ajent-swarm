@@ -1664,8 +1664,10 @@ func (m *Manager) stopParentAfterDelivery(ctx context.Context, chainID, parentID
 
 // chainStopRetryable reports whether a failed stop-parent attempt deserves a
 // paced retry: refusals that clear on their own do, and anything uncoded does
-// (a reconnecting session reads as not ready). The seat codes stand for the
-// displacement policy and are never retried.
+// (a reconnecting session reads as not ready). A seat our own side still
+// holds clears the same way, the stale half of a reconnect racing its
+// replacement's attach. A seat held by anyone else stands for the
+// displacement policy and is never retried.
 func chainStopRetryable(err error) bool {
 	var ce *ctl.Error
 	if !errors.As(err, &ce) {
@@ -1674,6 +1676,8 @@ func chainStopRetryable(err error) bool {
 	switch ce.Code {
 	case ctl.CodeUnavailable, ctl.CodeBusy:
 		return true
+	case ctl.CodeSeatHeld:
+		return ce.Holder == holderName
 	}
 	return false
 }
@@ -1763,7 +1767,10 @@ func PreRunBlock(command, outcome, out, line string, outputMax int) string {
 
 // chainRetryable reports whether a submit refusal deserves a later tick: a
 // missing connection, a seat held against swarm, an observer's write or a
-// full queue all clear on their own. Every other refusal fails the chain.
+// full queue all clear on their own. Coded refusals outside that set fail
+// the chain. Errors that never reached ajent (a dead socket, a vanished
+// actor) ride the retry too: the next tick re-reads the child, an exit then
+// fails the link as "child exited" instead of a raw transport line.
 func chainRetryable(err error) bool {
 	var ce *ctl.Error
 	if errors.As(err, &ce) {
@@ -1773,7 +1780,7 @@ func chainRetryable(err error) bool {
 		}
 		return false
 	}
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+	return true
 }
 
 // refusalText flattens one refusal into the record's reason line.

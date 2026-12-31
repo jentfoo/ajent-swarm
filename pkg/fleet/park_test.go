@@ -223,8 +223,9 @@ func TestParkPersistence(t *testing.T) {
 
 		lines := submittedLines(f)
 		assert.Equal(t, "later", lines[0])
-		// the delivered row is gone, so a second restart never resubmits it
-		assert.Empty(t, store.allParks())
+		// the row drains once the delivery lands, a second restart never resubmits it
+		require.Eventually(t, func() bool { return len(store.allParks()) == 0 },
+			2*time.Second, testPoll)
 	})
 
 	t.Run("restart_recall_pops_the_stored_row", func(t *testing.T) {
@@ -740,7 +741,9 @@ func TestRestoreParksTwins(t *testing.T) {
 		}, 2*time.Second, testPoll)
 		assert.Equal(t, []string{"later"}, submittedLines(newer))
 		assert.Empty(t, submittedLines(older))
-		assert.Empty(t, store.allParks()) // the delivered row never resubmits
+		// the row drains on the actor after the stub saw the line, it never resubmits
+		require.Eventually(t, func() bool { return len(store.allParks()) == 0 },
+			2*time.Second, testPoll)
 	})
 
 	t.Run("queue_stays_with_lower_pid", func(t *testing.T) {

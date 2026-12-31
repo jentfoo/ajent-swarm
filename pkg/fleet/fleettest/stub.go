@@ -471,8 +471,10 @@ func (c *stubConn) dispatch(req ctl.Request) bool {
 			seq := c.s.seq
 			holder := c.s.heldBy
 			c.s.mu.Unlock()
-			return c.reply(ctl.Reply{ID: req.ID, Seq: seq,
-				Error: ctl.Errf(ctl.CodeSeatHeld, "seat held by %s", holder)})
+			// the holder rides its own field, the shape the real server refuses with
+			e := ctl.Errf(ctl.CodeSeatHeld, "seat held by %s", holder)
+			e.Holder = holder
+			return c.reply(ctl.Reply{ID: req.ID, Seq: seq, Error: e})
 		}
 		return c.reply(ctl.Reply{ID: req.ID,
 			Result: ctl.EncodeData(ctl.AttachResult{Control: true})})

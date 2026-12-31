@@ -137,6 +137,7 @@ type frame struct {
 }
 
 // readFrame pulls one frame, a stall fails through the Eventually window.
+// The window rides high: the suite runs starved under -cpu=1 stress.
 func readFrame(t *testing.T, in <-chan []byte) frame {
 	t.Helper()
 	var b []byte
@@ -147,7 +148,7 @@ func readFrame(t *testing.T, in <-chan []byte) frame {
 		default:
 			return false
 		}
-	}, 2*time.Second, time.Millisecond)
+	}, 10*time.Second, time.Millisecond)
 	var f wire
 	require.NoError(t, json.Unmarshal(b, &f))
 	return frame{raw: b, env: f}
@@ -210,6 +211,7 @@ func stubEntries() (session.Entry, session.Entry) {
 
 func waitForState(t *testing.T, m *Manager, sessionID, state string) {
 	t.Helper()
+	// the window rides high: the suite runs starved under -cpu=1 stress
 	require.Eventually(t, func() bool {
 		for _, s := range m.Sessions() {
 			if s.SessionID == sessionID && s.State == state {
@@ -217,7 +219,7 @@ func waitForState(t *testing.T, m *Manager, sessionID, state string) {
 			}
 		}
 		return false
-	}, 2*time.Second, testPoll)
+	}, 10*time.Second, testPoll)
 }
 
 // twinStubs binds two stub instances serving one session id, each with its

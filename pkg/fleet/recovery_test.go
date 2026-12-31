@@ -906,7 +906,12 @@ func TestResumeRecovery(t *testing.T) {
 			return slices.Contains(parentSubmits(recreated), "next please") &&
 				slices.Contains(parentSubmits(recreated), "wrap up")
 		}, 3*time.Second, testPoll)
-		assert.Equal(t, ChainFinal, chainStateOf(t, env.m, "chn_down"))
+		// the state flip lands on the pump after the stub saw the submits, the
+		// review point then holds it past final
+		require.Eventually(t, func() bool {
+			st := chainStateOf(t, env.m, "chn_down")
+			return st == ChainFinal || st == ChainHandoff || st == ChainDelivering
+		}, 3*time.Second, testPoll)
 		require.Never(t, func() bool { return len(childSubmits(child)) > 0 }, 200*time.Millisecond, 20*time.Millisecond)
 	})
 

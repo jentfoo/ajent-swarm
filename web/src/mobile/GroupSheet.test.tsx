@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { GroupSheet } from './GroupSheet'
+import { DraftSurfaces } from '../DraftSurfaces'
+import { stubPhoneLayout } from '../test/matchMedia'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
@@ -80,13 +81,15 @@ describe('GroupSheet', () => {
   }
 
   function renderSheet() {
+    // the sheet is the phone shell, so the shared 48rem breakpoint must match
+    stubPhoneLayout()
     render(
       <MemoryRouter>
         <AuthProvider>
           <SwarmProvider>
             <WorkspaceProvider>
               <DraftProbe sessionId={SELF} />
-              <GroupSheet />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>

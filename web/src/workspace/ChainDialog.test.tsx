@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ChainDialog } from './ChainDialog'
+import { DraftSurfaces } from '../DraftSurfaces'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
@@ -91,7 +91,7 @@ describe('ChainDialog', () => {
           <SwarmProvider>
             <WorkspaceProvider>
               <DraftProbe />
-              <ChainDialog />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -103,6 +103,10 @@ describe('ChainDialog', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('open-draft'))
     })
+    // the editors ride the auth gate, so the dialog lands once it clears
+    expect(
+      await screen.findByRole('dialog', { name: 'Chain right after left' }),
+    ).toBeInTheDocument()
   }
 
   it('sends the default continuation line on confirm', async () => {

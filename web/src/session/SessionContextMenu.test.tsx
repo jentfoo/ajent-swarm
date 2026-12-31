@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SessionContextMenu, useSessionMenu } from './SessionContextMenu'
-import { QueueDialog } from '../workspace/QueueDialog'
+import { DraftSurfaces } from '../DraftSurfaces'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider, useSwarm } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
@@ -115,7 +115,7 @@ describe('SessionContextMenu', () => {
           <SwarmProvider>
             <WorkspaceProvider>
               <MenuProbe />
-              <QueueDialog />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -144,7 +144,7 @@ describe('SessionContextMenu', () => {
           <SwarmProvider>
             <WorkspaceProvider>
               <MenuProbe />
-              <QueueDialog />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -167,7 +167,7 @@ describe('SessionContextMenu', () => {
           <SwarmProvider>
             <WorkspaceProvider>
               <MenuProbe />
-              <QueueDialog />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>

@@ -2,8 +2,7 @@ import type { ReactElement } from 'react'
 
 import { ChainTargets, chainPickerIntro } from '../workspace/ChainPicker'
 import { ChainFields, chainSubmitLabel } from '../workspace/ChainFields'
-import { useChainForm } from '../workspace/useChainForm'
-import { useWorkspace } from '../providers/workspace'
+import type { ChainForm } from '../workspace/useChainForm'
 import { PushedScreen } from './PushedScreen'
 
 // ChainPickerScreen is the pushed target picker behind "Chain after…": one
@@ -42,22 +41,25 @@ export function ChainPickerScreen({
   )
 }
 
-// ChainEditorScreen is the mobile shell of the shared chain form: the
-// workspace draft rendered as a pushed screen, so platform back and the
-// overlay stack treat it like every other mobile layer. The dirty guard
-// confirms before dropping typed prompts, the same contract the desktop
-// modal's shell keeps. Null while no draft is open.
-export function ChainEditorScreen(): ReactElement | null {
-  const { chainDraft, setChainDraft } = useWorkspace()
-  const form = useChainForm(chainDraft, () => setChainDraft(null))
-
-  if (chainDraft === null) return null
+// ChainEditorScreen is the mobile shell of the shared chain form: the chain
+// draft rendered as a pushed screen, so platform back and the overlay stack
+// treat it like every other mobile layer. The dirty guard confirms before
+// dropping typed prompts, the same contract the desktop modal's shell keeps.
+// The form state rides in from the draft surface, so a breakpoint swap never
+// drops it.
+export function ChainEditorScreen({
+  form,
+  onClose,
+}: {
+  form: ChainForm
+  onClose: () => void
+}): ReactElement {
   return (
     <PushedScreen
       title={`Chain ${form.childName} after ${form.parentName}`}
       dirty={form.dirty || undefined}
       onClose={() => {
-        if (!form.saving) setChainDraft(null)
+        if (!form.saving) onClose()
       }}
     >
       <div className="settings-screen-body">

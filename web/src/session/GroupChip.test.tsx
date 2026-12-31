@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { GroupChip } from './GroupChip'
-import { GroupDialog } from '../workspace/GroupDialog'
+import { DraftSurfaces } from '../DraftSurfaces'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
@@ -60,7 +60,7 @@ describe('GroupChip', () => {
           <SwarmProvider>
             <WorkspaceProvider>
               <GroupChip sessionId={SELF} />
-              <GroupDialog />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>

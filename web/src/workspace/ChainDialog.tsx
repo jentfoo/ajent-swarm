@@ -1,18 +1,11 @@
-import { useChainForm } from './useChainForm'
 import { ChainFields, chainSubmitLabel } from './ChainFields'
 import { ModalCancelButton, ModalShell } from '../ui/ModalShell'
-import { useWorkspace } from '../providers/workspace'
+import type { ChainForm } from './useChainForm'
 
-// ChainDialog is the desktop shell of the shared chain form: one modal per
-// workspace so session view remounts never kill it mid-edit. The drop
-// gestures and the settings menu entry open it through the workspace
-// provider's chain draft.
-export function ChainDialog() {
-  const { chainDraft, setChainDraft } = useWorkspace()
-  const form = useChainForm(chainDraft, () => setChainDraft(null))
-
-  if (chainDraft === null) return null
-
+// ChainDialog is the desktop shell of the shared chain form: the modal chrome
+// around ChainFields. The form state rides in from the draft surface, so a
+// breakpoint swap or session remount never drops typed prompts.
+export function ChainDialog({ form, onClose }: { form: ChainForm; onClose: () => void }) {
   return (
     <ModalShell
       label={`Chain ${form.childName} after ${form.parentName}`}
@@ -20,7 +13,7 @@ export function ChainDialog() {
       showClose
       dirty={form.dirty || undefined}
       onClose={() => {
-        if (!form.saving) setChainDraft(null)
+        if (!form.saving) onClose()
       }}
     >
       <ChainFields

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { GroupDialog } from './GroupDialog'
+import { DraftSurfaces } from '../DraftSurfaces'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
@@ -118,7 +118,7 @@ describe('GroupDialog', () => {
                 <Route path="/s/:sessionId" element={<div>opened session</div>} />
               </Routes>
               <DraftProbe sessionId={SELF} />
-              <GroupDialog />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -130,6 +130,7 @@ describe('GroupDialog', () => {
     await act(async () => {}) // the roster lands before the editor reads it
     const user = userEvent.setup()
     await user.click(screen.getByTestId('open-draft'))
+    // the editors ride the auth gate, so the dialog lands once it clears
     expect(await screen.findByRole('dialog', { name: 'Session group' })).toBeInTheDocument()
     return user
   }

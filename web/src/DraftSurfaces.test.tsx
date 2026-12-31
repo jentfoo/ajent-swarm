@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DraftSurfaces } from './DraftSurfaces'
 import { request } from './api/client'
+import { stubSwitchableLayout } from './test/matchMedia'
 import { AuthProvider, useAuth } from './providers/auth'
 import { SwarmProvider } from './providers/swarm'
 import { WorkspaceProvider, useWorkspace } from './providers/workspace'
@@ -12,10 +13,25 @@ import { MockWebSocket } from './test/mockWebSocket'
 
 // The editors ride the same gate the routes do: no editor stays mounted to
 // type into or submit once the session ends, and the draft survives in the
-// workspace provider so signing back in restores it.
+// workspace provider so signing back in restores it. Each editor also keeps
+// its typed state when the 48rem breakpoint swaps the chrome under it.
 
 const PARENT = '01PARENTSESSION00000A'
 const CHILD = '01CHILDSESSION00000B'
+
+// The roster the editors prefill against: the parent holds a group, so the
+// group editor opens straight onto its name field.
+const roster = [
+  {
+    sessionId: PARENT,
+    name: 'source',
+    state: 'online',
+    groupId: 'grp_1',
+    groupName: 'the task',
+  },
+  { sessionId: CHILD, name: 'target', state: 'online' },
+]
+let rosterReads = 0
 
 const meReplies = {
   authed: () => Response.json({ username: 'you', via: 'cookie' }),
@@ -59,6 +75,7 @@ describe('DraftSurfaces', () => {
   beforeEach(() => {
     credential = 'authed'
     rosterUnauthorized = false
+    rosterReads = 0
     vi.stubGlobal('WebSocket', MockWebSocket)
     vi.stubGlobal(
       'fetch',
@@ -78,8 +95,11 @@ describe('DraftSurfaces', () => {
         if (path === '/api/sessions' && rosterUnauthorized) {
           return Response.json({ error: 'unauthorized', message: '' }, { status: 401 })
         }
+        if (path === '/api/sessions') {
+          rosterReads += 1
+          return Response.json(roster)
+        }
         if (
-          path === '/api/sessions' ||
           path === '/api/attention' ||
           path === '/api/chains' ||
           path === '/api/saved-sessions' ||
@@ -116,6 +136,13 @@ describe('DraftSurfaces', () => {
   // gateSettled waits out the mount me read before any interaction.
   async function gateSettled() {
     await waitFor(() => expect(screen.getByTestId('status')).toHaveTextContent(credential))
+  }
+
+  // rosterSettled waits out the listing read and flushes it into the swarm
+  // provider, so a draft opened after it prefills from real rows.
+  async function rosterSettled() {
+    await waitFor(() => expect(rosterReads).toBeGreaterThan(0))
+    await act(async () => {})
   }
 
   it('mounts every editor over its draft while authed', async () => {
@@ -184,5 +211,67 @@ describe('DraftSurfaces', () => {
 
     // the draft rode the workspace provider through the anon gap
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
+  })
+
+  // Each case types into an editor, crosses the 48rem breakpoint both ways
+  // and expects the typed value to ride across the chrome swap.
+  it('keeps chain edits across the breakpoint', async () => {
+    const switchLayout = stubSwitchableLayout()
+    renderSurfaces()
+    await gateSettled()
+    await rosterSettled()
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('open-chain'))
+
+    const prompt = screen.getByLabelText(/Prompt for target/)
+    await user.type(prompt, 'typed before the swap')
+
+    // the phone chrome takes over, the typed prompt rides across
+    act(() => switchLayout(true))
+    expect(screen.getByRole('button', { name: '← Back' })).toBeInTheDocument()
+    expect(screen.getByLabelText(/Prompt for target/)).toHaveValue('typed before the swap')
+
+    act(() => switchLayout(false))
+    expect(screen.getByLabelText(/Prompt for target/)).toHaveValue('typed before the swap')
+  })
+
+  it('keeps follow-up edits across the breakpoint', async () => {
+    const switchLayout = stubSwitchableLayout()
+    renderSurfaces()
+    await gateSettled()
+    await rosterSettled()
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('open-queue'))
+
+    const start = screen.getByLabelText(/Session start prompt/)
+    await user.type(start, 'typed before the swap')
+
+    act(() => switchLayout(true))
+    expect(screen.getByRole('button', { name: '← Back' })).toBeInTheDocument()
+    expect(screen.getByLabelText(/Session start prompt/)).toHaveValue('typed before the swap')
+
+    act(() => switchLayout(false))
+    expect(screen.getByLabelText(/Session start prompt/)).toHaveValue('typed before the swap')
+  })
+
+  it('keeps the group name draft across the breakpoint', async () => {
+    const switchLayout = stubSwitchableLayout()
+    renderSurfaces()
+    await gateSettled()
+    await rosterSettled()
+    const user = userEvent.setup()
+    await user.click(screen.getByTestId('open-group'))
+
+    const name = screen.getByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, 'nightly sweep')
+
+    // the sheet takes over before the name commits, the draft rides across
+    act(() => switchLayout(true))
+    expect(screen.getByRole('button', { name: 'Dismiss Session group' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Name')).toHaveValue('nightly sweep')
+
+    act(() => switchLayout(false))
+    expect(screen.getByLabelText('Name')).toHaveValue('nightly sweep')
   })
 })

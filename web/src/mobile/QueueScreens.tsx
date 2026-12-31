@@ -1,26 +1,22 @@
 import type { ReactElement } from 'react'
 
 import { QueueFields, queueSubmitLabel } from '../workspace/QueueFields'
-import { useQueueFollowForm } from '../workspace/useQueueFollowForm'
-import { useWorkspace } from '../providers/workspace'
+import type { QueueFollowForm } from '../workspace/useQueueFollowForm'
 import { PushedScreen } from './PushedScreen'
-import type { QueueDraft } from '../providers/workspace'
 
-// QueueScreen is the mobile shell of the shared follow-up form: the workspace
+// QueueScreen is the mobile shell of the shared follow-up form: the queue
 // draft rendered as a pushed screen, so platform back and the overlay stack
 // treat it like every other mobile layer. The dirty guard confirms before
 // dropping typed prompts, the same contract the desktop modal's shell keeps.
-// The body mounts only while a draft is open, so the launch-facts reads
-// behind it wait for real use. Null while no draft is open.
-export function QueueScreen(): ReactElement | null {
-  const { queueDraft, setQueueDraft } = useWorkspace()
-  if (queueDraft === null) return null
-  return <QueueScreenBody draft={queueDraft} onClose={() => setQueueDraft(null)} />
-}
-
-function QueueScreenBody({ draft, onClose }: { draft: QueueDraft; onClose: () => void }) {
-  const form = useQueueFollowForm(draft, onClose)
-
+// The form state rides in from the draft surface, so a breakpoint swap never
+// drops it.
+export function QueueScreen({
+  form,
+  onClose,
+}: {
+  form: QueueFollowForm
+  onClose: () => void
+}): ReactElement {
   return (
     <PushedScreen
       title={`Chain new session after ${form.parentName}`}

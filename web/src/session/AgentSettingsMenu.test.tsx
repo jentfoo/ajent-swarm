@@ -5,8 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AgentSettingsMenu } from './AgentSettingsMenu'
 import { GlobalSettingsMenu } from '../shell/GlobalSettingsMenu'
-import { ChainDialog } from '../workspace/ChainDialog'
-import { QueueDialog } from '../workspace/QueueDialog'
+import { DraftSurfaces } from '../DraftSurfaces'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
@@ -155,7 +154,7 @@ describe('AgentSettingsMenu', () => {
       tree(
         <>
           <AgentSettingsMenu sessionId="01SOURCE000000000A" />
-          <ChainDialog />
+          <DraftSurfaces />
         </>,
       ),
     )
@@ -189,7 +188,7 @@ describe('AgentSettingsMenu', () => {
       tree(
         <>
           <AgentSettingsMenu sessionId="01SOURCE000000000A" />
-          <QueueDialog />
+          <DraftSurfaces />
         </>,
       ),
     )

@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import TileWorkspace from './TileWorkspace'
-import { QueueDialog } from './QueueDialog'
+import { DraftSurfaces } from '../DraftSurfaces'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
@@ -246,7 +246,7 @@ describe('TileWorkspace', () => {
                   element={<div data-testid="sessions-screen">Sessions</div>}
                 />
               </Routes>
-              <QueueDialog />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>

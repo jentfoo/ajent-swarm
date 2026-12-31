@@ -4,9 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import FocusedWorkspace from './FocusedWorkspace'
-import { ChainDialog } from './ChainDialog'
-import { GroupDialog } from './GroupDialog'
-import { QueueDialog } from './QueueDialog'
+import { DraftSurfaces } from '../DraftSurfaces'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
@@ -172,9 +170,7 @@ describe('FocusedWorkspace', () => {
                 <Route path="/focused" element={<FocusedWorkspace />} />
                 <Route path="/tile" element={<div>tile</div>} />
               </Routes>
-              <ChainDialog />
-              <GroupDialog />
-              <QueueDialog />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>

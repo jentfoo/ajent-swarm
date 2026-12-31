@@ -1,23 +1,11 @@
-import { useQueueFollowForm } from './useQueueFollowForm'
 import { QueueFields, queueSubmitLabel } from './QueueFields'
 import { ModalCancelButton, ModalShell } from '../ui/ModalShell'
-import { useWorkspace } from '../providers/workspace'
-import type { QueueDraft } from '../providers/workspace'
+import type { QueueFollowForm } from './useQueueFollowForm'
 
-// QueueDialog is the desktop shell of the shared follow-up form: one modal
-// per workspace so session view remounts never kill it mid-edit. The session
-// context menu and the settings menu entry open it through the workspace
-// provider's queue draft. The body mounts only while a draft is open, so the
-// launch-facts reads behind it wait for real use.
-export function QueueDialog() {
-  const { queueDraft, setQueueDraft } = useWorkspace()
-  if (queueDraft === null) return null
-  return <QueueDialogBody draft={queueDraft} onClose={() => setQueueDraft(null)} />
-}
-
-function QueueDialogBody({ draft, onClose }: { draft: QueueDraft; onClose: () => void }) {
-  const form = useQueueFollowForm(draft, onClose)
-
+// QueueDialog is the desktop shell of the shared follow-up form: the modal
+// chrome around QueueFields. The form state rides in from the draft surface,
+// so a breakpoint swap or session remount never drops typed prompts.
+export function QueueDialog({ form, onClose }: { form: QueueFollowForm; onClose: () => void }) {
   return (
     <ModalShell
       label={`Chain new session after ${form.parentName}`}

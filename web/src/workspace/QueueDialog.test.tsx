@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { QueueDialog } from './QueueDialog'
+import { DraftSurfaces } from '../DraftSurfaces'
 import { attachPacing } from './useQueueFollowForm'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
@@ -132,7 +132,7 @@ describe('QueueDialog', () => {
           <SwarmProvider>
             <WorkspaceProvider>
               <DraftProbe />
-              <QueueDialog />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -150,6 +150,10 @@ describe('QueueDialog', () => {
     await act(async () => {
       fireEvent.click(screen.getByTestId('open-draft'))
     })
+    // the editors ride the auth gate, so the dialog lands once it clears
+    expect(
+      await screen.findByRole('dialog', { name: 'Chain new session after left' }),
+    ).toBeInTheDocument()
   }
 
   it('completes_start_prompt_workspace', async () => {

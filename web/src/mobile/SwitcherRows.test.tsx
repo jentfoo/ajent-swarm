@@ -4,8 +4,8 @@ import { MemoryRouter, Route, Routes, useParams } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SwitcherRows } from './SwitcherRows'
-import { ChainEditorScreen } from './ChainScreens'
-import { QueueScreen } from './QueueScreens'
+import { DraftSurfaces } from '../DraftSurfaces'
+import { stubPhoneLayout } from '../test/matchMedia'
 import { pointAt } from '../test/elementFromPoint'
 import type { UnderAnswer } from '../test/elementFromPoint'
 import type { SwitcherRow } from './switcher'
@@ -177,8 +177,7 @@ describe('SwitcherRows', () => {
                 <Route path="/" element={<SwitcherRows rows={rows} onOpen={onOpen} />} />
                 <Route path="/s/:sessionId" element={<SessionProbe />} />
               </Routes>
-              <ChainEditorScreen />
-              <QueueScreen />
+              <DraftSurfaces />
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -187,6 +186,9 @@ describe('SwitcherRows', () => {
   }
 
   function renderRows(rows: SwitcherRow[], onOpen = noOpen) {
+    // the drafts render their phone shells here, so the shared breakpoint
+    // must match
+    stubPhoneLayout()
     return render(tree(rows, onOpen))
   }
 

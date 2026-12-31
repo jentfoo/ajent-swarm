@@ -171,17 +171,26 @@ func savedMsgEntry(t *testing.T, id, parent, text string, ts int64) session.Entr
 	return session.Entry{ID: id, ParentID: parent, Type: session.TypeMessage, TS: ts, Data: raw}
 }
 
-// writeSavedTranscript appends one line per entry, the JSONL shape ajent records.
+// writeSavedTranscript appends one line per entry, the JSONL shape ajent
+// records, then pins the mtime to the newest entry stamp: the listing's
+// later-of-stamp-or-mtime rule must read the stamps alone, since a CI stall
+// can land several writes in one coarse mtime tick ahead of them all.
 func writeSavedTranscript(t *testing.T, path string, entries ...session.Entry) {
 	t.Helper()
 	var buf []byte
+	var newest int64
 	for _, e := range entries {
 		line, err := json.Marshal(e)
 		require.NoError(t, err)
 		buf = append(buf, line...)
 		buf = append(buf, '\n')
+		if e.TS > newest {
+			newest = e.TS
+		}
 	}
 	require.NoError(t, os.WriteFile(path, buf, 0o600))
+	at := time.UnixMilli(newest)
+	require.NoError(t, os.Chtimes(path, at, at))
 }
 
 // writeSavedFixtures lays down three transcripts: a named one holding an

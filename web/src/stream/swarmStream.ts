@@ -80,6 +80,9 @@ export class SwarmStream {
 
   private retryAttempt = 0
   private retryTimer: ReturnType<typeof setTimeout> | null = null
+  // Bumped on disconnect, a reconnect's post-probe continuation compares and
+  // aborts so a late verdict cannot undo the cleanup.
+  private disconnectEpoch = 0
   private watchdog: ReturnType<typeof setInterval> | null = null
   private lastFrameAt = 0
   // per-session resubscribe backoff after a refused subscribe
@@ -193,9 +196,11 @@ export class SwarmStream {
     }
   }
 
-  // disconnect tears the socket and timers down while keeping the client
-  // usable, a later subscribe reconnects on demand. Used by provider cleanup.
+  // disconnect tears the socket and timers down while keeping the client usable, a later
+  // subscribe reconnects on demand. A reconnect awaiting its auth probe is abandoned,
+  // nothing reopens after cleanup. Used by provider cleanup.
   disconnect(): void {
+    this.disconnectEpoch += 1
     document.removeEventListener('visibilitychange', this.handleVisibility)
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer)
@@ -305,7 +310,11 @@ export class SwarmStream {
   // the auth verdict rides a side channel instead of retrying forever. Only
   // connect() leaves the parked state.
   private async reconnect(): Promise<void> {
+    const epoch = this.disconnectEpoch
     const authorized = await this.authVerdict()
+    // A disconnect during the probe retires the attempt: no socket, timer, or
+    // listener may appear after cleanup, only connect() or subscribe() re-arms.
+    if (epoch !== this.disconnectEpoch) return
     if (!authorized) {
       // A socket may have opened while the probe ran, never park an open one.
       if (this.socket === null && this.retryTimer === null) {

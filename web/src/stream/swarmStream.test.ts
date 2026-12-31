@@ -535,6 +535,29 @@ describe('SwarmStream auth cutoff', () => {
     })
   }
 
+  // Swaps in a stream whose auth probe hangs until released, so a test lands
+  // the verdict wherever it wants.
+  function newHungStream(): (authorized: boolean) => void {
+    let release: (authorized: boolean) => void = () => {}
+    stream = newStream(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve
+        }),
+    )
+    // the probe assigns its resolver only once run, read it at release time
+    return (authorized) => release(authorized)
+  }
+
+  // subscribe, drop the socket, and run out the backoff so a reconnect sits
+  // awaiting its probe.
+  async function dropWhileProbePending() {
+    stream.subscribe('s1', () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    lastSocket().close()
+    await vi.advanceTimersByTimeAsync(100)
+  }
+
   it('parks unauthorized instead of retrying forever', async () => {
     const probe = vi.fn(async () => false)
     stream = newStream(probe)
@@ -610,5 +633,60 @@ describe('SwarmStream auth cutoff', () => {
     await vi.advanceTimersByTimeAsync(1_000)
 
     expect(MockWebSocket.instances).toHaveLength(1)
+  })
+
+  it('drops an authorized verdict landing after disconnect', async () => {
+    const release = newHungStream()
+    await dropWhileProbePending()
+
+    stream.disconnect()
+    release(true) // the probe answers once cleanup already ran
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(MockWebSocket.instances).toHaveLength(1) // no socket after cleanup
+    expect(stream.connectionState()).toBe('closed')
+  })
+
+  it('drops an unauthorized verdict landing after disconnect', async () => {
+    const release = newHungStream()
+    await dropWhileProbePending()
+
+    stream.disconnect()
+    release(false)
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(MockWebSocket.instances).toHaveLength(1)
+    expect(stream.connectionState()).toBe('closed') // never parks post-cleanup
+  })
+
+  it('reopens only through a later connect', async () => {
+    const release = newHungStream()
+    await dropWhileProbePending()
+
+    stream.disconnect()
+    release(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(MockWebSocket.instances).toHaveLength(1)
+
+    // the explicit connect is the only way back
+    stream.connect()
+    expect(MockWebSocket.instances).toHaveLength(2)
+    lastSocket().open()
+    expect(stream.connectionState()).toBe('open')
+  })
+
+  it('keeps a stale verdict off a fresh connect', async () => {
+    const release = newHungStream()
+    await dropWhileProbePending()
+
+    // cleanup, the sanctioned reopen, then the stale verdict lands: StrictMode
+    // remounts do exactly this disconnect-then-connect sequence
+    stream.disconnect()
+    stream.connect()
+    release(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(MockWebSocket.instances).toHaveLength(2) // the fresh connect's socket alone
+    expect(stream.connectionState()).toBe('connecting')
   })
 })

@@ -58,9 +58,18 @@ type msgParkRecall struct {
 	reply     chan cmdParkRecall
 }
 
-// msgRestoreParks hands a session parks moved onto it after its actor
-// attached, the rebind a recreated session runs.
-type msgRestoreParks struct{}
+// msgRestoreParks hands parked rows onto an actor: rows carried directly, or
+// the session's stored rows pulled from the manager when empty, the shape a
+// rebind's kick sends.
+type msgRestoreParks struct {
+	rows []parkedSubmit // empty pulls the session's stored rows instead
+}
+
+// msgParkRehome asks one twin to move its parked queue onto the twin the
+// manager picked for the session.
+type msgParkRehome struct {
+	to actorKey
+}
 
 // cmdParkRecall carries the popped parked prompt, ok is false when nothing
 // parked matches.
@@ -275,41 +284,87 @@ func (a *sessionActor) dropPark(row parkedSubmit) {
 	}
 }
 
-// restoreParks rejoins the parked lines this session queued before the last
-// restart. One-shot runs refuse parks, so their stored rows drop instead.
-// The handoff happens exactly once: at the first prepare after a restart, and
-// again when a rebind moved rows onto a session whose actor already attached.
-func (a *sessionActor) restoreParks() {
-	rows := a.mgr.takeRestoredParks(a.key.sessionID)
+// restoreParks rejoins parked lines onto this actor's queue, oldest first:
+// rows stored before the last restart, a rebind's moved rows, or a queue a
+// twin handed over. One-shot runs refuse parks and an exited run flushes
+// nothing, so their rows drop instead.
+func (a *sessionActor) restoreParks(rows []parkedSubmit) {
 	if len(rows) == 0 {
 		return
 	}
-	if a.oneshot.Load() {
+	if a.oneshot.Load() || a.state == ChildExited {
 		for _, row := range rows {
 			a.dropPark(row)
 		}
 		return
 	}
-	// the restart may hide provider activity the queue never saw, the fresh
-	// busy floor below waits one full window before any of it flushes
 	a.parked = append(a.parked, rows...)
+	// merges keep the oldest first, the order the flush and the recall pop
+	slices.SortStableFunc(a.parked, func(x, y parkedSubmit) int { return x.queuedAt.Compare(y.queuedAt) })
 	a.log.Info("parked prompts restored", "session", a.key.sessionID, "count", len(rows))
 }
 
-// handleRestoreParks applies a rebind's moved parks onto a live actor. A
-// still-connecting actor holds them in memory: prepare raises the floor and
-// arms the flush once the view exists.
-func (a *sessionActor) handleRestoreParks() {
-	a.restoreParks()
+// handleRestoreParks applies a rebind's moved parks or a rehome's queue onto a
+// live actor. A still-connecting actor holds them in memory: prepare raises
+// the floor and arms the flush once the view exists.
+func (a *sessionActor) handleRestoreParks(msg msgRestoreParks) {
+	rows := msg.rows
+	if len(rows) == 0 { // the pull form: a rebind moved rows onto this session
+		rows = a.mgr.takeRestoredParks(a.key.sessionID)
+	}
+	a.restoreParks(rows)
 	if !a.ready() {
 		return
 	}
 	if len(a.parked) > 0 {
+		// the restore may hide provider activity the queue never saw: the fresh
+		// floor waits one full window before any of it flushes
 		a.busyFloor = time.Now()
 	}
 	a.nameFromParked()
 	a.refreshStatus()
 	a.schedulePark()
+}
+
+// rehomeParked hands this actor's whole parked queue to the twin now serving
+// the session, so recall, submit and snapshots all read one queue.
+func (a *sessionActor) rehomeParked(to actorKey) {
+	if len(a.parked) == 0 || to == a.key {
+		return
+	}
+	a.handOffParked(a.mgr.actorForKey(to))
+}
+
+// handOffParked moves the whole parked queue onto target, or back to the
+// manager when no target takes it, disarming the flush timer first.
+func (a *sessionActor) handOffParked(target *sessionActor) {
+	rows := a.parked
+	a.parked = nil
+	if a.parkTimer != nil {
+		a.parkTimer.Stop()
+		a.parkTimer = nil
+	}
+	a.refreshStatus()
+	if target == nil {
+		a.mgr.stashParks(a.key.sessionID, rows)
+		return
+	}
+	a.mgr.offerParks(target, rows)
+}
+
+// abandonParks returns a stopping actor's parked queue to the manager, so a
+// surviving twin or a re-adopted run picks the lines back up instead of
+// losing them with the actor. A session exit cleared the queue already:
+// nothing may flush past an exit.
+func (a *sessionActor) abandonParks() {
+	if len(a.parked) == 0 {
+		return
+	}
+	next := a.mgr.route(a.key.sessionID)
+	if next == a { // a stopping actor cannot take its own queue back
+		next = nil
+	}
+	a.handOffParked(next)
 }
 
 // parkPreview returns the oldest parked prompt's display text, secrets
@@ -409,9 +464,99 @@ func (m *Manager) loadParks(ctx context.Context) {
 	}
 }
 
-// takeRestoredParks hands one session's persisted parks to its actor exactly
-// once, at the first prepare after a restart. Live actors own their queues:
-// nothing reloads while the manager runs.
+// claimRestoredParks hands a preparing actor the session's stored parks when
+// it is the twin commands route to, and otherwise moves them, together with
+// any queue a twin already holds, onto that twin. Called on the actor
+// goroutine at prepare, returning the rows this actor should append.
+func (m *Manager) claimRestoredParks(a *sessionActor) []parkedSubmit {
+	m.mu.Lock()
+	rows := m.restoredParks[a.key.sessionID]
+	delete(m.restoredParks, a.key.sessionID)
+	winner := m.parkWinnerLocked(a)
+	var movers []*sessionActor // twins asked to hand their queue to the winner
+	if winner != nil {
+		for key, twin := range m.actors {
+			if key.sessionID == a.key.sessionID && twin != a && twin != winner {
+				movers = append(movers, twin)
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if winner == nil { // nothing tracks the session: the preparer keeps the rows
+		return rows
+	}
+	if winner == a {
+		for _, twin := range movers {
+			m.askParkRehome(twin, a.key)
+		}
+		return rows
+	}
+	// another twin owns the seat: the whole queue follows it, so recall,
+	// submit and snapshots all read the one actor commands reach
+	m.offerParks(winner, rows)
+	a.rehomeParked(winner.key)
+	for _, twin := range movers {
+		m.askParkRehome(twin, winner.key)
+	}
+	return nil
+}
+
+// parkWinnerLocked names the twin that should hold the session's park queue:
+// actorForLocked's rule with the preparing actor counted online, since it is
+// mid-prepare and publishes online moments later, so the queue always sits
+// where commands route. mu must be held.
+func (m *Manager) parkWinnerLocked(preparing *sessionActor) *sessionActor {
+	return m.bestTwinLocked(preparing.key.sessionID, func(a *sessionActor) int {
+		if a == preparing {
+			return 0 // the online rank it is about to publish
+		}
+		return actorRank(a.status.Load().State)
+	})
+}
+
+// offerParks mails rows onto one actor's queue, stashing them on the manager
+// instead when the actor is gone or wedged, so a later prepare claims them.
+// Rows must be non-empty: an empty message reads as the pull form.
+func (m *Manager) offerParks(a *sessionActor, rows []parkedSubmit) {
+	if len(rows) == 0 {
+		return
+	}
+	m.mu.Lock()
+	live := m.actors[a.key] == a
+	m.mu.Unlock()
+	if live {
+		select {
+		case a.mailbox <- msgRestoreParks{rows: rows}:
+			return
+		default:
+		}
+	}
+	m.stashParks(a.key.sessionID, rows)
+}
+
+// askParkRehome mails one twin a request to move its park queue onto the
+// winner. A wedged mailbox drops the request: the twin's own prepare or its
+// stopping salvage reconciles the queue later.
+func (m *Manager) askParkRehome(a *sessionActor, to actorKey) {
+	select {
+	case a.mailbox <- msgParkRehome{to: to}:
+	default:
+	}
+}
+
+// stashParks holds rows on the manager until some prepare claims them.
+func (m *Manager) stashParks(sessionID string, rows []parkedSubmit) {
+	if len(rows) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.restoredParks[sessionID] = append(m.restoredParks[sessionID], rows...)
+}
+
+// takeRestoredParks drains one session's stored rows, the pull form behind an
+// empty msgRestoreParks: a rebind's kick lands here once its actor processes it.
 func (m *Manager) takeRestoredParks(sessionID string) []parkedSubmit {
 	m.mu.Lock()
 	defer m.mu.Unlock()

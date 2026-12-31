@@ -132,7 +132,7 @@ type Manager struct {
 	chains          map[string]*chainRun      // by chain id, pumps tick off-actor
 	chainSeq        uint64                    // registry insertion counter
 	pendingStops    map[string]string         // parent id -> stop-parent chain, fires once siblings land
-	restoredParks   map[string][]parkedSubmit // session id -> parks saved pre-Start, drains at attach
+	restoredParks   map[string][]parkedSubmit // session id -> parks waiting for an actor: saved pre-Start, rebinds, rehomes
 	groups          map[string]*groupRun      // by group id
 	groupOf         map[string]string         // session id -> group id
 	groupsAdopted   atomic.Bool               // set after the adoption grace
@@ -598,31 +598,51 @@ func (m *Manager) registerLocked(sub *subscription) {
 	set[sub.id] = sub
 }
 
-// actorForLocked returns the actor serving a session, mu must be held. With
-// several live instances an online actor beats a degraded one.
-func (m *Manager) actorForLocked(sessionID string) *sessionActor {
-	rank := func(a *sessionActor) int {
-		switch a.status.Load().State {
-		case ChildOnline:
-			return 0
-		case ChildReconnecting:
-			return 1
-		default: // exited or unknown
-			return 2
-		}
+// actorRank orders the listing states for actor selection: an online actor
+// first, a degraded one next, an exited one last.
+func actorRank(state string) int {
+	switch state {
+	case ChildOnline:
+		return 0
+	case ChildReconnecting:
+		return 1
+	default: // exited or unknown
+		return 2
 	}
+}
+
+// bestTwinLocked picks one session's actor by rank: the lowest rank wins,
+// ties break through actorFirst. mu must be held.
+func (m *Manager) bestTwinLocked(sessionID string, rank func(*sessionActor) int) *sessionActor {
 	var best *sessionActor
 	var bestKey actorKey
+	var bestRank int
 	for key, a := range m.actors {
 		if key.sessionID != sessionID {
 			continue
 		}
-		if best == nil || rank(a) < rank(best) ||
-			(rank(a) == rank(best) && actorFirst(key, a, bestKey, best)) {
-			best, bestKey = a, key
+		r := rank(a)
+		if best == nil || r < bestRank ||
+			(r == bestRank && actorFirst(key, a, bestKey, best)) {
+			best, bestKey, bestRank = a, key, r
 		}
 	}
 	return best
+}
+
+// actorForLocked returns the actor serving a session, mu must be held. With
+// several live instances an online actor beats a degraded one.
+func (m *Manager) actorForLocked(sessionID string) *sessionActor {
+	return m.bestTwinLocked(sessionID, func(a *sessionActor) int {
+		return actorRank(a.status.Load().State)
+	})
+}
+
+// actorForKey returns one tracked actor by key, nil when untracked.
+func (m *Manager) actorForKey(key actorKey) *sessionActor {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.actors[key]
 }
 
 // actorFirst breaks the tie between equal-rank actors of one session: lowest

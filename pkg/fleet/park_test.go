@@ -590,6 +590,83 @@ func TestPark(t *testing.T) {
 	})
 }
 
+// newTwinParkFleet starts a manager over a park store seeded with one stored
+// row, ready for twin stubs of the session to attach against.
+func newTwinParkFleet(t *testing.T, window time.Duration) (*Manager, string, *memStore, string) {
+	t.Helper()
+	home := testutil.IsolateDir(t)
+	store := newMemStore()
+	const sid = "01PARKTWIN000000000"
+	_, err := store.SavePark(t.Context(), ParkedPrompt{
+		SessionID: sid, Line: "later", PendingID: "p1", QueuedAt: time.Now(),
+	})
+	require.NoError(t, err)
+	m := New(Options{
+		Log:            testLogger(),
+		Discover:       discoverAt(home),
+		SavedSessions:  savedAt(home),
+		PollInterval:   testPoll,
+		BackoffBase:    testBackoff,
+		BackoffMax:     testBackoffHi,
+		ParkIdleWindow: window,
+		Store:          store,
+	})
+	m.Start(t.Context())
+	t.Cleanup(m.Stop)
+	return m, home, store, sid
+}
+
+// bindTwinStub adds one serving twin of a session, distinct token, pid and
+// transcript, and waits for its actor to attach.
+func bindTwinStub(t *testing.T, m *Manager, home, sessionID, token string, pid int) *fleettest.Stub {
+	t.Helper()
+	f := fleettest.New(t, home, fleettest.Options{
+		SessionID: sessionID, Token: token, PID: pid, Transcript: "twin-park-" + token + ".jsonl",
+	})
+	f.SetSnapshot(ctl.State{
+		Session: ctl.Session{ID: sessionID},
+		Model:   ctl.ModelState{Key: "anthropic/claude-test"},
+	})
+	f.WriteRegistry(t, os.Getpid(), time.Now())
+	// the listing cannot tell the twins apart, the wait scans by token
+	require.Eventually(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for key, a := range m.actors {
+			if key.sessionID == sessionID && key.token == token {
+				return a.status.Load().State == ChildOnline
+			}
+		}
+		return false
+	}, 2*time.Second, testPoll)
+	return f
+}
+
+// parkedCount reports the parked count on the twin row serving pid, -1 when
+// the listing has no such row yet.
+func parkedCount(m *Manager, sessionID string, pid int) int {
+	for _, st := range m.Sessions() {
+		if st.SessionID == sessionID && st.PID == pid {
+			return st.Parked
+		}
+	}
+	return -1
+}
+
+// twinKey returns the actor key serving one token of a session.
+func twinKey(t *testing.T, m *Manager, sessionID, token string) actorKey {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key := range m.actors {
+		if key.sessionID == sessionID && key.token == token {
+			return key
+		}
+	}
+	t.Fatal("no actor serves the token")
+	return actorKey{}
+}
+
 func TestRestoreParks(t *testing.T) {
 	t.Parallel()
 
@@ -630,5 +707,81 @@ func TestRestoreParks(t *testing.T) {
 		}, 2*time.Second, testPoll)
 		assert.Equal(t, []string{"later"}, submittedLines(f))
 		assert.Empty(t, store.allParks()) // the delivered row never resubmits
+	})
+}
+
+func TestRestoreParksTwins(t *testing.T) {
+	t.Parallel()
+
+	t.Run("queue_follows_lower_pid_twin", func(t *testing.T) {
+		t.Parallel()
+		m, home, store, sid := newTwinParkFleet(t, 250*time.Millisecond)
+		older := bindTwinStub(t, m, home, sid, "tok-park-old", 6102)
+		older.Broadcast(ctl.EventTurnStart, nil) // hold the flush behind a live turn
+		waitForRunning(t, m, older, true)
+		newer := bindTwinStub(t, m, home, sid, "tok-park-new", 6101)
+
+		// the first prepare drained the stored rows, the second twin's prepare
+		// moves the queue onto the twin commands route to
+		require.Eventually(t, func() bool {
+			return parkedCount(m, sid, 6102) == 0 && parkedCount(m, sid, 6101) == 1
+		}, 2*time.Second, testPoll)
+		assert.Equal(t, twinKey(t, m, sid, "tok-park-new"), m.route(sid).key)
+
+		// snapshots read the same queue the commands do
+		st, err := m.Snapshot(t.Context(), sid)
+		require.NoError(t, err)
+		assert.Equal(t, []ctl.QueueRow{{ID: "p1", Text: "later"}}, st.ParkedRows)
+
+		// the queue flushes through the winning twin's own connection
+		older.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		require.Eventually(t, func() bool {
+			return len(submittedLines(newer)) == 1
+		}, 2*time.Second, testPoll)
+		assert.Equal(t, []string{"later"}, submittedLines(newer))
+		assert.Empty(t, submittedLines(older))
+		assert.Empty(t, store.allParks()) // the delivered row never resubmits
+	})
+
+	t.Run("queue_stays_with_lower_pid", func(t *testing.T) {
+		t.Parallel()
+		m, home, _, sid := newTwinParkFleet(t, time.Hour)
+		bindTwinStub(t, m, home, sid, "tok-park-a", 6101)
+		bindTwinStub(t, m, home, sid, "tok-park-b", 6102)
+
+		// the second twin's prepare leaves the queue with the twin commands
+		// route to, whichever order the prepares ran in
+		require.Eventually(t, func() bool {
+			return parkedCount(m, sid, 6101) == 1 && parkedCount(m, sid, 6102) == 0
+		}, 2*time.Second, testPoll)
+		assert.Equal(t, twinKey(t, m, sid, "tok-park-a"), m.route(sid).key)
+
+		params, ok, err := m.QueueRecall(t.Context(), sid, "")
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, "later", params.Line)
+	})
+
+	t.Run("stopped_twin_hands_queue_over", func(t *testing.T) {
+		t.Parallel()
+		m, home, store, sid := newTwinParkFleet(t, time.Hour)
+		holder := bindTwinStub(t, m, home, sid, "tok-park-a", 6101)
+		bindTwinStub(t, m, home, sid, "tok-park-b", 6102)
+		require.Eventually(t, func() bool {
+			return parkedCount(m, sid, 6101) == 1 && parkedCount(m, sid, 6102) == 0
+		}, 2*time.Second, testPoll)
+
+		// the record leaves discovery: the stopping actor's queue rejoins the
+		// surviving twin instead of dying with it
+		holder.RemoveRegistry()
+		require.Eventually(t, func() bool {
+			return parkedCount(m, sid, 6102) == 1
+		}, 2*time.Second, testPoll)
+		assert.Len(t, store.allParks(), 1) // the row stays until the line lands
+
+		params, ok, err := m.QueueRecall(t.Context(), sid, "")
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, "later", params.Line)
 	})
 }

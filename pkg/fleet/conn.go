@@ -274,6 +274,7 @@ func newSessionActor(mgr *Manager, inst ctl.Instance) *sessionActor {
 // run drives one instance until the manager stops it or its session exits.
 func (a *sessionActor) run() {
 	defer close(a.done)
+	defer a.abandonParks() // parked lines outlive the actor, before done closes
 	for a.ctx.Err() == nil {
 		if !a.connectAttempt() {
 			return
@@ -377,6 +378,9 @@ func (a *sessionActor) prepare(conn *client.Conn, hello ctl.Hello) error {
 	}
 	a.transcript = hello.TranscriptPath
 	a.oneshot.Store(a.inst.Oneshot || (!hello.Interactive && !hello.Serve))
+	// the pid changed hands: the listing and the park arbitration read it
+	// before online publishes
+	a.refreshStatus()
 	// spawned by swarm: force-claim as holder swarm, never a one-shot
 	owned := a.mgr.ownedInstance(a.inst) && !a.oneshot.Load()
 	if owned {
@@ -402,8 +406,10 @@ func (a *sessionActor) prepare(conn *client.Conn, hello ctl.Hello) error {
 	// resumed first prompts predate the stream, only backfill ever sees them
 	a.mgr.maybeNameSession(a)
 	a.recallBackfill(snap, branch) // a drop may have overrun a tracked submit's commit
-	a.restoreParks()               // lines queued before the restart rejoin their queue once
-	a.nameFromParked()             // the queue's oldest prompt names like a park press would
+	// the session's stored parks join this queue when this actor is the twin
+	// commands route to, else they move to that twin
+	a.restoreParks(a.mgr.claimRestoredParks(a))
+	a.nameFromParked() // the queue's oldest prompt names like a park press would
 	if len(a.parked) > 0 {
 		// a drop may hide this session's true last turn end: parks wait one
 		// full window past reconnect before they may flush
@@ -510,7 +516,9 @@ func (a *sessionActor) handle(m actorMsg) {
 	case msgParkRecall:
 		a.handleParkRecall(msg)
 	case msgRestoreParks:
-		a.handleRestoreParks()
+		a.handleRestoreParks(msg)
+	case msgParkRehome:
+		a.rehomeParked(msg.to)
 	case msgParkDue:
 		a.handleParkDue()
 	case msgNameQueued: // the gate reads actor state, so the kick rides the mailbox

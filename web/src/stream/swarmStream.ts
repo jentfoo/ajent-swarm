@@ -75,6 +75,7 @@ export class SwarmStream {
   // while any registration remains
   private listeners = new Map<string, Map<FrameListener, number>>()
   private noticeListeners = new Set<FrameListener>()
+  // only sessions with remaining subscribers, setPhase holds the invariant
   private phases = new Map<string, SessionPhase>()
   private phaseListeners = new Map<string, Set<() => void>>()
 
@@ -132,6 +133,8 @@ export class SwarmStream {
       if (held > 1) current.set(onFrame, held - 1)
       else current.delete(onFrame)
       if (current.size > 0) return // other registrations still hold the session
+      // Nothing may outlive the leave: frames queued behind the unsubscribe
+      // still arrive and must find no session state to land on.
       this.listeners.delete(sessionId)
       this.phases.delete(sessionId)
       this.phaseListeners.delete(sessionId)
@@ -463,7 +466,11 @@ export class SwarmStream {
     this.resubTimers.delete(sessionId)
   }
 
+  // A phase exists only while a view holds the session: frames queued behind
+  // a last unsubscribe still arrive, and one that recreated 'ended' would
+  // suppress a later subscriber's rejoin after a drop.
   private setPhase(sessionId: string, phase: SessionPhase) {
+    if (!this.listeners.has(sessionId)) return
     if (this.phases.get(sessionId) === phase) return
     this.phases.set(sessionId, phase)
     const cbs = this.phaseListeners.get(sessionId)

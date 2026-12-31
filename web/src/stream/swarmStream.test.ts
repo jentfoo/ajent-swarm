@@ -208,6 +208,36 @@ describe('SwarmStream subscriptions', () => {
     expect(stream.sessionPhase('s1')).toBe('ended')
   })
 
+  it('leaves no phase for frames a view left behind', async () => {
+    const un = stream.subscribe('s1', () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    const ws = lastSocket()
+    ws.open()
+    ws.message(initFrameFor('s1'))
+    expect(stream.sessionPhase('s1')).toBe('live')
+
+    un()
+    expect(JSON.parse(ws.sent[1])).toEqual({ type: 'unsubscribe', sessionId: 's1' })
+
+    // the exit frame queued behind the unsubscribe lands with no view left:
+    // no phase may return for a session nothing holds
+    ws.message({ type: 'child', sessionId: 's1', state: 'exited' })
+    expect(stream.sessionPhase('s1')).toBe('connecting') // the empty default
+
+    // a late greeting and redial are dropped the same way, no sync re-asked
+    ws.message(initFrameFor('s1'))
+    ws.message({ type: 'child', sessionId: 's1', state: 'online' })
+    expect(stream.sessionPhase('s1')).toBe('connecting')
+    expect(ws.sent.some((raw) => JSON.parse(raw).type === 'sync')).toBe(false)
+
+    // a later view still starts fresh regardless of the queued frames
+    stream.subscribe('s1', () => {})
+    expect(JSON.parse(ws.sent[2])).toEqual({ type: 'subscribe', sessionId: 's1' })
+    expect(stream.sessionPhase('s1')).toBe('connecting')
+    ws.message(initFrameFor('s1'))
+    expect(stream.sessionPhase('s1')).toBe('live')
+  })
+
   it('resyncs when a redialed child comes online', async () => {
     const got: ServerFrame[] = []
     stream.subscribe('s1', (f) => got.push(f))
@@ -506,6 +536,35 @@ describe('SwarmStream reconnects', () => {
     expect(second).not.toBe(first)
     second.open()
     expect(second.sent).toEqual([]) // a definitive end never rejoins
+  })
+
+  it('rejoins a session a late exit frame named', async () => {
+    const un = stream.subscribe('s1', () => {})
+    await vi.advanceTimersByTimeAsync(0)
+    const first = lastSocket()
+    first.open()
+    first.message(initFrameFor('s1'))
+    expect(stream.sessionPhase('s1')).toBe('live')
+
+    // the view leaves and the exit frame queued behind its unsubscribe lands
+    // with no view left: it must not mark the session ended for good
+    un()
+    expect(JSON.parse(first.sent[1])).toEqual({ type: 'unsubscribe', sessionId: 's1' })
+    first.message({ type: 'child', sessionId: 's1', state: 'exited' })
+    expect(stream.sessionPhase('s1')).toBe('connecting')
+
+    // a view returning during the drop joins the fresh socket instead of
+    // being skipped as a finished session
+    first.close()
+    await vi.advanceTimersByTimeAsync(0)
+    stream.subscribe('s1', () => {})
+    const second = lastSocket()
+    second.open()
+    expect(JSON.parse(second.sent[0])).toEqual({ type: 'subscribe', sessionId: 's1' })
+    expect(stream.sessionPhase('s1')).toBe('connecting')
+
+    second.message(initFrameFor('s1'))
+    expect(stream.sessionPhase('s1')).toBe('live')
   })
 })
 

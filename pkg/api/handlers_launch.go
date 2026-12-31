@@ -31,6 +31,9 @@ func (s *apiServer) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, fleet.ErrUnknownSaved):
 		// unknown saved: never recorded, or dropped by ajent at exit
 		writeError(w, http.StatusNotFound, codeSessionNotFound, err.Error())
+	case errors.Is(err, fleet.ErrAmbiguousSaved):
+		// ambiguous saved: the target reaches several transcripts
+		writeError(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "launch_failed", err.Error())
 	}

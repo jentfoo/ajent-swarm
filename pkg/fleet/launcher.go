@@ -94,9 +94,10 @@ func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, 
 	if err := norm.validate(); err != nil {
 		return LaunchResult{}, err
 	}
-	// spawn nothing for a target whose transcript ajent already dropped
+	// spawn nothing for a target ajent cannot resolve: the transcript already
+	// dropped, or the target reaches several rows and resume would refuse
 	if norm.Mode == LaunchResume && !strings.HasSuffix(norm.Target, resumePathSuffix) {
-		if _, err := m.savedRow(norm.Target); errors.Is(err, ErrUnknownSaved) {
+		if _, err := m.savedRow(norm.Target); errors.Is(err, ErrUnknownSaved) || errors.Is(err, ErrAmbiguousSaved) {
 			return LaunchResult{}, err
 		}
 	}

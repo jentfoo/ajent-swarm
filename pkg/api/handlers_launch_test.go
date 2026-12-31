@@ -334,6 +334,34 @@ func TestLaunchHandlers(t *testing.T) {
 			assert.Equal(t, "session_not_found", body.Error)
 		})
 
+		t.Run("ambiguous_resume_is_400", func(t *testing.T) {
+			server, client, home := newLaunchAPI(t)
+			writeSavedFixtures(t, home)
+			// a second transcript answers to the named row's name from another
+			// workspace, so the name reaches two sessions
+			dir := filepath.Join(home, "sessions", "elsewhere")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			raw, err := json.Marshal(map[string]any{
+				"version": 1, "cwd": home, "workspace": "/elsewhere", "name": "deploy-job",
+			})
+			require.NoError(t, err)
+			line, err := json.Marshal(session.Entry{ID: "01DEPLOYTWIN00000001", Type: session.TypeSession, TS: 1, Data: raw})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "twin.jsonl"), append(line, '\n'), 0o600))
+
+			code, body := callJSON[struct {
+				Error string `json:"error"`
+			}](t, client, server.URL, http.MethodPost, "/api/sessions",
+				fleet.LaunchRequest{Workspace: home, Mode: fleet.LaunchResume, Target: "deploy-job"})
+			require.Equal(t, http.StatusBadRequest, code)
+			assert.Equal(t, "invalid_request", body.Error)
+
+			// saved entries answer the same target with the same contract
+			code, _ = callJSON[struct{}](t, client, server.URL,
+				http.MethodGet, "/api/saved-sessions/deploy-job/entries", nil)
+			assert.Equal(t, http.StatusBadRequest, code)
+		})
+
 		t.Run("unknown_stop_is_404", func(t *testing.T) {
 			code, _ := callJSON[struct{}](t, client, server.URL,
 				http.MethodPost, "/api/sessions/01NOPE/stop", nil)

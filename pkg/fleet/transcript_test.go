@@ -172,20 +172,37 @@ func TestTranscript(t *testing.T) {
 		}
 		tests := []struct {
 			name      string
+			rows      []session.Listed
 			target    string
 			wantPath  string
 			wantError error
 		}{
-			{"exact_id", "01CCCC", "/w3/plain", nil},
-			{"unique_prefix", "01AAB", "/w2/shared", nil},
-			{"name_case_insensitive", "ALPHA", "/w1/alpha", nil},
-			{"ambiguous_name", "shared", "", ErrAmbiguousSaved},
-			{"miss", "zzz", "", errNoSavedMatch},
-			{"two_prefixes_no_name", "01AA", "", errNoSavedMatch}, // prefix ambiguity yields to names, none match
+			{"exact_id", rows, "01CCCC", "/w3/plain", nil},
+			{"unique_prefix", rows, "01AAB", "/w2/shared", nil},
+			{"name_case_insensitive", rows, "ALPHA", "/w1/alpha", nil},
+			{"ambiguous_name", rows, "shared", "", ErrAmbiguousSaved},
+			{"miss", rows, "zzz", "", errNoSavedMatch},
+			{"ambiguous_id_prefixes", rows, "01AA", "", ErrAmbiguousSaved},
+			// a name typed deliberately wins even when it spells another row's id
+			{"name_beats_id", []session.Listed{
+				{Info: session.Info{Path: "/w9/lookalike", ID: "alpha"}},
+				{Info: session.Info{Path: "/w8/named", ID: "01EEEE", Name: "alpha"}},
+			}, "alpha", "/w8/named", nil},
+			// the name stage answers first, so its ambiguity stands
+			{"ambiguous_name_beats_id", []session.Listed{
+				{Info: session.Info{Path: "/w7/plain", ID: "match"}},
+				{Info: session.Info{Path: "/w6/one", ID: "01A", Name: "match"}},
+				{Info: session.Info{Path: "/w5/two", ID: "01B", Name: "match"}},
+			}, "match", "", ErrAmbiguousSaved},
+			// a full id that still prefixes another row's id is ambiguous, like ajent
+			{"prefix_collision_is_ambiguous", []session.Listed{
+				{Info: session.Info{Path: "/w3/short", ID: "01AB"}},
+				{Info: session.Info{Path: "/w3/long", ID: "01ABCD"}},
+			}, "01AB", "", ErrAmbiguousSaved},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				row, err := findSavedRow(rows, tt.target)
+				row, err := findSavedRow(tt.rows, tt.target)
 				if tt.wantError != nil {
 					require.ErrorIs(t, err, tt.wantError)
 					return

@@ -144,9 +144,11 @@ func (m *Manager) SavedEntries(target, before string, limit int) (SavedEntriesPa
 }
 
 // savedRow resolves a resume-style target against the cross-workspace
-// listing: an exact id first, then a unique id prefix, then a unique name.
-// A failed listing read returns the scan error, never ErrUnknownSaved, so
-// every miss is proven against a listing that was actually read.
+// listing by ajent's resume rules: an exact name first (case insensitive),
+// then a full id or unique prefix. A miss answers ErrUnknownSaved, several
+// matches ErrAmbiguousSaved. A failed listing read returns the scan error,
+// never ErrUnknownSaved, so every miss is proven against a listing that was
+// actually read.
 func (m *Manager) savedRow(target string) (session.Listed, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
@@ -167,32 +169,45 @@ func (m *Manager) savedRow(target string) (session.Listed, error) {
 // to tell misses apart from ambiguity and store errors.
 var errNoSavedMatch = errors.New("no saved session matches")
 
+// findSavedRow resolves target against already-listed rows: an exact name
+// first (case insensitive), then a full id or unique prefix. A miss answers
+// errNoSavedMatch, several matches ErrAmbiguousSaved.
+// Keep in step with ajent's session.findListRow, so a pre-check here predicts
+// what resume itself answers.
 func findSavedRow(rows []session.Listed, target string) (session.Listed, error) {
-	if i := slices.IndexFunc(rows, func(r session.Listed) bool { return r.ID == target }); i >= 0 {
-		return rows[i], nil
-	}
-	prefixed := bulk.SliceFilter(func(r session.Listed) bool {
-		return strings.HasPrefix(r.ID, target)
-	}, rows)
-	if len(prefixed) == 1 {
-		return prefixed[0], nil
-	}
+	// a name is typed deliberately, so an exact hit wins over any id prefix it
+	// happens to share characters with
 	named := bulk.SliceFilter(func(r session.Listed) bool {
 		return r.Name != "" && strings.EqualFold(r.Name, target)
 	}, rows)
-	switch len(named) {
-	case 1:
+	if len(named) > 0 {
+		if len(named) > 1 {
+			return session.Listed{}, ambiguousSaved(target, named)
+		}
 		return named[0], nil
+	}
+	prefixed := bulk.SliceFilter(func(r session.Listed) bool {
+		return strings.HasPrefix(r.ID, target) // a full id prefixes itself
+	}, rows)
+	switch len(prefixed) {
+	case 1:
+		return prefixed[0], nil
 	case 0:
 		return session.Listed{}, errNoSavedMatch
 	default:
-		paths := make([]string, 0, len(named))
-		for _, r := range named {
-			paths = append(paths, r.Path)
-		}
-		return session.Listed{}, fmt.Errorf("%w: %q names %d sessions: %s",
-			ErrAmbiguousSaved, target, len(named), strings.Join(paths, ", "))
+		return session.Listed{}, ambiguousSaved(target, prefixed)
 	}
+}
+
+// ambiguousSaved reports a target that reached several rows, each named by
+// its transcript path so the operator can pick a longer id or rename one.
+func ambiguousSaved(target string, rows []session.Listed) error {
+	paths := make([]string, 0, len(rows))
+	for _, r := range rows {
+		paths = append(paths, r.Path)
+	}
+	return fmt.Errorf("%w: %q matches %d sessions: %s",
+		ErrAmbiguousSaved, target, len(rows), strings.Join(paths, ", "))
 }
 
 // recordedTip derives a recorded transcript's tip at read time: among the

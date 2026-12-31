@@ -329,6 +329,32 @@ func TestLauncher(t *testing.T) {
 		assert.True(t, os.IsNotExist(serr))
 	})
 
+	t.Run("resume_refuses_ambiguous_target", func(t *testing.T) {
+		t.Parallel()
+		env := newLaunchEnv(t, false)
+		ws := launchWorkspace(t, env.home)
+
+		// two recorded sessions answer to one name across workspaces
+		store := session.StoreAt(filepath.Join(env.home, "sessions"))
+		for _, dir := range []string{"one", "two"} {
+			w, werr := store.Create(filepath.Join(env.home, dir), session.SessionData{
+				Version: session.Version(), Workspace: filepath.Join(env.home, dir), Name: "twin",
+			})
+			require.NoError(t, werr)
+			require.NoError(t, w.Close())
+		}
+
+		res, err := env.m.Launch(t.Context(), LaunchRequest{
+			Workspace: ws, Mode: LaunchResume, Target: "twin",
+		})
+		require.ErrorIs(t, err, ErrAmbiguousSaved)
+		assert.Empty(t, res.SessionID)
+
+		// refused before any process work: no child log appeared
+		_, serr := os.Stat(filepath.Join(env.home, "children"))
+		assert.True(t, os.IsNotExist(serr))
+	})
+
 	t.Run("resume_recorded_target_serves", func(t *testing.T) {
 		t.Parallel()
 		env := newLaunchEnv(t, true)

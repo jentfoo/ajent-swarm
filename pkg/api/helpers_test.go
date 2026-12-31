@@ -66,11 +66,12 @@ func newTestStore(t *testing.T) *store.Store {
 // newTestService builds an auth service over a throwaway store, seeded and
 // ready for handler-level tests that bypass the HTTP server. The store
 // answers too, so the caller can wire it behind the fleet manager.
-func newTestService(t *testing.T) (*auth.Service, *store.Store) {
+func newTestService(t *testing.T, opts ...auth.Option) (*auth.Service, *store.Store) {
 	t.Helper()
 	st := newTestStore(t)
 
-	svc, err := auth.NewService(st, auth.WithBcryptCost(bcrypt.MinCost))
+	svc, err := auth.NewService(st,
+		append([]auth.Option{auth.WithBcryptCost(bcrypt.MinCost)}, opts...)...)
 	require.NoError(t, err)
 	require.NoError(t, svc.EnsureUser(t.Context(), "jent"))
 	return svc, st
@@ -388,12 +389,13 @@ func bootstrapAndLogin(t *testing.T, client *http.Client, baseURL string) {
 }
 
 // newFleetAPI builds the full handler over a live fleet manager pointed at a
-// temp AJENT_HOME, behind httptest with a cookie-jarred client.
-func newFleetAPI(t *testing.T) (*httptest.Server, *http.Client, string) {
+// temp AJENT_HOME, behind httptest with a cookie-jarred client. The credential
+// recheck runs shortened so revocation and expiry surface in test time.
+func newFleetAPI(t *testing.T, opts ...auth.Option) (*httptest.Server, *http.Client, string) {
 	t.Helper()
 	home := testutil.IsolateHome(t)
 
-	svc, st := newTestService(t)
+	svc, st := newTestService(t, opts...)
 	fleetMgr := fleet.New(fleet.Options{
 		Log:          testLogger(),
 		PollInterval: 10 * time.Millisecond,
@@ -404,7 +406,10 @@ func newFleetAPI(t *testing.T) (*httptest.Server, *http.Client, string) {
 	fleetMgr.Start(t.Context())
 	t.Cleanup(fleetMgr.Stop)
 
-	server := httptest.NewServer(Handler(Config{Auth: svc, Fleet: fleetMgr, Log: testLogger()}))
+	server := httptest.NewServer(Handler(Config{
+		Auth: svc, Fleet: fleetMgr, Log: testLogger(),
+		StreamRecheckEvery: 20 * time.Millisecond,
+	}))
 	t.Cleanup(server.Close)
 
 	jar, err := cookiejar.New(nil)

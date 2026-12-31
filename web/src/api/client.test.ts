@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { ApiError, bumpAuthEpoch, onUnauthorized, postForm, request } from './client'
+import {
+  ApiError,
+  bumpAuthEpoch,
+  bumpCredentialEnd,
+  onCredentialEnd,
+  onUnauthorized,
+  postForm,
+  request,
+} from './client'
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -180,5 +188,14 @@ describe('request', () => {
     await request('/api/sessions').catch(() => undefined)
     expect(seen).toEqual([1])
     off()
+  })
+
+  it('fires credential-end listeners once per bump and cleans up', () => {
+    const seen: number[] = []
+    const off = onCredentialEnd(() => seen.push(1))
+    bumpCredentialEnd()
+    off()
+    bumpCredentialEnd() // a removed listener stays quiet
+    expect(seen).toEqual([1])
   })
 })

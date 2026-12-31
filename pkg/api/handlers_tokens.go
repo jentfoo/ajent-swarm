@@ -72,13 +72,15 @@ func (s *apiServer) handleTokenDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	removed, err := s.auth.DeleteToken(r.Context(), name)
+	credentialID, removed, err := s.auth.DeleteToken(r.Context(), name)
 	switch {
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, codeInternalError, "delete failed")
 	case !removed:
 		writeError(w, http.StatusNotFound, codeNotFound, "")
 	default:
+		// a revoked token ends the streams its bearer sockets opened
+		s.dropCredential(credentialID)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

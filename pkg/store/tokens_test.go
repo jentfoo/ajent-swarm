@@ -78,12 +78,14 @@ func TestTokens(t *testing.T) {
 		now := time.Unix(1_700_000_000, 0)
 		require.NoError(t, s.CreateAPIToken(ctx, APIToken{Name: "ci", TokenHash: "hash-ci", CreatedAt: now}))
 
-		removed, err := s.DeleteAPIToken(ctx, "ci")
+		hash, removed, err := s.DeleteAPIToken(ctx, "ci")
 		require.NoError(t, err)
 		assert.True(t, removed)
+		assert.Equal(t, "hash-ci", hash)
 
-		removed, err = s.DeleteAPIToken(ctx, "ci")
+		hash, removed, err = s.DeleteAPIToken(ctx, "ci")
 		require.NoError(t, err)
 		assert.False(t, removed)
+		assert.Empty(t, hash)
 	})
 }

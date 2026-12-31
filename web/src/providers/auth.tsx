@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
-import { ApiError, bumpAuthEpoch, onUnauthorized } from '../api/client'
+import { ApiError, bumpAuthEpoch, bumpCredentialEnd, onUnauthorized } from '../api/client'
 import { auth } from '../api/endpoints'
 import { describeError } from '../api/errors'
 import type { RecoveryState } from '../api/types'
@@ -114,10 +114,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       onUnauthorized(() => {
         // An expired session surfaces anywhere, the login screen reads the
         // current location from the router to restore it afterwards. A live
-        // session's end also retires the last refused sign-out, it belonged
-        // to the session that just ended. The anon re-probe's own 401s carry
-        // no news, so a refusal's message stays readable.
-        if (statusRef.current === 'authed') setLogoutError('')
+        // session's end also retires the last refused sign-out and drops its
+        // stream. The anon re-probe's own 401s carry no news, so a refusal's
+        // message stays readable.
+        if (statusRef.current === 'authed') {
+          setLogoutError('')
+          bumpCredentialEnd()
+        }
         setStatus((prev) => (prev === 'authed' ? 'anon' : prev))
       }),
     [],
@@ -156,7 +159,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => controller.abort(), signOutWait)
     try {
       await auth.logout(controller.signal)
-      // only a revoked session drops the device to anon
+      // only a revoked session drops the device to anon, its stream went with it
+      bumpCredentialEnd()
       setPrincipal({})
       setStatus('anon')
     } catch (err) {

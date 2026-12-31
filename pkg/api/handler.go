@@ -4,11 +4,13 @@ package api
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"log/slog"
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jentfoo/ajent-swarm/pkg/auth"
@@ -31,6 +33,9 @@ type Config struct {
 	AttachmentsDir       string           // where composer uploads land for @-reference submits
 	AllowRemoteBootstrap bool             // non-loopback may set the first password
 	Log                  *slog.Logger
+	// StreamRecheckEvery revalidates stream credentials on this cadence, zero
+	// keeps the default. Tests shorten it.
+	StreamRecheckEvery time.Duration
 }
 
 // apiServer carries the collaborators every handler needs.
@@ -41,6 +46,12 @@ type apiServer struct {
 	attachmentsDir       string
 	allowRemoteBootstrap bool
 	loginLimiter         *auth.FailLimiter // failed-login budget per source address
+	streamRecheckEvery   time.Duration     // credential revalidation cadence
+
+	// live stream conns, so ending a credential ends the sockets it
+	// authenticated
+	streamsMu sync.Mutex
+	streams   map[*streamConn]struct{}
 }
 
 // limiterDefaults bound failed credential attempts per source address.
@@ -61,6 +72,8 @@ func Handler(cfg Config) http.Handler {
 		attachmentsDir:       cfg.AttachmentsDir,
 		allowRemoteBootstrap: cfg.AllowRemoteBootstrap,
 		loginLimiter:         auth.NewFailLimiter(loginFailuresAllowed, loginWindow),
+		streamRecheckEvery:   cmp.Or(cfg.StreamRecheckEvery, defaultRecheckEvery),
+		streams:              make(map[*streamConn]struct{}),
 	}
 
 	// one route table drives the mux and each path's 405 Allow set

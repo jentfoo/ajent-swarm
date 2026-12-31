@@ -61,10 +61,11 @@ func (s *Service) Tokens(ctx context.Context) ([]store.APIToken, error) {
 	return s.st.Tokens(ctx)
 }
 
-// DeleteToken revokes one token by name and reports whether it existed.
-func (s *Service) DeleteToken(ctx context.Context, name string) (bool, error) {
+// DeleteToken revokes one token by name and reports the revoked credential's
+// id, empty when no token matched.
+func (s *Service) DeleteToken(ctx context.Context, name string) (string, bool, error) {
 	if err := ValidateTokenAddress(name); err != nil {
-		return false, err
+		return "", false, err
 	}
 	return s.st.DeleteAPIToken(ctx, name)
 }
@@ -86,5 +87,5 @@ func (s *Service) Bearer(ctx context.Context, raw string) (Principal, error) {
 			return Principal{}, err
 		}
 	}
-	return Principal{Username: s.username, Via: ViaToken}, nil
+	return Principal{Username: s.username, Via: ViaToken, CredentialID: tok.TokenHash}, nil
 }

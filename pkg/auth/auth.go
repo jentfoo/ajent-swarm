@@ -58,6 +58,9 @@ var (
 type Principal struct {
 	Username string // the single unix user
 	Via      string // one of the Via constants
+	// CredentialID is the stored credential's hash, the key that finds a
+	// principal's live streams when the credential is revoked
+	CredentialID string
 }
 
 type principalCtxKey struct{}

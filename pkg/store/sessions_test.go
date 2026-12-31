@@ -67,11 +67,15 @@ func TestAuthSessions(t *testing.T) {
 		now := time.Unix(1_700_000_000, 0)
 		require.NoError(t, s.CreateAuthSession(ctx, AuthSession{TokenHash: "aaaa", ExpiresAt: now}))
 
-		require.NoError(t, s.DeleteAuthSession(ctx, "aaaa"))
-		_, err := s.AuthSessionByHash(ctx, "aaaa")
+		removed, err := s.DeleteAuthSession(ctx, "aaaa")
+		require.NoError(t, err)
+		assert.True(t, removed)
+		_, err = s.AuthSessionByHash(ctx, "aaaa")
 		require.ErrorIs(t, err, ErrNotFound)
 
-		require.NoError(t, s.DeleteAuthSession(ctx, "aaaa"))
+		removed, err = s.DeleteAuthSession(ctx, "aaaa")
+		require.NoError(t, err)
+		assert.False(t, removed)
 	})
 
 	t.Run("delete_expired", func(t *testing.T) {

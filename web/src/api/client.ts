@@ -58,6 +58,23 @@ export function bumpAuthEpoch(): void {
   for (const cb of [...epochListeners]) cb()
 }
 
+const credentialEndListeners = new Set<() => void>()
+
+// onCredentialEnd registers a listener fired once per credential ending, so
+// non-React owners like the stream can drop their sockets without the auth
+// context.
+export function onCredentialEnd(listener: () => void): () => void {
+  credentialEndListeners.add(listener)
+  return () => credentialEndListeners.delete(listener)
+}
+
+// bumpCredentialEnd announces a revoked or expired session: the stream's
+// upgrade authenticated once, so a live socket would otherwise outlive the
+// session that opened it.
+export function bumpCredentialEnd(): void {
+  for (const cb of [...credentialEndListeners]) cb()
+}
+
 interface RequestOptions {
   method?: string
   body?: unknown

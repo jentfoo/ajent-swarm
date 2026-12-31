@@ -56,13 +56,18 @@ func (s *Store) TouchAuthSession(ctx context.Context, hash string, lastSeen, exp
 	return nil
 }
 
-// DeleteAuthSession removes one session row.
-func (s *Store) DeleteAuthSession(ctx context.Context, hash string) error {
+// DeleteAuthSession removes one session row and reports whether it existed.
+func (s *Store) DeleteAuthSession(ctx context.Context, hash string) (bool, error) {
 	const q = `DELETE FROM auth_sessions WHERE token_hash = ?`
-	if _, err := s.db.ExecContext(ctx, q, hash); err != nil {
-		return fmt.Errorf("delete auth session: %w", err)
+	res, err := s.db.ExecContext(ctx, q, hash)
+	if err != nil {
+		return false, fmt.Errorf("delete auth session: %w", err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("delete auth session: %w", err)
+	}
+	return n > 0, nil
 }
 
 // DeleteExpiredSessions removes every expired session and reports the count.

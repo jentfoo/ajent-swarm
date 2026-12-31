@@ -51,9 +51,15 @@ func (s *apiServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 // while the credential stays valid, and answers 500 for the same reason.
 func (s *apiServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(auth.SessionCookieName); err == nil && c.Value != "" {
-		if err := s.auth.Logout(r.Context(), c.Value); err != nil {
+		credentialID, err := s.auth.Logout(r.Context(), c.Value)
+		if err != nil {
 			writeError(w, http.StatusInternalServerError, codeInternalError, "logout failed")
 			return
+		}
+		// the deleted session's streams close now instead of waiting out their
+		// revalidation cadence
+		if credentialID != "" {
+			s.dropCredential(credentialID)
 		}
 	}
 	http.SetCookie(w, s.auth.ClearSessionCookie(r))

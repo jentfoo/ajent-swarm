@@ -100,16 +100,18 @@ func TestDeleteToken(t *testing.T) {
 		secret, err := svc.CreateToken(ctx, "ci")
 		require.NoError(t, err)
 
-		removed, err := svc.DeleteToken(ctx, "ci")
+		credentialID, removed, err := svc.DeleteToken(ctx, "ci")
 		require.NoError(t, err)
 		assert.True(t, removed)
+		assert.Equal(t, hashSecret(secret), credentialID)
 
 		_, err = svc.Bearer(ctx, secret)
 		require.ErrorIs(t, err, ErrInvalidSession)
 
-		removed, err = svc.DeleteToken(ctx, "ci")
+		credentialID, removed, err = svc.DeleteToken(ctx, "ci")
 		require.NoError(t, err)
 		assert.False(t, removed)
+		assert.Empty(t, credentialID)
 	})
 
 	t.Run("revokes_pre_policy_names", func(t *testing.T) {
@@ -119,7 +121,7 @@ func TestDeleteToken(t *testing.T) {
 		require.NoError(t, st.CreateAPIToken(ctx,
 			store.APIToken{Name: ".", TokenHash: "hash-dot", CreatedAt: time.Unix(1, 0)}))
 
-		removed, err := svc.DeleteToken(ctx, ".")
+		_, removed, err := svc.DeleteToken(ctx, ".")
 		require.NoError(t, err)
 		assert.True(t, removed)
 	})

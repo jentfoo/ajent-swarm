@@ -3,8 +3,10 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,6 +85,26 @@ func sendFrame(t *testing.T, ws *websocket.Conn, f fleet.ClientFrame) {
 	require.NoError(t, ws.WriteJSON(f))
 }
 
+// awaitClose waits for the server to end the socket, an open stream fails the
+// test instead of hanging it.
+func awaitClose(t *testing.T, ws *websocket.Conn) {
+	t.Helper()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stream stayed open")
+	}
+}
+
 func TestStreamSink(t *testing.T) {
 	t.Parallel()
 
@@ -124,6 +146,100 @@ func TestStreamConnDeliverFrame(t *testing.T) {
 		}
 		require.Len(t, sc.send, 1)
 		assert.Equal(t, []byte("first"), (<-sc.send).data)
+	})
+}
+
+// TestStreamCredentialEnd pins the stream side of session revocation: the
+// upgrade authenticates once, so an ended credential must end its sockets.
+func TestStreamCredentialEnd(t *testing.T) {
+	t.Run("logout_ends_the_stream", func(t *testing.T) {
+		server, client, home := newFleetAPI(t)
+
+		f := fleettest.New(t, home, fleettest.Options{SessionID: "01LOGOUTSTRM0000", Name: "logout"})
+		f.WriteRegistry(t, os.Getpid(), time.Now())
+		waitOnline(t, client, server.URL, f.SessionID())
+
+		cookie := authCookie(t, client, server.URL)
+		ws, _, err := dialStream(t, server.URL, http.Header{"Cookie": []string{cookie}})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ws.Close() })
+		sendFrame(t, ws, fleet.ClientFrame{Type: "subscribe", SessionID: f.SessionID()})
+		expectWSFrame(t, ws, "init")
+
+		// the revoked session ends its live stream, subscriptions included
+		code, _ := callJSON[struct{}](t, client, server.URL, http.MethodPost, "/api/auth/logout", nil)
+		require.Equal(t, http.StatusNoContent, code)
+		awaitClose(t, ws)
+
+		// the dead cookie cannot reopen one
+		_, resp, err := dialStream(t, server.URL, http.Header{"Cookie": []string{cookie}})
+		require.Error(t, err)
+		if resp != nil {
+			t.Cleanup(func() { _ = resp.Body.Close() })
+			assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		}
+	})
+
+	t.Run("logout_keeps_other_sessions_streams", func(t *testing.T) {
+		hbPingEvery = 30 * time.Millisecond
+		t.Cleanup(func() { hbPingEvery = defaultPingEvery })
+
+		server, client, _ := newFleetAPI(t)
+
+		// a second browser signs in under its own session
+		jar, err := cookiejar.New(nil)
+		require.NoError(t, err)
+		other := &http.Client{Jar: jar}
+		code, _ := callJSON[struct{}](t, other, server.URL, http.MethodPost, "/api/auth/login",
+			map[string]any{"username": "jent", "password": "hunter2"})
+		require.Equal(t, http.StatusNoContent, code)
+
+		otherCookie := authCookie(t, other, server.URL)
+		ws, _, err := dialStream(t, server.URL, http.Header{"Cookie": []string{otherCookie}})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ws.Close() })
+
+		// one session's sign-out ends only its own stream, the other one keeps
+		// heartbeating
+		code, _ = callJSON[struct{}](t, client, server.URL, http.MethodPost, "/api/auth/logout", nil)
+		require.Equal(t, http.StatusNoContent, code)
+		expectWSFrame(t, ws, "heartbeat")
+	})
+
+	t.Run("token_revocation_ends_the_stream", func(t *testing.T) {
+		server, client, _ := newFleetAPI(t)
+
+		code, body := callJSON[map[string]string](t, client, server.URL, http.MethodPost,
+			"/api/tokens", map[string]string{"name": "stream"})
+		require.Equal(t, http.StatusCreated, code)
+		secret := body["token"]
+		require.NotEmpty(t, secret)
+
+		ws, _, err := dialStream(t, server.URL,
+			http.Header{"Authorization": []string{"Bearer " + secret}})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ws.Close() })
+
+		// revoking the token ends the streams it authenticated
+		code, _ = callJSON[struct{}](t, client, server.URL, http.MethodDelete, "/api/tokens/stream", nil)
+		require.Equal(t, http.StatusNoContent, code)
+		awaitClose(t, ws)
+	})
+
+	t.Run("expired_session_ends_the_stream", func(t *testing.T) {
+		var now atomic.Int64
+		now.Store(time.Now().Unix())
+		server, client, _ := newFleetAPI(t,
+			auth.WithClock(func() time.Time { return time.Unix(now.Load(), 0) }))
+
+		cookie := authCookie(t, client, server.URL)
+		ws, _, err := dialStream(t, server.URL, http.Header{"Cookie": []string{cookie}})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ws.Close() })
+
+		// past the session's expiry the next recheck ends the socket
+		now.Store(time.Now().Add(8 * 24 * time.Hour).Unix())
+		awaitClose(t, ws)
 	})
 }
 

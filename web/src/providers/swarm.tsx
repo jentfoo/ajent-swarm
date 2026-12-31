@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
-import { ApiError, onAuthEpoch } from '../api/client'
+import { ApiError, onAuthEpoch, onCredentialEnd } from '../api/client'
 import { auth, fleet } from '../api/endpoints'
 import { childEnded } from '../api/types'
 import type { AttentionRow, SessionStatus } from '../api/types'
@@ -111,6 +111,9 @@ export function SwarmProvider({ children }: { children: ReactNode }) {
   // confirmed credential: a login, or the anon re-probe restoring a session
   // another tab landed, so this stays independent of the auth React context.
   useEffect(() => onAuthEpoch(() => stream.connect()), [stream])
+  // An ended credential drops the stream, the upgrade authenticated once.
+  // Only the epoch hook above re-arms it.
+  useEffect(() => onCredentialEnd(() => stream.disconnect()), [stream])
 
   const onSessions = useCallback((rows: SessionStatus[]) => {
     setSessions(rows)

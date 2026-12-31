@@ -109,17 +109,110 @@ func TestLogout(t *testing.T) {
 		token, err := svc.Login(ctx, "jent", "hunter2")
 		require.NoError(t, err)
 
-		require.NoError(t, svc.Logout(ctx, token))
+		credentialID, err := svc.Logout(ctx, token)
+		require.NoError(t, err)
+		assert.Equal(t, hashSecret(token), credentialID)
 
 		_, _, err = svc.Session(ctx, token)
 		require.ErrorIs(t, err, ErrInvalidSession)
+	})
+
+	t.Run("unknown_token_names_nothing", func(t *testing.T) {
+		svc, _, _ := newTestAuth(t)
+		ctx := t.Context()
+		require.NoError(t, svc.EnsureUser(ctx, "jent"))
+		require.NoError(t, svc.SetPassword(ctx, "hunter2"))
+
+		credentialID, err := svc.Logout(ctx, "missing-token")
+		require.NoError(t, err)
+		assert.Empty(t, credentialID)
 	})
 
 	t.Run("propagates_store_failure", func(t *testing.T) {
 		svc, st, _ := newTestAuth(t)
 		require.NoError(t, st.Close()) // the closed store fails like a transient fault
 
-		require.Error(t, svc.Logout(t.Context(), "some-token"))
+		_, err := svc.Logout(t.Context(), "some-token")
+		require.Error(t, err)
+	})
+}
+
+func TestCredentialValid(t *testing.T) {
+	t.Parallel()
+
+	// login mints a live session and returns its principal with the raw token.
+	login := func(t *testing.T, svc *Service) (Principal, string) {
+		t.Helper()
+		ctx := t.Context()
+		require.NoError(t, svc.EnsureUser(ctx, "jent"))
+		require.NoError(t, svc.SetPassword(ctx, "hunter2"))
+		token, err := svc.Login(ctx, "jent", "hunter2")
+		require.NoError(t, err)
+		p, _, err := svc.Session(ctx, token)
+		require.NoError(t, err)
+		return p, token
+	}
+
+	t.Run("accepts_a_live_session", func(t *testing.T) {
+		svc, _, clock := newTestAuth(t, WithSessionTTL(time.Hour, time.Hour))
+		p, _ := login(t, svc)
+
+		clock.Advance(59 * time.Minute)
+		assert.True(t, svc.CredentialValid(t.Context(), p))
+	})
+
+	t.Run("rejects_an_expired_session", func(t *testing.T) {
+		svc, _, clock := newTestAuth(t, WithSessionTTL(time.Hour, time.Hour))
+		p, _ := login(t, svc)
+
+		clock.Advance(time.Hour)
+		assert.False(t, svc.CredentialValid(t.Context(), p))
+	})
+
+	t.Run("rejects_a_revoked_session", func(t *testing.T) {
+		svc, _, _ := newTestAuth(t)
+		p, token := login(t, svc)
+
+		_, err := svc.Logout(t.Context(), token)
+		require.NoError(t, err)
+		assert.False(t, svc.CredentialValid(t.Context(), p))
+	})
+
+	t.Run("accepts_a_live_token", func(t *testing.T) {
+		svc, _, _ := newTestAuth(t)
+		ctx := t.Context()
+		require.NoError(t, svc.EnsureUser(ctx, "jent"))
+		secret, err := svc.CreateToken(ctx, "ci")
+		require.NoError(t, err)
+		p := Principal{Via: ViaToken, CredentialID: hashSecret(secret)}
+
+		assert.True(t, svc.CredentialValid(ctx, p))
+	})
+
+	t.Run("rejects_a_revoked_token", func(t *testing.T) {
+		svc, _, _ := newTestAuth(t)
+		ctx := t.Context()
+		require.NoError(t, svc.EnsureUser(ctx, "jent"))
+		secret, err := svc.CreateToken(ctx, "ci")
+		require.NoError(t, err)
+		p := Principal{Via: ViaToken, CredentialID: hashSecret(secret)}
+
+		_, _, err = svc.DeleteToken(ctx, "ci")
+		require.NoError(t, err)
+		assert.False(t, svc.CredentialValid(ctx, p))
+	})
+
+	t.Run("rejects_unknown_shapes", func(t *testing.T) {
+		svc, _, _ := newTestAuth(t)
+
+		for _, p := range []Principal{
+			{},
+			{Via: "other", CredentialID: "hash"},
+			{Via: ViaCookie},
+			{Via: ViaToken},
+		} {
+			assert.False(t, svc.CredentialValid(t.Context(), p))
+		}
 	})
 }
 

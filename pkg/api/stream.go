@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"github.com/go-analyze/bulk"
 	"github.com/gorilla/websocket"
 
+	"github.com/jentfoo/ajent-swarm/pkg/auth"
 	"github.com/jentfoo/ajent-swarm/pkg/fleet"
 )
 
@@ -26,6 +28,16 @@ const (
 
 // hbPingEvery is a var so tests can shorten the liveness cadence.
 var hbPingEvery = defaultPingEvery
+
+// Stream revalidation. A conn's credential was checked once at the upgrade,
+// so the write pump re-reads it on a cadence and revocations close sockets
+// directly.
+const (
+	defaultRecheckEvery = time.Minute
+	// credentialCheckWait bounds one revalidation read, a hung store must not
+	// stall the write pump forever
+	credentialCheckWait = 5 * time.Second
+)
 
 // noticeQueue buffers broadcast notices behind one browser. Overflow drops
 // the toast, never the session: fail-open like every other stream queue.
@@ -89,11 +101,12 @@ type streamSubscription struct {
 // streamConn is one browser's multiplexed connection: a single send queue all
 // of its subscriptions feed, one write pump, one read loop.
 type streamConn struct {
-	srv  *apiServer
-	ws   *websocket.Conn
-	send chan streamFrame
-	done chan struct{}
-	once sync.Once
+	srv        *apiServer
+	ws         *websocket.Conn
+	send       chan streamFrame
+	done       chan struct{}
+	once       sync.Once
+	credential auth.Principal // the handshake's principal, revalidated on a cadence
 
 	mu           sync.Mutex
 	subs         map[string]*streamSubscription
@@ -102,16 +115,22 @@ type streamConn struct {
 
 // handleStream upgrades and serves /api/stream until either side drops.
 func (s *apiServer) handleStream(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFrom(r.Context())
+	if !ok { // the middleware always answers first, a bare handler cannot upgrade
+		writeError(w, http.StatusUnauthorized, "unauthorized", "")
+		return
+	}
 	wsc, err := upgrader.Upgrade(w, r, nil)
 	if err != nil { // the upgrade already answered
 		return
 	}
 	sc := &streamConn{
-		srv:  s,
-		ws:   wsc,
-		send: make(chan streamFrame, sendQueueSize),
-		done: make(chan struct{}),
-		subs: make(map[string]*streamSubscription),
+		srv:        s,
+		ws:         wsc,
+		send:       make(chan streamFrame, sendQueueSize),
+		done:       make(chan struct{}),
+		subs:       make(map[string]*streamSubscription),
+		credential: p,
 	}
 	notices := make(chan []byte, noticeQueue)
 	sc.noticeCancel = s.fleet.OnNotice(func(frame []byte) {
@@ -120,7 +139,12 @@ func (s *apiServer) handleStream(w http.ResponseWriter, r *http.Request) {
 		default: // a stalled browser drops its own toast, the conn stays open
 		}
 	})
-	go sc.writePump(notices)
+	// registered last: the registry mutex orders every fail() path after the
+	// noticeCancel write above
+	s.registerStream(sc)
+	// the handler parks in readPump until the socket dies, so the request
+	// context outlives the conn and backs its credential rechecks
+	go sc.writePump(r.Context(), notices)
 	sc.readPump()
 }
 
@@ -273,6 +297,7 @@ func (sc *streamConn) pushError(code, message, sessionID string) {
 // teardown releases every subscription when the read loop ends.
 func (sc *streamConn) teardown() {
 	sc.fail()
+	sc.srv.unregisterStream(sc)
 	sc.mu.Lock()
 	subs := bulk.MapValuesSlice(sc.subs)
 	sc.subs = make(map[string]*streamSubscription)
@@ -285,18 +310,53 @@ func (sc *streamConn) teardown() {
 	}
 }
 
+// registerStream tracks one live conn, so ending the credential that
+// authenticated its handshake can end its socket.
+func (s *apiServer) registerStream(sc *streamConn) {
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	s.streams[sc] = struct{}{}
+}
+
+// unregisterStream drops one conn from the live set.
+func (s *apiServer) unregisterStream(sc *streamConn) {
+	s.streamsMu.Lock()
+	delete(s.streams, sc)
+	s.streamsMu.Unlock()
+}
+
+// dropCredential closes every live conn the credential authenticated, each
+// teardown then releases its subscriptions. A handshake that raced the
+// revocation still registers; its recheck closes it.
+func (s *apiServer) dropCredential(credentialID string) {
+	s.streamsMu.Lock()
+	var doomed []*streamConn
+	for sc := range s.streams {
+		if sc.credential.CredentialID == credentialID {
+			delete(s.streams, sc)
+			doomed = append(doomed, sc)
+		}
+	}
+	s.streamsMu.Unlock()
+	for _, sc := range doomed {
+		sc.fail()
+	}
+}
+
 // writeFrame sends one frame under the write deadline.
 func (sc *streamConn) writeFrame(frame []byte) error {
 	_ = sc.ws.SetWriteDeadline(time.Now().Add(wsWriteWait))
 	return sc.ws.WriteMessage(websocket.TextMessage, frame)
 }
 
-// writePump owns the socket's writes: subscriber frames, broadcast notices
-// and the heartbeat.
-func (sc *streamConn) writePump(notices <-chan []byte) {
+// writePump owns the socket's writes: subscriber frames, broadcast notices,
+// the heartbeat and the credential rechecks.
+func (sc *streamConn) writePump(ctx context.Context, notices <-chan []byte) {
 	ticker := time.NewTicker(hbPingEvery)
+	recheck := time.NewTicker(sc.srv.streamRecheckEvery)
 	defer func() {
 		ticker.Stop()
+		recheck.Stop()
 		sc.fail()
 	}()
 	heartbeat, _ := json.Marshal(fleet.HeartbeatFrame{Type: fleet.FrameHeartbeat}) // constant frame
@@ -314,6 +374,13 @@ func (sc *streamConn) writePump(notices <-chan []byte) {
 		case frame := <-notices:
 			if err := sc.writeFrame(frame); err != nil {
 				return
+			}
+		case <-recheck.C:
+			checkCtx, cancel := context.WithTimeout(ctx, credentialCheckWait)
+			live := sc.srv.auth.CredentialValid(checkCtx, sc.credential)
+			cancel()
+			if !live {
+				return // the credential ended, teardown releases the subscriptions
 			}
 		case <-ticker.C:
 			if err := sc.writeFrame(heartbeat); err != nil {

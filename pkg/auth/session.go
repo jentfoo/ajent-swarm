@@ -48,10 +48,36 @@ func (s *Service) Login(ctx context.Context, username, password string) (string,
 	return raw, nil
 }
 
-// Logout removes one session by its raw token. An unknown token is not an
-// error, the credential cannot authenticate either way.
-func (s *Service) Logout(ctx context.Context, token string) error {
-	return s.st.DeleteAuthSession(ctx, hashSecret(token))
+// Logout removes one session by its raw token and reports the revoked
+// session's credential id, empty when no row matched. An unknown token is not
+// an error, the credential cannot authenticate either way.
+func (s *Service) Logout(ctx context.Context, token string) (string, error) {
+	id := hashSecret(token)
+	removed, err := s.st.DeleteAuthSession(ctx, id)
+	if err != nil || !removed {
+		return "", err
+	}
+	return id, nil
+}
+
+// CredentialValid reports whether the credential behind p still authenticates:
+// its row still exists and, for a session, has not expired. A store failure
+// reads as invalid, so a live stream never outlives a credential the service
+// cannot verify.
+func (s *Service) CredentialValid(ctx context.Context, p Principal) bool {
+	switch p.Via {
+	case ViaCookie:
+		sess, err := s.st.AuthSessionByHash(ctx, p.CredentialID)
+		if err != nil {
+			return false
+		}
+		return s.now().Before(sess.ExpiresAt)
+	case ViaToken:
+		_, err := s.st.APITokenByHash(ctx, p.CredentialID)
+		return err == nil
+	default:
+		return false
+	}
 }
 
 // Session validates a cookie token and slides its expiry when due. A true
@@ -61,7 +87,8 @@ func (s *Service) Session(ctx context.Context, token string) (Principal, bool, e
 	if token == "" {
 		return Principal{}, false, ErrInvalidSession
 	}
-	sess, err := s.st.AuthSessionByHash(ctx, hashSecret(token))
+	id := hashSecret(token)
+	sess, err := s.st.AuthSessionByHash(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return Principal{}, false, ErrInvalidSession
 	} else if err != nil {
@@ -70,7 +97,7 @@ func (s *Service) Session(ctx context.Context, token string) (Principal, bool, e
 
 	now := s.now()
 	if !now.Before(sess.ExpiresAt) {
-		_ = s.st.DeleteAuthSession(ctx, sess.TokenHash)
+		_, _ = s.st.DeleteAuthSession(ctx, sess.TokenHash)
 		return Principal{}, false, ErrInvalidSession
 	}
 	var renewed bool
@@ -81,7 +108,7 @@ func (s *Service) Session(ctx context.Context, token string) (Principal, bool, e
 		}
 		renewed = true
 	}
-	return Principal{Username: s.username, Via: ViaCookie}, renewed, nil
+	return Principal{Username: s.username, Via: ViaCookie, CredentialID: id}, renewed, nil
 }
 
 // SessionCookie builds the persistent cookie for a raw session token.

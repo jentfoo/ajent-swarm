@@ -84,19 +84,18 @@ func (s *Store) TouchTokenUsage(ctx context.Context, hash string, at time.Time) 
 	return nil
 }
 
-// DeleteAPIToken removes one token by name and reports whether a row was
-// removed.
-func (s *Store) DeleteAPIToken(ctx context.Context, name string) (bool, error) {
-	const q = `DELETE FROM api_tokens WHERE name = ?`
-	res, err := s.db.ExecContext(ctx, q, name)
-	if err != nil {
-		return false, fmt.Errorf("delete api token: %w", err)
+// DeleteAPIToken removes one token by name, reporting the removed row's hash
+// and whether a row was removed.
+func (s *Store) DeleteAPIToken(ctx context.Context, name string) (string, bool, error) {
+	const q = `DELETE FROM api_tokens WHERE name = ? RETURNING token_hash`
+	var hash string
+	err := s.db.QueryRowContext(ctx, q, name).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, fmt.Errorf("delete api token: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, fmt.Errorf("delete api token: %w", err)
-	}
-	return n > 0, nil
+	return hash, true, nil
 }
 
 // isUniqueViolation matches the modernc driver's constraint-failure message,

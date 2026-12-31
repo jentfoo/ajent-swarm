@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AuthProvider, useAuth, signOutWait, anonReprobeMs } from './auth'
-import { request } from '../api/client'
+import { onCredentialEnd, request } from '../api/client'
 
 // Probe drives the gate machine directly: the span mirrors the status, the
 // buttons fire one bootstrap, login and logout attempt, and the logout line
@@ -148,11 +148,18 @@ describe('AuthProvider', () => {
     const stale = request('/api/sessions').catch(() => undefined)
     await userEvent.setup().click(screen.getByRole('button', { name: 'Login' }))
     await statusIs('authed')
+    let ended = 0
+    const off = onCredentialEnd(() => {
+      ended += 1
+    })
     await act(async () => {
       settleStale(Response.json({ error: 'unauthorized' }, { status: 401 }))
       await stale
     })
+    off()
     expect(screen.getByTestId('status').textContent).toBe('authed')
+    // a stale 401 names no verdict on the live credential, the stream stays
+    expect(ended).toBe(0)
   })
 
   it('drops to anon when a post-login request resolves 401', async () => {
@@ -406,6 +413,57 @@ describe('AuthProvider', () => {
 
     await statusIs('anon')
     expect(screen.getByTestId('logout-error').textContent).toBe('')
+  })
+
+  it('ends the stream credential when a sign-out lands', async () => {
+    await mountSignedIn(() => new Response(null, { status: 204 }))
+    let ended = 0
+    const off = onCredentialEnd(() => {
+      ended += 1
+    })
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Logout' }))
+    await statusIs('anon')
+    off()
+    expect(ended).toBe(1)
+  })
+
+  it('keeps the stream on a refused sign-out', async () => {
+    await mountSignedIn(() => Response.json({ error: 'internal_error' }, { status: 500 }))
+    let ended = 0
+    const off = onCredentialEnd(() => {
+      ended += 1
+    })
+
+    // the refusal keeps the session alive, its stream keeps riding it
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Logout' }))
+    await waitFor(() => expect(screen.getByTestId('logout-error').textContent).not.toBe(''))
+    expect(screen.getByTestId('status').textContent).toBe('authed')
+    off()
+    expect(ended).toBe(0)
+  })
+
+  it('ends the stream credential when a live session expires', async () => {
+    stubLoginFlow(() => Promise.resolve(Response.json({ error: 'unauthorized' }, { status: 401 })))
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>,
+    )
+    await statusIs('anon')
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Login' }))
+    await statusIs('authed')
+    let ended = 0
+    const off = onCredentialEnd(() => {
+      ended += 1
+    })
+
+    // the 401 rode the current credential, the stream goes with the session
+    await act(async () => {
+      await request('/api/sessions').catch(() => undefined)
+    })
+    off()
+    expect(ended).toBe(1)
   })
 
   it('forgets a refused sign-out once the session ends', async () => {

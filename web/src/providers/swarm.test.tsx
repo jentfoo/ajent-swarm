@@ -5,8 +5,44 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SwarmProvider, useSwarm } from './swarm'
 import { MockWebSocket } from '../test/mockWebSocket'
 import { ctlSnapshot } from '../test/ctlSnapshot'
+import { bumpAuthEpoch, bumpCredentialEnd } from '../api/client'
 import type { AttentionRow, ServerFrame, SessionStatus } from '../api/types'
 import type { SocketState } from '../stream/swarmStream'
+
+describe('SwarmProvider credential end', () => {
+  beforeEach(() => {
+    MockWebSocket.instances = []
+    vi.stubGlobal('WebSocket', class extends MockWebSocket {})
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json([])),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('drops the socket when the credential ends and re-arms on the next one', () => {
+    render(<SwarmProvider>{null}</SwarmProvider>)
+    const ws = MockWebSocket.instances[0]
+    act(() => ws.open())
+    expect(ws.readyState).toBe(1)
+
+    // a landed sign-out or expiry drops the socket the session opened
+    act(() => {
+      bumpCredentialEnd()
+    })
+    expect(ws.readyState).toBe(3)
+
+    // the next credential re-arms a fresh socket, the store keeps its seats
+    act(() => {
+      bumpAuthEpoch()
+    })
+    expect(MockWebSocket.instances).toHaveLength(2)
+    expect(MockWebSocket.instances[1].readyState).toBe(0) // connecting
+  })
+})
 
 // The provider keeps the focus-queue digest in step with the stream: a frame
 // that moves a session between queues (a dialog opening or settling, a turn

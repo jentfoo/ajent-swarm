@@ -161,11 +161,85 @@ describe('search extraction', () => {
     const trailing: DiffView = { path: 'b.go', before: 'x', after: 'y', afterId: '' }
     const index = idx(blocks, [anchored, trailing])
     expect(index).toHaveLength(1)
-    expect(index[0].regions.at(-1)).toMatchObject({ label: 'diff', text: 'a.go\nold\nnew' })
+    expect(index[0].regions.at(-1)).toMatchObject({
+      label: 'diff',
+      text: 'a.go\n@@ -1 +1 @@\nold\nnew',
+    })
 
     // a diff hit lands on the row the card rides
     expect(matchBlocks(index, 'a.go')[0]).toMatchObject({ blockId: 'u1', label: 'diff' })
     expect(matchBlocks(index, 'b.go')).toEqual([])
+  })
+
+  it('indexes only the hunks a diff paints', () => {
+    // a one-line rewrite in a 20-line file: context keeps three rows on each
+    // side, everything else stays outside the hunks the card renders
+    const file = (n: number, at: number, text: string): string =>
+      Array.from({ length: n }, (_, i) => (i === at ? text : `l${i + 1}`)).join('\n')
+    const blocks: DerivedBlock[] = [{ kind: 'user', id: 'u1', text: 'prompt', images: [] }]
+    const diff: DiffView = {
+      path: 'f.go',
+      before: file(20, 9, 'gone'),
+      after: file(20, 9, 'here'),
+      afterId: 'u1',
+    }
+    const index = idx(blocks, [diff])
+    const region = index[0].regions.find((r) => r.label === 'diff')
+    expect(region?.text).toBe('f.go\n@@ -7,7 +7,7 @@\nl7\nl8\nl9\ngone\nhere\nl11\nl12\nl13')
+
+    // hits outside the painted hunks never appear
+    expect(matchBlocks(index, 'l2')).toEqual([])
+    expect(matchBlocks(index, 'l20')).toEqual([])
+    expect(matchBlocks(index, 'here')[0]).toMatchObject({ blockId: 'u1', label: 'diff' })
+  })
+
+  it('skips a diff whose sides match', () => {
+    // the card paints nothing for unchanged content, not even the path
+    const blocks: DerivedBlock[] = [{ kind: 'user', id: 'u1', text: 'prompt', images: [] }]
+    const diff: DiffView = { path: 'f.go', before: 'same', after: 'same', afterId: 'u1' }
+    expect(idx(blocks, [diff])[0].regions.map((r) => r.label)).toEqual(['user'])
+  })
+
+  it('skips a composing call that paints no input', () => {
+    // the card shows the header alone until tool.start delivers the input
+    const blocks: DerivedBlock[] = [
+      {
+        kind: 'assistant',
+        id: 'a1',
+        thinking: [],
+        parts: [{ kind: 'call', call: { id: 'call_1', name: 'Bash' } }],
+      },
+    ]
+    expect(textsOf(blocks)).toEqual(['Bash'])
+    expect(matchBlocks(idx(blocks), 'undefined')).toEqual([])
+  })
+
+  it('skips edit ops that replace text with itself', () => {
+    // a self-replacing op paints no fragment diff
+    const blocks: DerivedBlock[] = [
+      {
+        kind: 'assistant',
+        id: 'a1',
+        thinking: [],
+        parts: [
+          {
+            kind: 'call',
+            call: {
+              id: 'call_1',
+              name: 'edit',
+              input: {
+                path: 'main.go',
+                edits: [
+                  { oldText: 'alpha', newText: 'alpha' },
+                  { oldText: 'old', newText: 'new' },
+                ],
+              },
+            },
+          },
+        ],
+      },
+    ]
+    expect(textsOf(blocks)).toEqual(['edit\nmain.go\nold\nnew'])
   })
 })
 
@@ -196,6 +270,39 @@ describe('matching', () => {
     expect(m.snippet.startsWith('…')).toBe(true)
     expect(m.snippet.endsWith('…')).toBe(true)
     expect(m.snippet).not.toContain('\n')
+    expect(m.snippet.slice(m.markAt, m.markEnd)).toBe('needle')
+  })
+
+  it('marks the later of repeated hits flattening pulled together', () => {
+    // the gap's whitespace run collapses, putting the second hit's flattened
+    // offset exactly at the first hit's end, where a re-search would grab the
+    // earlier match
+    const text = 'hello   hello world'
+    const blocks: DerivedBlock[] = [{ kind: 'user', id: 'u1', text, images: [] }]
+    const matches = matchBlocks(idx(blocks), 'hello ')
+    expect(matches).toHaveLength(2)
+    expect(matches[0]).toMatchObject({ at: 0, markAt: 0, markEnd: 6 })
+    expect(matches[1]).toMatchObject({ at: 8, markAt: 6, markEnd: 12 })
+    expect(matches[1].snippet.slice(6, 12)).toBe('hello ')
+  })
+
+  it('keeps a non-empty mark when flattening rewrites the hit', () => {
+    // a pasted query can carry the very whitespace run flattening removes,
+    // leaving the hit impossible to re-locate inside the snippet
+    const text = 'fix  the bug'
+    const blocks: DerivedBlock[] = [{ kind: 'user', id: 'u1', text, images: [] }]
+    const [m] = matchBlocks(idx(blocks), 'fix  the')
+    expect(m.snippet).toBe('fix the bug')
+    expect(m.snippet.slice(m.markAt, m.markEnd)).toBe('fix the')
+  })
+
+  it('marks a hit at the region start without a leading cut', () => {
+    // no leading ellipsis, so the mark needs no shift to land on the hit
+    const text = `needle\n${'y'.repeat(60)}`
+    const blocks: DerivedBlock[] = [{ kind: 'user', id: 'u1', text, images: [] }]
+    const [m] = matchBlocks(idx(blocks), 'needle')
+    expect(m.snippet.startsWith('…')).toBe(false)
+    expect(m.snippet.endsWith('…')).toBe(true)
     expect(m.snippet.slice(m.markAt, m.markEnd)).toBe('needle')
   })
 })

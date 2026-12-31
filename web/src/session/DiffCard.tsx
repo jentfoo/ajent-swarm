@@ -144,6 +144,16 @@ function fileDiffRows(before: string, after: string): DiffLayout {
   return { gw: gutterWidth(before, after), rows }
 }
 
+// diffVisibleText is the text one file diff paints: the path plus its hunks'
+// rows, unchanged lines outside the hunks never render. The transcript find
+// indexes this, so every diff hit lands on text the card can show.
+export function diffVisibleText(path: string, before: string, after: string): string {
+  const { rows } = fileDiffRows(before, after)
+  // the card renders nothing when the sides match, not even the path
+  if (rows.length === 0) return ''
+  return [path, ...rows.map((row) => row.text)].join('\n')
+}
+
 // opDiffRows builds one op's fragment diff, unnumbered: nothing on the wire
 // says where oldText sat in the file, so any counter would read as a file
 // line. A replace_all op leads with a meta row so its breadth stays visible.

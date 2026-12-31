@@ -6,6 +6,7 @@
 // injected context, diff content and system labels.
 import { parseEditInput } from './editInput'
 import { matchSpans } from '../ui/historySearch'
+import { diffVisibleText } from './DiffCard'
 import { prettyInput } from './toolInput'
 import type { DerivedBlock } from '../state/derive'
 import type { DiffView } from '../state/eventApplier'
@@ -49,8 +50,9 @@ export interface TranscriptMatch extends MatchPos {
 const snippetWindow = 48
 
 // buildSearchIndex extracts the searchable regions of one transcript's
-// committed blocks. Anchored diffs join the row they ride beneath; trailing
-// diffs have no row and stay out of the index.
+// committed blocks. Anchored diffs join the row they ride beneath, indexed as
+// the text DiffCard paints; trailing diffs have no row and stay out of the
+// index.
 export function buildSearchIndex(
   blocks: readonly DerivedBlock[],
   anchoredDiffs: ReadonlyMap<string, readonly DiffView[]>,
@@ -60,7 +62,8 @@ export function buildSearchIndex(
     const block = blocks[i]
     const regions = blockRegions(block)
     for (const d of anchoredDiffs.get(block.id) ?? []) {
-      regions.push({ label: 'diff', text: `${d.path}\n${d.before}\n${d.after}` })
+      const text = diffVisibleText(d.path, d.before, d.after)
+      if (text !== '') regions.push({ label: 'diff', text })
     }
     if (regions.length === 0) continue
     out.push({ id: block.id, blockIdx: i, regions })
@@ -89,9 +92,11 @@ function blockRegions(block: DerivedBlock): SearchRegion[] {
           continue
         }
         const { call } = part
+        // a composing call paints its header alone, the card shows no input
+        const input = call.input === undefined ? undefined : toolInputText(call.name, call.input)
         regions.push({
           label: `tool ${call.name}`.trim(),
-          text: `${call.name}\n${toolInputText(call.name, call.input)}`,
+          text: input === undefined ? call.name : `${call.name}\n${input}`,
         })
         if (call.result !== undefined) {
           regions.push({ label: 'tool output', text: call.result.fault ?? call.result.text })
@@ -119,12 +124,15 @@ function blockRegions(block: DerivedBlock): SearchRegion[] {
 }
 
 // toolInputText mirrors what ToolInputView paints: edit calls render their op
-// texts as the card's diff, everything else pretty-printed arguments.
+// texts as the card's diff, everything else pretty-printed arguments. An op
+// replacing text with itself paints no fragment.
 function toolInputText(name: string, input: unknown): string {
   const edit = name === 'edit' ? parseEditInput(input) : undefined
   if (edit === undefined) return prettyInput(input)
-  const ops = edit.ops.map((op) => `${op.oldText}\n${op.newText}`)
-  return `${edit.path}\n${ops.join('\n')}`
+  const ops = edit.ops
+    .filter((op) => op.oldText !== op.newText)
+    .map((op) => `${op.oldText}\n${op.newText}`)
+  return [edit.path, ...ops].join('\n')
 }
 
 // matchBlocks finds every case-insensitive occurrence of the query, ordered
@@ -143,7 +151,7 @@ export function matchBlocks(index: readonly SearchBlock[], query: string): Trans
           region: r,
           at: start,
           label: region.label,
-          ...matchSnippet(region.text, start, end, query),
+          ...matchSnippet(region.text, start, end),
         })
       }
     }
@@ -152,30 +160,28 @@ export function matchBlocks(index: readonly SearchBlock[], query: string): Trans
 }
 
 // matchSnippet flattens the hit's surroundings into one context line and
-// locates the hit inside it, so the surface can emphasize the match without
-// the transcript itself changing.
+// derives the hit's bounds inside it, so the surface can emphasize the match
+// without the transcript itself changing.
 function matchSnippet(
   text: string,
   start: number,
   end: number,
-  query: string,
 ): { snippet: string; markAt: number; markEnd: number } {
   const from = Math.max(0, start - snippetWindow)
   const to = Math.min(text.length, end + snippetWindow)
   const head = from > 0
   const tail = to < text.length
   const body = flatten(text.slice(from, to))
-  // flattening shifts offsets, so the hit is located again inside the line;
-  // the occurrence covering the expected position wins, falling back to the
-  // first when flattening changed the bytes the query matched through
-  const spans = matchSpans(body, query)
-  const expect = flatten(text.slice(from, start)).length
-  const span = spans.find(([s, e]) => s <= expect && e >= expect) ?? spans[0]
+  // flattening shifts offsets, so the mark comes from flattened slices rather
+  // than a re-search: re-searching can land on an earlier repeated occurrence
+  // or vanish when flattening changed the bytes the query matched through
+  const markEnd = flatten(text.slice(from, end)).length
+  const markAt = markEnd - flatten(text.slice(start, end)).length
   const shift = head ? 1 : 0
   return {
     snippet: `${head ? '…' : ''}${body}${tail ? '…' : ''}`,
-    markAt: span === undefined ? 0 : span[0] + shift,
-    markEnd: span === undefined ? 0 : span[1] + shift,
+    markAt: markAt + shift,
+    markEnd: markEnd + shift,
   }
 }
 

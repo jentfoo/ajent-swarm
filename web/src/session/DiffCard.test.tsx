@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
-import { DiffCard, EditOpDiff, gutterWidth, intralineSpans } from './DiffCard'
+import { DiffCard, diffVisibleText, EditOpDiff, gutterWidth, intralineSpans } from './DiffCard'
 import type { EditOp } from './editInput'
 
 // Marker-prefixed content (frontmatter fences, "--foo") is legitimate body
@@ -238,6 +238,18 @@ describe('DiffCard collapse', () => {
     render(<EditOpDiff op={op({ oldText: lines(30), newText: '' })} />)
     expect(allRows()).toHaveLength(30)
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+})
+
+describe('diffVisibleText', () => {
+  it('carries the path and the painted hunk rows', () => {
+    expect(diffVisibleText('f.go', 'one\ntwo\n', 'one\nTWO\n')).toBe(
+      'f.go\n@@ -1,2 +1,2 @@\none\ntwo\nTWO',
+    )
+  })
+
+  it('stays empty when the sides match, like the card', () => {
+    expect(diffVisibleText('f.go', 'same\n', 'same\n')).toBe('')
   })
 })
 

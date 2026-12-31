@@ -1204,6 +1204,257 @@ func TestChainFailedTurn(t *testing.T) {
 	})
 }
 
+func TestChainQueueDrop(t *testing.T) {
+	t.Parallel()
+	t.Run("drop_fails_final_wait", func(t *testing.T) {
+		t.Parallel()
+		m, parent, home := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, home, "01CHILDSESSION00000B")
+
+		// the final submit queues like a real accept, and never commits
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			parent.Broadcast(ctl.EventQueued, ctl.QueuedData{
+				Rows: []ctl.QueueRow{{ID: p.PendingID, Text: p.Line}}})
+		})
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{FinalPrompt: "summarize", ChildPrompt: "continue"})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainFinal)
+
+		// the queued prompt is cleared by hand: the announcement resolves the
+		// wait instead of leaving it outlive its submit on a live parent
+		parent.Broadcast(ctl.EventQueueDropped, ctl.QueueDroppedData{
+			Rows: []ctl.QueueRow{{ID: chainFinalPendingID(ch.ID, 1)}}, Cause: "interrupt"})
+		landed := waitChainState(t, m, ch.ID, ChainFailed)
+		assert.Equal(t, "final prompt dropped (interrupt)", landed.Reason)
+		assert.Empty(t, childSubmits(child))
+	})
+
+	t.Run("drop_fails_waiting_submit", func(t *testing.T) {
+		t.Parallel()
+		m, parent, home := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, home, "01CHILDSESSION00000B")
+
+		// the submit reply can lose the race to the drop event: the registry
+		// resolves the row on a waiting run too, not only a final one
+		parent.Broadcast(ctl.EventTurnStart, nil)
+		waitForRunning(t, m, parent, true)
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{FinalPrompt: "summarize", ChildPrompt: "continue"})
+		require.NoError(t, err)
+		require.Never(t, func() bool { return chainStateOf(t, m, ch.ID) != ChainWaiting },
+			3*chainWindow, chainTickEvery)
+
+		m.chainQueueDropped(parent.SessionID(),
+			[]ctl.QueueRow{{ID: chainFinalPendingID(ch.ID, 1)}}, "interrupt")
+		landed := waitChainState(t, m, ch.ID, ChainFailed)
+		assert.Equal(t, "final prompt dropped (interrupt)", landed.Reason)
+	})
+
+	t.Run("unrelated_row_ignored", func(t *testing.T) {
+		t.Parallel()
+		m, parent, home := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, home, "01CHILDSESSION00000B")
+
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			parent.Broadcast(ctl.EventQueued, ctl.QueuedData{Rows: []ctl.QueueRow{
+				{ID: p.PendingID, Text: p.Line}, {ID: "q9", Text: "human prompt"}}})
+		})
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{FinalPrompt: "summarize", ChildPrompt: "continue"})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainFinal)
+
+		// a drop naming another row says nothing about the chain's own
+		parent.Broadcast(ctl.EventQueueDropped, ctl.QueueDroppedData{
+			Rows: []ctl.QueueRow{{ID: "q9"}}, Cause: "recalled"})
+		require.Never(t, func() bool { return chainStateOf(t, m, ch.ID) != ChainFinal },
+			3*chainWindow, chainTickEvery)
+	})
+
+	t.Run("bare_chain_ignored", func(t *testing.T) {
+		t.Parallel()
+		m, parent, home := newChainFleet(t)
+		parent.Broadcast(ctl.EventTurnStart, nil) // hold the bare chain in waiting
+		waitForRunning(t, m, parent, true)
+		child := chainStub(t, m, home, "01CHILDSESSION00000B")
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{ChildPrompt: "continue"})
+		require.NoError(t, err)
+		require.Never(t, func() bool { return chainStateOf(t, m, ch.ID) != ChainWaiting },
+			3*chainWindow, chainTickEvery)
+
+		// a bare chain submits no final prompt, so no queue row answers to it
+		m.chainQueueDropped(parent.SessionID(),
+			[]ctl.QueueRow{{ID: chainFinalPendingID(ch.ID, 1)}}, "interrupt")
+		require.Never(t, func() bool { return chainStateOf(t, m, ch.ID) != ChainWaiting },
+			3*chainWindow, chainTickEvery)
+	})
+
+	t.Run("drop_breaks_the_tail", func(t *testing.T) {
+		t.Parallel()
+		m, parent, home := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		mid := chainStub(t, m, home, "01CHILDSESSION00000B")
+		third := chainStub(t, m, home, "01THIRDSESSION000000C")
+
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			parent.Broadcast(ctl.EventQueued, ctl.QueuedData{
+				Rows: []ctl.QueueRow{{ID: p.PendingID, Text: p.Line}}})
+		})
+
+		first, err := m.CreateChain(t.Context(), parent.SessionID(), mid.SessionID(),
+			ChainParams{FinalPrompt: "summarize", ChildPrompt: "continue"})
+		require.NoError(t, err)
+		second, err := m.CreateChain(t.Context(), mid.SessionID(), third.SessionID(),
+			ChainParams{ChildPrompt: "pick it up"})
+		require.NoError(t, err)
+		waitChainState(t, m, first.ID, ChainFinal)
+
+		parent.Broadcast(ctl.EventQueueDropped, ctl.QueueDroppedData{
+			Rows: []ctl.QueueRow{{ID: chainFinalPendingID(first.ID, 1)}}, Cause: "rewind"})
+		landed := waitChainState(t, m, first.ID, ChainFailed)
+		tail := waitChainState(t, m, second.ID, ChainFailed)
+		assert.Equal(t, "final prompt dropped (rewind)", landed.Reason)
+		assert.Equal(t, "upstream final prompt dropped (rewind)", tail.Reason)
+		assert.Empty(t, childSubmits(mid))
+		assert.Empty(t, childSubmits(third))
+	})
+}
+
+func TestChainFinalRowLost(t *testing.T) {
+	t.Parallel()
+	t.Run("lost_row_rewinds_and_reruns", func(t *testing.T) {
+		t.Parallel()
+		m, parent, home := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, home, "01CHILDSESSION00000B")
+
+		var calls int
+		var pendings []string
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			calls++
+			pendings = append(pendings, p.PendingID)
+			parent.Broadcast(ctl.EventQueued, ctl.QueuedData{
+				Rows: []ctl.QueueRow{{ID: p.PendingID, Text: p.Line}}})
+			if calls == 1 {
+				return // the row queues, then the connection re-anchors without it
+			}
+			parent.Broadcast(ctl.EventTurnStart, nil)
+			parent.Broadcast(ctl.EventQueued, ctl.QueuedData{}) // the turn takes the row
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: "01U2", ParentID: "01A1", Type: string(session.TypeMessage),
+				TS: 101, Data: mustJSON(session.MessageData{
+					Message:  llm.Text(llm.RoleUser, p.Line),
+					QueueIDs: []string{p.PendingID}}),
+			}})
+			parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+				ID: "01A2", ParentID: "01U2", Type: string(session.TypeMessage),
+				TS: 102, Data: mustJSON(session.MessageData{
+					Message: llm.Text(llm.RoleAssistant, "second answer")}),
+			}})
+			parent.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		})
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{FinalPrompt: "summarize", ChildPrompt: "continue"})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainFinal)
+		require.Eventually(t, func() bool { // the row sits queued in the live view
+			for _, s := range m.Sessions() {
+				if s.SessionID == parent.SessionID() {
+					return s.Queued == 1
+				}
+			}
+			return false
+		}, 2*time.Second, testPoll)
+		require.Len(t, pendings, 1)
+
+		// the queue re-anchors empty: the row left without a commit and no
+		// turn runs, so the prompt runs again on a fresh attempt id
+		parent.Broadcast(ctl.EventQueued, ctl.QueuedData{})
+		waitChainState(t, m, ch.ID, ChainDone)
+
+		require.Len(t, pendings, 2)
+		assert.Equal(t, chainFinalPendingID(ch.ID, 1), pendings[0])
+		assert.Equal(t, chainFinalPendingID(ch.ID, 2), pendings[1])
+		require.Len(t, childSubmits(child), 1)
+		assert.Contains(t, childSubmits(child)[0], "second answer")
+	})
+
+	t.Run("queued_row_keeps_waiting", func(t *testing.T) {
+		t.Parallel()
+		m, parent, home := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, home, "01CHILDSESSION00000B")
+
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			parent.Broadcast(ctl.EventQueued, ctl.QueuedData{
+				Rows: []ctl.QueueRow{{ID: p.PendingID, Text: p.Line}}})
+		})
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{FinalPrompt: "summarize", ChildPrompt: "continue"})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainFinal)
+
+		// the row still sits queued: the commit is merely in flight
+		require.Never(t, func() bool { return chainStateOf(t, m, ch.ID) != ChainFinal },
+			5*chainWindow, chainTickEvery)
+		assert.Empty(t, childSubmits(child))
+	})
+
+	t.Run("running_turn_keeps_waiting", func(t *testing.T) {
+		t.Parallel()
+		m, parent, home := newChainFleet(t,
+			prompt(t, "01U1", "", "first question"),
+			assistantEntry(t, "01A1", "01U1", "recorded answer"))
+		child := chainStub(t, m, home, "01CHILDSESSION00000B")
+
+		// the row was taken for a turn that has not committed yet
+		parent.OnSubmit(func(p ctl.SubmitParams) {
+			parent.Broadcast(ctl.EventTurnStart, nil)
+		})
+
+		ch, err := m.CreateChain(t.Context(), parent.SessionID(), child.SessionID(),
+			ChainParams{FinalPrompt: "summarize", ChildPrompt: "continue"})
+		require.NoError(t, err)
+		waitChainState(t, m, ch.ID, ChainFinal)
+
+		// a live turn may still earn the commit: the loss needs a quiet parent
+		require.Never(t, func() bool { return chainStateOf(t, m, ch.ID) != ChainFinal },
+			5*chainWindow, chainTickEvery)
+
+		parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+			ID: "01U2", ParentID: "01A1", Type: string(session.TypeMessage),
+			TS: 101, Data: mustJSON(session.MessageData{
+				Message:  llm.Text(llm.RoleUser, "summarize"),
+				QueueIDs: []string{chainFinalPendingID(ch.ID, 1)}}),
+		}})
+		parent.Broadcast(ctl.EventEntryAppend, ctl.EntryData{Entry: ctl.Entry{
+			ID: "01A2", ParentID: "01U2", Type: string(session.TypeMessage),
+			TS: 102, Data: mustJSON(session.MessageData{
+				Message: llm.Text(llm.RoleAssistant, "late answer")}),
+		}})
+		parent.Broadcast(ctl.EventTurnEnd, ctl.TurnEndData{Stop: "end_turn"})
+		waitChainState(t, m, ch.ID, ChainDone)
+		require.Len(t, childSubmits(child), 1)
+		assert.Contains(t, childSubmits(child)[0], "late answer")
+	})
+}
+
 // TestChainSequence pins the ordering contract across stacked links: a link
 // fires only after the link behind it delivered, and a link that dies without
 // delivering breaks the tail instead of letting it read the shared session as

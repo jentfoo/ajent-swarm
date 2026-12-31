@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-analyze/bulk"
 	"github.com/jentfoo/ajent-swarm/pkg/bounded"
 	"github.com/jentfoo/ajent/pkg/ctl"
 	"github.com/jentfoo/ajent/pkg/llm"
@@ -139,6 +140,7 @@ type chainRun struct {
 	refusedAt  int64  // unix ms the last retryable refusal landed
 	restoredAt int64  // unix ms the pump re-armed after a restart, 0 live
 	held       bool   // no pump while an endpoint awaits recovery, cancel and done stay inert
+	rowMiss    bool   // the final row read gone from a quiet parent on the last tick
 	cancel     context.CancelFunc
 	done       chan struct{} // closed when the pump goroutine exits
 }
@@ -1264,6 +1266,7 @@ func (m *Manager) chainFinalSubmitted(snap *chainSnap, at int64) {
 		run.ch.FinalAt = at
 		run.ch.State = ChainFinal
 		run.ch.UpdatedAt = at
+		run.rowMiss = false // the fresh row starts its own loss count
 		m.persistChainLocked(run.ch)
 	}
 	m.mu.Unlock()
@@ -1339,13 +1342,15 @@ func rewindFinalLocked(run *chainRun, reason string) {
 	run.ch.FinalAttempt = max(run.ch.FinalAttempt, 1) + 1
 	run.ch.Composed, run.ch.Reason = "", reason
 	run.composed, run.prepared = "", ""
+	run.rowMiss = false
 }
 
 // chainFinalWait binds the final submit to its committed entry, then waits
 // for the parent to finish that turn. Correlation runs by queue id until the
 // entry binds, then the persisted mark carries the binding across restarts,
 // so a turn that ended while the service was down still rebinds and hands
-// off its own answer without re-searching.
+// off its own answer without re-searching. A queued row the parent's live
+// view already lost rewinds the chain so the prompt runs again.
 func (m *Manager) chainFinalWait(ctx context.Context, snap *chainSnap) bool {
 	ch := &snap.ch
 	if ch.Mark == "" {
@@ -1358,6 +1363,12 @@ func (m *Manager) chainFinalWait(ctx context.Context, snap *chainSnap) bool {
 				// the submit never landed and can never run now
 				m.chainFail(snap, "parent exited")
 				return false
+			}
+			// the row can also leave the queue without a commit: a drop whose
+			// announcement a disconnect lost, or a queue that died with the
+			// session. The parent's liveness alone proves nothing here.
+			if m.chainSubmitLost(ctx, snap) {
+				m.chainResetFinal(snap, "final submit lost before its turn, prompt runs again")
 			}
 			return true // the commit is still in flight
 		}
@@ -1388,6 +1399,85 @@ func (m *Manager) chainFinalWait(ctx context.Context, snap *chainSnap) bool {
 	}
 	m.chainSetState(snap, ChainHandoff, "")
 	return true
+}
+
+// chainSubmitLost reports whether the parent's live view already lost the
+// final submit's queued row while no turn runs: a row the queue no longer
+// holds and no turn carries can never commit the entry the wait binds to.
+// Two straight reads must agree, so the gap between a taken row and its
+// turn's own events never reads as a loss. The drop announcement resolves
+// the connected case with its cause first; this catches the ones a
+// disconnect never delivered.
+func (m *Manager) chainSubmitLost(ctx context.Context, snap *chainSnap) bool {
+	st, err := m.Snapshot(ctx, snap.ch.ParentID)
+	if err != nil {
+		return false // no live facts, the wait stands
+	}
+	pending := chainFinalPendingID(snap.ch.ID, snap.ch.FinalAttempt)
+	queued := slices.ContainsFunc(st.QueuedRows, func(row ctl.QueueRow) bool {
+		return row.ID == pending
+	})
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run := m.chains[snap.ch.ID]
+	if run == nil || !chainLive(run.ch.State) {
+		return false // the chain landed while this read ran
+	}
+	if queued || st.Running || st.Spinning {
+		run.rowMiss = false
+		return false
+	}
+	if run.rowMiss {
+		return true
+	}
+	run.rowMiss = true
+	return false
+}
+
+// chainDropped hands one queue drop announcement to the chain registry: a
+// final row the queue lost resolves instead of vanishing. Runs on the
+// dropping session's actor goroutine.
+func (a *sessionActor) chainDropped(ev ctl.Event) {
+	if ev.Name != ctl.EventQueueDropped {
+		return
+	}
+	var d ctl.QueueDroppedData
+	if err := ev.Decode(&d); err != nil || len(d.Rows) == 0 {
+		return
+	}
+	a.mgr.chainQueueDropped(a.key.sessionID, d.Rows, d.Cause)
+}
+
+// chainQueueDropped resolves the final waits a queue drop emptied: upstream
+// announces the rows a removal cleared so their pending rows resolve instead
+// of vanishing, and a dropped final prompt can never commit the entry its
+// wait binds to. The waiting state joins the match because the submit reply
+// can lose the race to the drop event. A drop is a removal by hand, so the
+// chain fails instead of re-running the prompt against it.
+func (m *Manager) chainQueueDropped(parentID string, rows []ctl.QueueRow, cause string) {
+	dropped := bulk.SliceToSetBy(func(row ctl.QueueRow) string { return row.ID }, rows)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, run := range m.chains {
+		ch := &run.ch
+		if ch.ParentID != parentID || ch.Mark != "" || ch.FinalPrompt == "" ||
+			(ch.State != ChainWaiting && ch.State != ChainFinal) {
+			continue
+		}
+		if _, hit := dropped[chainFinalPendingID(ch.ID, ch.FinalAttempt)]; !hit {
+			continue
+		}
+		m.landChainLocked(run, ChainFailed, chainDropReason(cause))
+	}
+}
+
+// chainDropReason names why a dropped final submit fails its chain, the
+// cause upstream gave the removal when one rode.
+func chainDropReason(cause string) string {
+	if cause == "" {
+		return "final prompt dropped from the queue"
+	}
+	return "final prompt dropped (" + digestText(cause) + ")"
 }
 
 // chainHandoff collects the final prompt's answer and composes the child's

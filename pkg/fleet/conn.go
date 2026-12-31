@@ -583,6 +583,7 @@ func (a *sessionActor) applyEvent(ev ctl.Event) {
 		a.mgr.maybeNameSession(a)
 	}
 	a.recallObserve(ev) // a tracked submit's row resolves or withholds here
+	a.chainDropped(ev)  // a chain's final row resolves instead of vanishing
 }
 
 // attachSub registers one subscriber with the current state: init first, then

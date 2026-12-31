@@ -446,16 +446,15 @@ func (v *view) appendEntry(e ctl.Entry) {
 	v.head = e.ID
 }
 
-// trimEntries drops the oldest entries once retention bounds overflow.
+// trimEntries drops the oldest entries once retention bounds overflow. The
+// newest entry always survives: one entry over the whole byte budget would
+// otherwise remove itself and dangle the head that just moved to it.
 func (v *view) trimEntries() {
-	for len(v.entries) > maxRetainedEntries || v.entryBytes > maxRetainedBytes {
+	for len(v.entries) > 1 && (len(v.entries) > maxRetainedEntries || v.entryBytes > maxRetainedBytes) {
 		oldest := v.entries[0]
 		v.entries = v.entries[1:]
 		delete(v.seen, oldest.e.ID)
 		v.entryBytes -= oldest.size
-	}
-	if len(v.entries) == 0 {
-		v.entries = nil
 	}
 }
 

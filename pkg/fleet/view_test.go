@@ -3,6 +3,7 @@ package fleet
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -457,5 +458,84 @@ func TestViewHadActivity(t *testing.T) {
 		v := emptyView()
 		v.apply(seqEvent(ctl.EventSessionRenamed, 11, ctl.SessionRenamedData{Name: "daily"}))
 		assert.True(t, v.hadActivity())
+	})
+}
+
+func TestViewRetention(t *testing.T) {
+	t.Parallel()
+
+	// one payload over the whole byte budget, the worst case a single append
+	// can hand retention
+	oversized := json.RawMessage(make([]byte, maxRetainedBytes+1))
+
+	// the invariant retention must hold: the head names an entry the view
+	// still holds, so init and paging can always find it
+	headIsRetained := func(v *view) bool {
+		return slices.ContainsFunc(v.entries, func(rec entryRecord) bool { return rec.e.ID == v.head })
+	}
+
+	t.Run("oversized_entry_stays_retained", func(t *testing.T) {
+		v := emptyView()
+		v.appendEntry(ctl.Entry{ID: "small"})
+		v.appendEntry(ctl.Entry{ID: "huge", Type: string(session.TypeMessage), Data: oversized})
+
+		require.Len(t, v.entries, 1) // the older entry paid for the overflow
+		assert.Equal(t, "huge", v.entries[0].e.ID)
+		assert.Equal(t, "huge", v.head)
+		assert.True(t, headIsRetained(v))
+
+		entries, cursor := v.initTail() // the transcript never reads as empty
+		require.Len(t, entries, 1)
+		assert.Equal(t, "huge", entries[0].ID)
+		assert.Empty(t, cursor)
+
+		page, pageCursor := v.pageEntries("", pageDefault)
+		require.Len(t, page, 1)
+		assert.Empty(t, pageCursor)
+		page, pageCursor = v.pageEntries("huge", pageDefault) // nothing older than the tip
+		assert.Empty(t, page)
+		assert.Empty(t, pageCursor)
+	})
+
+	t.Run("backfill_keeps_oversized_tip", func(t *testing.T) {
+		// the rebuild must land in the same coherent shape the live append left
+		v := buildView(ctl.State{Head: "huge"}, []session.Entry{
+			{ID: "small", Type: session.TypeMessage},
+			{ID: "huge", ParentID: "small", Type: session.TypeMessage, Data: oversized},
+		}, 10)
+		require.Len(t, v.entries, 1)
+		assert.Equal(t, "huge", v.entries[0].e.ID)
+		assert.Equal(t, "huge", v.head)
+		assert.True(t, headIsRetained(v))
+
+		entries, _ := v.initTail()
+		require.Len(t, entries, 1)
+		assert.Equal(t, "huge", entries[0].ID)
+	})
+
+	t.Run("oversized_entry_trims_away_later", func(t *testing.T) {
+		v := emptyView()
+		v.appendEntry(ctl.Entry{ID: "huge", Data: oversized})
+		v.appendEntry(ctl.Entry{ID: "next"})
+
+		require.Len(t, v.entries, 1) // retention recovers once newer work lands
+		assert.Equal(t, "next", v.entries[0].e.ID)
+		assert.Equal(t, "next", v.head)
+		assert.LessOrEqual(t, v.entryBytes, maxRetainedBytes)
+
+		v.appendEntry(ctl.Entry{ID: "huge", Data: oversized}) // a trimmed id may return
+		require.Len(t, v.entries, 1)
+		assert.Equal(t, "huge", v.entries[0].e.ID)
+		assert.True(t, headIsRetained(v))
+	})
+
+	t.Run("count_bound_still_trims", func(t *testing.T) {
+		v := emptyView()
+		for i := range maxRetainedEntries + 1 {
+			v.appendEntry(ctl.Entry{ID: fmt.Sprintf("e%05d", i)})
+		}
+		assert.Len(t, v.entries, maxRetainedEntries)
+		assert.Equal(t, fmt.Sprintf("e%05d", maxRetainedEntries), v.head)
+		assert.True(t, headIsRetained(v))
 	})
 }

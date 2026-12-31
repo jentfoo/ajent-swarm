@@ -41,10 +41,12 @@ function DraftProbe() {
 describe('QueueDialog', () => {
   const bodies: { url: string; method: string; body?: string }[] = []
   let chainFails = 0
+  let launchPends = false
 
   beforeEach(() => {
     bodies.length = 0
     chainFails = 0
+    launchPends = false
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -60,11 +62,19 @@ describe('QueueDialog', () => {
           return Response.json([
             { sessionId: PARENT, name: 'left', state: 'online', workspace: WORKSPACE },
           ])
-        if (path === '/api/sessions' && method === 'POST')
+        if (path === '/api/sessions' && method === 'POST') {
+          if (launchPends) {
+            // the 202 shape: process facts ride the result, the id does not
+            return Response.json(
+              { pid: 4242, workspace: WORKSPACE, pending: true },
+              { status: 202 },
+            )
+          }
           return Response.json(
             { sessionId: CHILD, pid: 4242, workspace: WORKSPACE, logPath: '/log' },
             { status: 201 },
           )
+        }
         if (path === `/api/sessions/${PARENT}/entries`) {
           const entry = {
             id: '01A',
@@ -308,6 +318,23 @@ describe('QueueDialog', () => {
     })
     const creates = bodies.filter((b) => b.url.endsWith('/chain'))
     expect(creates.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('explains a still-starting follow-up without chaining', async () => {
+    const user = userEvent.setup()
+    launchPends = true
+    renderDialog()
+    await open()
+
+    await user.type(screen.getByLabelText(/Session start prompt/), 'pick it up')
+    await user.click(screen.getByRole('button', { name: 'Chain new session' }))
+    await waitFor(() => {
+      expect(screen.getByText(/Still starting/)).toBeTruthy()
+    })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    // nothing can chain against a launch that has no session id yet
+    expect(bodies.some((b) => b.url.endsWith('/chain'))).toBe(false)
+    expect(bodies.some((b) => b.url.endsWith('/title'))).toBe(false)
   })
 
   it('surfaces a refusal after the retries run out', async () => {

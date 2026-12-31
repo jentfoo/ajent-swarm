@@ -219,4 +219,27 @@ describe('useLaunchForm', () => {
       window.removeEventListener('launched', onLaunched)
     }
   })
+
+  it('surfaces a still-starting launch without a session to open', async () => {
+    const user = userEvent.setup()
+    // the 202 shape: process facts ride the result, the session id does not
+    stubFetch(() => Response.json({ pid: 42, workspace: '/w', pending: true }, { status: 202 }))
+    const launched: string[] = []
+    const onLaunched = (ev: Event) => launched.push((ev as CustomEvent<string>).detail)
+    window.addEventListener('launched', onLaunched)
+    renderProbe(<FormProbe target={{ mode: 'new' }} />)
+
+    try {
+      await user.selectOptions(screen.getByLabelText('workspace'), '/w')
+      await user.click(screen.getByRole('button', { name: 'launch' }))
+
+      await vi.waitFor(() =>
+        expect(screen.getByTestId('error')).toHaveTextContent(/Still starting/),
+      )
+      expect(screen.getByTestId('busy')).toHaveTextContent('false')
+      expect(launched).toEqual([])
+    } finally {
+      window.removeEventListener('launched', onLaunched)
+    }
+  })
 })

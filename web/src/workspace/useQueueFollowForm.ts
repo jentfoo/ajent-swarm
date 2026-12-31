@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import { ApiError } from '../api/client'
-import { describeError } from '../api/errors'
+import { describeError, launchPendingCopy } from '../api/errors'
 import { fleet, sessions as sessionAPI } from '../api/endpoints'
 import { childEnded } from '../api/types'
 import { useLaunchFacts } from '../hooks/useLaunchFacts'
@@ -153,6 +153,14 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
         // exist for the moment before the link moves it
         autoGroup: false,
       })
+      // a still-starting child carries no session id, so no title or chain
+      // can land on it: it keeps running and joins the roster on bind
+      if (res.pending) {
+        setError(
+          `${launchPendingCopy} No chain was created. Find it in the roster to chain or stop it.`,
+        )
+        return
+      }
       launched = res.sessionId
       // the stored title wins over the auto-namer, so a name typed here labels
       // the idle child from the moment it joins the roster

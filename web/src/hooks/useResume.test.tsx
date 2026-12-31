@@ -148,6 +148,35 @@ describe('useResume', () => {
     expect(screen.getByTestId('path')).toHaveTextContent('/')
   })
 
+  it('explains a still-starting launch and stays put', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const path = String(url)
+        // the hook reads auth for home, folding $HOME out of toast paths
+        if (path === '/api/me') {
+          return Response.json({ username: 'you', via: 'cookie', home: '/home/you' })
+        }
+        if (path === '/api/saved-sessions') return Response.json([])
+        if (path === '/api/sessions' && init?.method === 'POST') {
+          launches.push(JSON.parse(String(init.body)))
+          // the 202 shape: process facts ride the result, the id does not
+          return Response.json({ pid: 7, workspace: '/w', pending: true }, { status: 202 })
+        }
+        throw new Error(`unexpected fetch ${path}`)
+      }),
+    )
+
+    const user = userEvent.setup()
+    renderHarness()
+
+    await user.click(screen.getByRole('button', { name: 'resume' }))
+
+    expect(await screen.findByTestId('error')).toHaveTextContent(/Still starting/)
+    expect(screen.getByTestId('path')).toHaveTextContent('/')
+    expect(screen.getByTestId('resuming')).toHaveTextContent('')
+  })
+
   it('drops overlapping clicks while one resume is in flight', async () => {
     let release: (() => void) | null = null
     vi.stubGlobal(

@@ -84,8 +84,8 @@ const launchFinalizeWait = 10 * time.Minute
 // hands it to the manager for dialing. Nothing after the spawn depends on
 // ctx: bookkeeping always completes, so a child never launches half-known. A
 // child still replaying its transcript at the deadline answers
-// ErrLaunchPending with the pid set, and a detached finalizer binds it once
-// it serves.
+// ErrLaunchPending with the pending result's pid and workspace, and a
+// detached finalizer binds it once it serves.
 func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, error) {
 	if !spawnSupported() {
 		return LaunchResult{}, errNoSpawn
@@ -126,7 +126,7 @@ func (m *Manager) Launch(ctx context.Context, req LaunchRequest) (LaunchResult, 
 			// the row binds once the socket shows, so stop and the listing keep
 			// working for a child that outlived the launch window
 			go m.finishLaunchWhenServing(m.ctx, cp) //nolint:contextcheck // bound to the manager lifecycle, like reapChild
-			return LaunchResult{PID: cp.rec.PID, Workspace: cp.rec.Workspace},
+			return LaunchResult{PID: cp.rec.PID, Workspace: cp.rec.Workspace, Pending: true},
 				fmt.Errorf("launch in %s: %w", norm.Workspace, err)
 		}
 		return LaunchResult{}, fmt.Errorf("launch in %s: %w", norm.Workspace, err)

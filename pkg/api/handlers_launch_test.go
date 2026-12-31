@@ -2,11 +2,15 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,9 +26,11 @@ import (
 	"github.com/jentfoo/ajent/pkg/session"
 )
 
-// newLaunchAPI serves the launch endpoints over a temp ajent home,
-// returning the server, an authenticated client and the home for fixtures.
-func newLaunchAPI(t *testing.T) (*httptest.Server, *http.Client, string) {
+// newLaunchAPI serves the launch endpoints over a temp ajent home, returning
+// the server, an authenticated client and the home for fixtures. Each tune
+// hook completes the fleet options before the manager starts: the stub-child
+// cases wire their launch harness through it.
+func newLaunchAPI(t *testing.T, tune ...func(*fleet.Options, string)) (*httptest.Server, *http.Client, string) {
 	t.Helper()
 	home := testutil.IsolateHome(t)
 
@@ -36,12 +42,16 @@ func newLaunchAPI(t *testing.T) (*httptest.Server, *http.Client, string) {
 	require.NoError(t, err)
 	require.NoError(t, svc.EnsureUser(t.Context(), "jent"))
 
-	mgr := fleet.New(fleet.Options{
+	opts := fleet.Options{
 		Log:          testLogger(),
 		PollInterval: 10 * time.Millisecond,
 		Discover:     func() ([]ctl.Instance, error) { return nil, nil },
 		Store:        apiStore{st: st},
-	})
+	}
+	for _, fn := range tune {
+		fn(&opts, home)
+	}
+	mgr := fleet.New(opts)
 	mgr.Start(t.Context())
 	t.Cleanup(mgr.Stop)
 
@@ -59,6 +69,83 @@ type savedFixture struct {
 	namedID  string
 	plainID  string
 	rewindID string
+}
+
+// stubLaunchScript stands in for the ajent binary. It sources its per-launch
+// config from beside itself: serve mode publishes the registry record at
+// once, any other mode keeps running without ever serving.
+const stubLaunchScript = `#!/bin/sh
+. '%s'
+if [ "$STUB_MODE" = "serve" ]; then
+  printf '{"sessionID":"%%s","socket":"%%s","pid":%%d,"token":"stubtok","startedAt":1}' \
+    "$STUB_SESSION" "$STUB_SOCKET" "$$" > "$STUB_RECORD"
+fi
+exec sleep 300
+`
+
+// stubLaunchRecord names the registry record the stub's serve mode publishes,
+// the file the harness discovery reads.
+func stubLaunchRecord(home string) string {
+	return filepath.Join(home, "control", "stub.json")
+}
+
+// writeStubEnv writes the stub's per-launch config beside its binary, the
+// file the script sources at exec.
+func writeStubEnv(t *testing.T, home string, kv map[string]string) {
+	t.Helper()
+	var buf strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(kv)) {
+		buf.WriteString(k + "='" + kv[k] + "'\n")
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(home, "bin", "stub-env.sh"), []byte(buf.String()), 0o600))
+}
+
+// launchWorkspaceDir lays down the workspace directory every launch validates.
+func launchWorkspaceDir(t *testing.T, home string) string {
+	t.Helper()
+	ws := filepath.Join(home, "workspace")
+	require.NoError(t, os.MkdirAll(ws, 0o700))
+	return ws
+}
+
+// launchStubTune wires the stub ajent binary into the fleet options: launches
+// spawn real children whose registry record the discovery reads. wait is the
+// spawn-to-socket deadline, short to pend a quiet child out, generous so a
+// serving one lands within it even on a loaded runner.
+func launchStubTune(t *testing.T, wait time.Duration) func(*fleet.Options, string) {
+	t.Helper()
+	return func(o *fleet.Options, home string) {
+		record := stubLaunchRecord(home)
+		require.NoError(t, os.MkdirAll(filepath.Dir(record), 0o700))
+		o.Discover = func() ([]ctl.Instance, error) {
+			raw, err := os.ReadFile(record)
+			if err != nil {
+				return nil, nil // the stub has not served yet
+			}
+			var inst ctl.Instance
+			if err := json.Unmarshal(raw, &inst); err != nil {
+				return nil, nil
+			}
+			return []ctl.Instance{inst}, nil
+		}
+
+		// the rename keeps an exec racing the write off a torn file and off the
+		// overlayfs copy-up ETXTBSY (golang/go#22487)
+		bin := filepath.Join(home, "bin", "stub-ajent")
+		cfg := filepath.Join(home, "bin", "stub-env.sh")
+		require.NoError(t, os.MkdirAll(filepath.Dir(bin), 0o700))
+		require.NoError(t, os.WriteFile(bin+".new", []byte(fmt.Sprintf(stubLaunchScript, cfg)), 0o755))
+		require.NoError(t, os.Rename(bin+".new", bin))
+		// an exec racing this close can read the inode's write count as still held
+		// (kernel fput runs via task_work, golang/go#22487): settle before launches
+		time.Sleep(50 * time.Millisecond)
+
+		o.AjentBin = bin
+		o.ChildrenDir = filepath.Join(home, "children")
+		o.KillOnExit = true // the stubbed children sleep, so Stop takes them down
+		o.LaunchWait = wait
+		o.AwaitPoll = 5 * time.Millisecond
+	}
 }
 
 // writeSavedFixtures lays down three transcripts: a named one holding an
@@ -251,6 +338,61 @@ func TestLaunchHandlers(t *testing.T) {
 			code, _ := callJSON[struct{}](t, client, server.URL,
 				http.MethodPost, "/api/sessions/01NOPE/stop", nil)
 			assert.Equal(t, http.StatusNotFound, code)
+		})
+	})
+
+	t.Run("launch_pending_responses", func(t *testing.T) {
+		t.Run("still_starting_is_202", func(t *testing.T) {
+			server, client, home := newLaunchAPI(t, launchStubTune(t, 250*time.Millisecond))
+			ws := launchWorkspaceDir(t, home)
+			// the stub keeps running without ever serving, so the launch
+			// window closes on a live child
+			writeStubEnv(t, home, map[string]string{"STUB_MODE": "quiet"})
+
+			code, res := callJSON[fleet.LaunchResult](t, client, server.URL,
+				http.MethodPost, "/api/sessions", fleet.LaunchRequest{Workspace: ws})
+			require.Equal(t, http.StatusAccepted, code)
+			assert.True(t, res.Pending) // still-starting reads as its own state, never a failure
+			assert.Positive(t, res.PID) // the facts a client follows the child by
+			assert.Equal(t, ws, res.Workspace)
+			assert.Empty(t, res.SessionID)
+		})
+
+		t.Run("served_launch_is_200", func(t *testing.T) {
+			server, client, home := newLaunchAPI(t, launchStubTune(t, 5*time.Second))
+			ws := launchWorkspaceDir(t, home)
+			sid := "01STUBSERVE00000001"
+			writeStubEnv(t, home, map[string]string{
+				"STUB_MODE":    "serve",
+				"STUB_SESSION": sid,
+				"STUB_SOCKET":  filepath.Join(home, "control", sid, "missing.sock"),
+				"STUB_RECORD":  stubLaunchRecord(home),
+			})
+
+			code, body := callJSON[struct {
+				SessionID string `json:"sessionId"`
+				PID       int    `json:"pid"`
+				Pending   *bool  `json:"pending"`
+			}](t, client, server.URL, http.MethodPost, "/api/sessions",
+				fleet.LaunchRequest{Workspace: ws})
+			require.Equal(t, http.StatusOK, code)
+			assert.Equal(t, sid, body.SessionID)
+			assert.Positive(t, body.PID)
+			assert.Nil(t, body.Pending) // a served launch never carries the pending mark
+		})
+
+		t.Run("failed_launch_is_500", func(t *testing.T) {
+			// the plain harness wires no launch binary, so this launch fails
+			// outright: the generic failure keeps its code
+			server, client, home := newLaunchAPI(t)
+			ws := launchWorkspaceDir(t, home)
+
+			code, body := callJSON[struct {
+				Error string `json:"error"`
+			}](t, client, server.URL, http.MethodPost, "/api/sessions",
+				fleet.LaunchRequest{Workspace: ws})
+			require.Equal(t, http.StatusInternalServerError, code)
+			assert.Equal(t, "launch_failed", body.Error)
 		})
 	})
 }

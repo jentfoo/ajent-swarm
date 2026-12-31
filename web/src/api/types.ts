@@ -711,6 +711,9 @@ export interface LaunchResult {
   workspace: string
   logPath: string
   group?: LaunchGroup
+  // still starting: the child outlived its launch window and binds its
+  // session id once it serves, so no session exists to open yet
+  pending?: boolean
 }
 
 // --- recovery shapes, mirroring pkg/fleet/recovery.go ---

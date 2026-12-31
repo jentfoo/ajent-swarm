@@ -1253,7 +1253,9 @@ func TestLaunchBinding(t *testing.T) {
 
 		res, err := env.m.Launch(t.Context(), LaunchRequest{Workspace: ws})
 		require.ErrorIs(t, err, ErrLaunchPending)
+		assert.True(t, res.Pending)
 		assert.Positive(t, res.PID) // the caller can follow the child
+		assert.Equal(t, ws, res.Workspace)
 		assert.Empty(t, res.SessionID)
 
 		// the detached finalizer binds the row once the record shows

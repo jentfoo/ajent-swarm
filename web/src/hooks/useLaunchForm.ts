@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { describeError } from '../api/errors'
+import { describeError, launchPendingCopy } from '../api/errors'
 import { fleet } from '../api/endpoints'
 import type { LaunchRequest, LaunchResult } from '../api/types'
 import { useAuth } from '../providers/auth'
@@ -80,6 +80,13 @@ export function useLaunchForm(workspaceOptions: string[]): LaunchFormController 
           workspace: workspaceTrimmed,
           model: model.trim() === '' ? undefined : model,
         })
+        // a still-starting child carries no session id, so the caller has
+        // nothing to open: the notice explains, the roster gains it on bind
+        if (res.pending) {
+          setBusy(false)
+          setError(launchPendingCopy)
+          return null
+        }
         reportLaunchGroup(res, home)
         return res
       } catch (err) {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
-import { describeError } from '../api/errors'
+import { describeError, launchPendingCopy } from '../api/errors'
 import { fleet } from '../api/endpoints'
 import type { LaunchRequest, SavedSession } from '../api/types'
 import { useAuth } from '../providers/auth'
@@ -86,6 +86,12 @@ export function useResume(onResumed?: (sessionId: string) => void | Promise<void
         const { model, commandPrefix } = options ?? {}
         const req: LaunchRequest = { workspace, mode: 'resume', target, model, commandPrefix }
         const res = await fleet.launch(req)
+        // a still-starting child carries no session id, so neither the
+        // callback nor the navigation has anywhere to go
+        if (res.pending) {
+          setError(launchPendingCopy)
+          return
+        }
         reportLaunchGroup(res, homeRef.current)
         if (onResumedRef.current !== undefined) await onResumedRef.current(res.sessionId)
         else navigate(`/s/${encodeURIComponent(res.sessionId)}`)

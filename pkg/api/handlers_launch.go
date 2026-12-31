@@ -10,7 +10,9 @@ import (
 )
 
 // handleLaunch spawns one headless ajent session as a child of the service
-// and answers once its control socket appeared.
+// and answers once its control socket appeared. A child still starting at the
+// launch window's end answers 202 with the process facts and pending set: it
+// keeps running and binds its session id once it serves.
 func (s *apiServer) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	var req fleet.LaunchRequest
 	if !readRequest(w, r, &req) {
@@ -20,6 +22,10 @@ func (s *apiServer) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, res)
+	case errors.Is(err, fleet.ErrLaunchPending):
+		// still starting: not a failure, the pending result carries the facts a
+		// client follows the child by
+		writeJSON(w, http.StatusAccepted, res)
 	case errors.Is(err, fleet.ErrInvalidLaunch):
 		writeError(w, http.StatusBadRequest, codeInvalidRequest, err.Error())
 	case errors.Is(err, fleet.ErrUnknownSaved):

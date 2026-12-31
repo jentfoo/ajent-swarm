@@ -29,6 +29,12 @@ function rateLimitedCopy(err: ApiError): string {
   return `Too many attempts. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`
 }
 
+// launchPendingCopy explains a launch the server answered 202 on: the child
+// outlived its launch window and keeps running, no session exists to open
+// yet. Launch surfaces show it where a refusal would go.
+export const launchPendingCopy =
+  'Still starting: the session is taking longer than usual and joins the fleet when it serves.'
+
 // Copy per error code: swarm's snake_case beside the hyphenated wire codes
 // ajent refusals keep. detailOr entries keep the server's reason so holder
 // names and causes survive, codes absent here render their detail, which

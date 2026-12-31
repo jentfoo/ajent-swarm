@@ -76,12 +76,15 @@ type LaunchGroup struct {
 
 // LaunchResult reports a launched child: the session id it registered under
 // once its control socket appeared, beside its process id and log file.
+// Pending marks a still-starting child: the process facts ride alone and the
+// session id binds once the child serves.
 type LaunchResult struct {
 	SessionID string       `json:"sessionId"`
 	PID       int          `json:"pid"`
 	Workspace string       `json:"workspace"`
 	LogPath   string       `json:"logPath"`
 	Group     *LaunchGroup `json:"group,omitempty"`
+	Pending   bool         `json:"pending,omitempty"` // the child outlived the launch window and keeps running
 }
 
 // ErrInvalidLaunch marks a launch request that failed validation.

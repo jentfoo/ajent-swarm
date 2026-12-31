@@ -86,14 +86,17 @@ func (s schedule) NextAfter(created time.Time, from time.Time) (time.Time, error
 			return time.Time{}, errors.New("interval must be positive")
 		}
 		steps := int(from.Sub(created)/s.Interval) + 1
-		// a week plus a day of slots always probes every weekday, so the bound
-		// turns an unreachable restriction into an error instead of a spin
-		for range max(16, (8*24*3600+int(s.Interval.Seconds())-1)/int(s.Interval.Seconds())) {
-			next := created.Add(time.Duration(steps) * s.Interval)
+		if steps < 1 { // the anchor instant itself is never a fire slot
+			steps = 1
+		}
+		next := created.Add(time.Duration(steps) * s.Interval)
+		// one drift period of probes covers every reachable weekday however
+		// slowly the interval crosses the week
+		for range weekdayDriftPeriod(s.Interval) {
 			if len(s.Weekdays) == 0 || slices.Contains(s.Weekdays, next.In(s.Loc).Weekday()) {
 				return next, nil
 			}
-			steps++
+			next = next.Add(s.Interval)
 		}
 		return time.Time{}, errors.New("weekday restriction never reaches a slot")
 
@@ -120,6 +123,19 @@ func (s schedule) NextAfter(created time.Time, from time.Time) (time.Time, error
 	default:
 		return time.Time{}, fmt.Errorf("schedule %q has no recurring slots", s.Kind)
 	}
+}
+
+// weekdayDriftPeriod returns the number of interval slots it takes the
+// anchored weekday pattern to repeat: the smallest k with k*interval a whole
+// week. One period of probes covers every reachable weekday. interval must be
+// positive.
+func weekdayDriftPeriod(interval time.Duration) int {
+	const week = 7 * 24 * time.Hour
+	a, b := interval, week
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return int(week / a)
 }
 
 // parseDailyTime reads an HH:MM wall clock in 24-hour form.

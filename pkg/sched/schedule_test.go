@@ -50,6 +50,21 @@ func TestSchedule(t *testing.T) {
 		}
 	})
 
+	t.Run("interval_from_before_creation", func(t *testing.T) {
+		// clock skew must not reach back before the first anchored slot
+		created := atZone(t, "UTC", "2025-05-01 12:00:00")
+		s := schedule{Kind: store.ScheduleInterval, Interval: 30 * time.Minute}
+
+		next, err := s.NextAfter(created, created.Add(-45*time.Minute))
+		require.NoError(t, err)
+		assert.True(t, next.Equal(created.Add(30*time.Minute)))
+
+		// far enough back that the raw step count goes negative
+		next, err = s.NextAfter(created, created.Add(-90*time.Minute))
+		require.NoError(t, err)
+		assert.True(t, next.Equal(created.Add(30*time.Minute)))
+	})
+
 	t.Run("daily_wall_clock", func(t *testing.T) {
 		loc := "America/New_York"
 		s := schedule{Kind: store.ScheduleDaily, DailyTime: "09:00", Loc: mustLoc(t, loc)}
@@ -483,6 +498,94 @@ func TestSchedule(t *testing.T) {
 		next, err = s.NextAfter(created, atZone(t, "UTC", "2025-05-03 06:00:00"))
 		require.NoError(t, err)
 		assert.Equal(t, "2025-05-09 00:00", next.Format("2006-01-02 15:04"))
+	})
+
+	t.Run("interval_weekday_drift", func(t *testing.T) {
+		// slow weekday drift needs far more probes than a week of slots:
+		// 7d2h moves the fire point 2h per slot, one weekday every 12 slots
+		created := atZone(t, "UTC", "2025-05-07 12:00:00") // a wednesday
+
+		tests := []struct {
+			name     string
+			interval time.Duration
+			weekdays []time.Weekday
+			from     string
+			want     string
+			wantErr  string
+		}{
+			{
+				name:     "week_drift_reaches_friday",
+				interval: 7*24*time.Hour + 2*time.Hour,
+				weekdays: []time.Weekday{time.Friday},
+				from:     "2025-05-07 12:30:00",
+				want:     "2025-09-12 00:00", // slot 18, past the old week-long bound
+			},
+			{
+				name:     "resumes_after_chosen_slot",
+				interval: 7*24*time.Hour + 2*time.Hour,
+				weekdays: []time.Weekday{time.Friday},
+				from:     "2025-09-12 00:00:00",
+				want:     "2025-09-19 02:00", // slot 19, the drift keeps sliding
+			},
+			{
+				name:     "day_drift_reaches_monday",
+				interval: 25 * time.Hour,
+				weekdays: []time.Weekday{time.Monday},
+				from:     "2025-05-07 12:30:00",
+				want:     "2025-05-12 17:00", // slot 5
+			},
+			{
+				name:     "exact_week_keeps_weekday",
+				interval: 7 * 24 * time.Hour,
+				weekdays: []time.Weekday{time.Wednesday},
+				from:     "2025-05-07 12:30:00",
+				want:     "2025-05-14 12:00", // every slot lands on the anchor's weekday
+			},
+			{
+				name:     "drift_skips_weekday_errors",
+				interval: 28 * time.Hour,
+				weekdays: []time.Weekday{time.Saturday}, // 28h slots from wednesday noon never land on saturday
+				from:     "2025-05-07 12:30:00",
+				wantErr:  "never reaches",
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				s := schedule{Kind: store.ScheduleInterval, Interval: tt.interval,
+					Loc: mustLoc(t, "UTC"), Weekdays: tt.weekdays}
+				next, err := s.NextAfter(created, atZone(t, "UTC", tt.from))
+				if tt.wantErr != "" {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), tt.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				assert.True(t, next.After(atZone(t, "UTC", tt.from)))
+				assert.Equal(t, tt.want, next.Format("2006-01-02 15:04"))
+			})
+		}
+	})
+
+	t.Run("weekday_drift_period", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			interval time.Duration
+			want     int
+		}{
+			{"exact_week", 7 * 24 * time.Hour, 1},
+			{"two_weeks", 14 * 24 * time.Hour, 1},
+			{"one_day", 24 * time.Hour, 7},
+			{"six_days", 6 * 24 * time.Hour, 7},
+			{"day_and_hour", 25 * time.Hour, 168},
+			{"day_and_four_hours", 28 * time.Hour, 6},
+			{"week_and_two_hours", 7*24*time.Hour + 2*time.Hour, 84},
+			{"one_second", time.Second, 7 * 24 * 3600},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				assert.Equal(t, tt.want, weekdayDriftPeriod(tt.interval))
+			})
+		}
 	})
 
 	t.Run("validate_tools", func(t *testing.T) {

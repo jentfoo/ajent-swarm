@@ -662,8 +662,9 @@ func TestScheduler(t *testing.T) {
 		// away and turn this into a boundary-timing test.
 		slot := time.Now().Add(-10 * time.Millisecond)
 		j := h.jobByID(id)
+		expected := j.NextRunAt
 		j.NextRunAt = &slot
-		require.NoError(h.t, h.store.UpdateJob(h.t.Context(), j))
+		require.NoError(h.t, h.store.UpdateJob(h.t.Context(), j, expected))
 		h.sched.Nudge()
 
 		// a nudged edit lands within a tick or two, the generous ceiling matches

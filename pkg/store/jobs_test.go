@@ -96,7 +96,7 @@ func TestJobs(t *testing.T) {
 		got.Enabled = false
 		got.ToolsCustom = false // a save that turns the flag off clears the list too
 		got.Tools = ""
-		require.NoError(t, st.UpdateJob(ctx, got))
+		require.NoError(t, st.UpdateJob(ctx, got, got.NextRunAt))
 		again, err := st.JobByID(ctx, id)
 		require.NoError(t, err)
 		assert.Equal(t, "updated", again.Prompt)
@@ -142,7 +142,7 @@ func TestJobs(t *testing.T) {
 		got, err := st.JobByID(ctx, j)
 		require.NoError(t, err)
 		got.Name = "a"
-		err = st.UpdateJob(ctx, got) // collides with the other row's name
+		err = st.UpdateJob(ctx, got, got.NextRunAt) // collides with the other row's name
 		require.ErrorIs(t, err, ErrConflict)
 	})
 
@@ -204,14 +204,14 @@ func TestJobs(t *testing.T) {
 		assert.True(t, got.NextRunAt.Equal(slot))
 
 		got.Prompt = "changed"
-		require.NoError(t, st.UpdateJob(ctx, got))
+		require.NoError(t, st.UpdateJob(ctx, got, got.NextRunAt))
 		again, err := st.JobByID(ctx, id)
 		require.NoError(t, err)
 		assert.True(t, again.Queued)
 		assert.Equal(t, "changed", again.Prompt)
 
 		again.Queued = false // the flag clears like any other column
-		require.NoError(t, st.UpdateJob(ctx, again))
+		require.NoError(t, st.UpdateJob(ctx, again, again.NextRunAt))
 		cleared, err := st.JobByID(ctx, id)
 		require.NoError(t, err)
 		assert.False(t, cleared.Queued)
@@ -402,6 +402,18 @@ func TestJobs(t *testing.T) {
 		cleared, err := st.JobByID(ctx, id)
 		require.NoError(t, err)
 		assert.Nil(t, cleared.NextRunAt)
+
+		// a full-row save re-arms the epoch and a later save names the stored
+		// zero as its expectation: it is a slot, never absence
+		got, err = st.JobByID(ctx, id)
+		require.NoError(t, err)
+		got.NextRunAt = &epoch
+		require.NoError(t, st.UpdateJob(ctx, got, nil))
+		got, err = st.JobByID(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, got.NextRunAt)
+		got.Prompt = "edited"
+		require.NoError(t, st.UpdateJob(ctx, got, got.NextRunAt))
 	})
 
 	t.Run("zero_time_means_no_slot", func(t *testing.T) {
@@ -441,7 +453,7 @@ func TestJobs(t *testing.T) {
 		j := sampleJob("claim")
 		j.ID = jobID
 		j.NextRunAt = &slotTime
-		require.NoError(t, st.UpdateJob(ctx, j))
+		require.NoError(t, st.UpdateJob(ctx, j, nil)) // the stored row has no slot yet
 
 		next := slot.Add(time.Minute)
 		runID, status, claimed, err := st.StartScheduledFire(ctx, jobID, slot, &next,
@@ -479,6 +491,122 @@ func TestJobs(t *testing.T) {
 		require.Len(t, runs, 2)
 	})
 
+	t.Run("update_conflicts_after_claim", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		slot := time.Unix(10000, 0)
+		id, err := st.CreateJob(ctx, sampleJob("racedit"))
+		require.NoError(t, err)
+		jobID := id
+		j := sampleJob("racedit")
+		j.ID = jobID
+		j.NextRunAt = &slot
+		require.NoError(t, st.UpdateJob(ctx, j, nil))
+
+		// a save read the row, then a scheduled fire claimed the slot before
+		// the write landed: the claim advanced the stored slot
+		got, err := st.JobByID(ctx, id)
+		require.NoError(t, err)
+		next := slot.Add(time.Minute)
+		_, _, claimed, err := st.StartScheduledFire(ctx, jobID, slot, &next,
+			false, 4, Run{JobID: &jobID, Trigger: TriggerSchedule,
+				Status: RunRunning, StartedAt: slot})
+		require.NoError(t, err)
+		require.True(t, claimed)
+
+		// the stale full-row save refuses instead of restoring the old slot
+		got.Prompt = "stale edit"
+		err = st.UpdateJob(ctx, got, got.NextRunAt)
+		require.ErrorIs(t, err, ErrConflict)
+		row, err := st.JobByID(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, row.NextRunAt)
+		assert.True(t, row.NextRunAt.Equal(next)) // the claimed slot stands
+		assert.Equal(t, "run the checks", row.Prompt)
+
+		// a save built on a fresh read applies
+		row.Prompt = "fresh edit"
+		require.NoError(t, st.UpdateJob(ctx, row, row.NextRunAt))
+		row, err = st.JobByID(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, "fresh edit", row.Prompt)
+	})
+
+	t.Run("update_never_rearms_fired_once", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		slot := time.Unix(10000, 0)
+		id, err := st.CreateJob(ctx, sampleJob("once"))
+		require.NoError(t, err)
+		jobID := id
+		j := sampleJob("once")
+		j.ID = jobID
+		j.ScheduleKind = ScheduleOnce
+		j.IntervalSeconds = 0
+		j.NextRunAt = &slot
+		require.NoError(t, st.UpdateJob(ctx, j, nil))
+
+		// the claim clears a fired one-shot's slot, the shape the editor's
+		// stale copy no longer matches
+		got, err := st.JobByID(ctx, id)
+		require.NoError(t, err)
+		_, _, claimed, err := st.StartScheduledFire(ctx, jobID, slot, nil,
+			false, 4, Run{JobID: &jobID, Trigger: TriggerSchedule,
+				Status: RunRunning, StartedAt: slot})
+		require.NoError(t, err)
+		require.True(t, claimed)
+
+		// saving that stale copy cannot rearm the fire
+		got.Prompt = "stale edit"
+		err = st.UpdateJob(ctx, got, got.NextRunAt)
+		require.ErrorIs(t, err, ErrConflict)
+		row, err := st.JobByID(ctx, id)
+		require.NoError(t, err)
+		assert.Nil(t, row.NextRunAt)
+		runs, err := st.Runs(ctx, jobID, 10)
+		require.NoError(t, err)
+		assert.Len(t, runs, 1) // the claim's run, no duplicate fire
+	})
+
+	t.Run("update_without_slot_expects_null", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		// a slotless row saves while its NULL stands and conflicts once a
+		// slot appears behind the save's back
+		id, err := st.CreateJob(ctx, sampleJob("parked"))
+		require.NoError(t, err)
+		got, err := st.JobByID(ctx, id)
+		require.NoError(t, err)
+		got.Prompt = "edited"
+		require.NoError(t, st.UpdateJob(ctx, got, got.NextRunAt))
+
+		slot := time.Unix(10000, 0)
+		got.NextRunAt = &slot
+		require.NoError(t, st.UpdateJob(ctx, got, nil)) // arming expects the NULL
+
+		got.Prompt = "stale edit"
+		err = st.UpdateJob(ctx, got, nil)
+		require.ErrorIs(t, err, ErrConflict)
+	})
+
+	t.Run("update_missing_row", func(t *testing.T) {
+		st := newTestStore(t)
+		ctx := t.Context()
+
+		id, err := st.CreateJob(ctx, sampleJob("gone"))
+		require.NoError(t, err)
+		got, err := st.JobByID(ctx, id)
+		require.NoError(t, err)
+		require.NoError(t, st.DeleteJob(ctx, id))
+
+		got.Prompt = "edited"
+		err = st.UpdateJob(ctx, got, got.NextRunAt)
+		require.ErrorIs(t, err, ErrNotFound)
+	})
+
 	t.Run("scheduled_fire_overlap_skips", func(t *testing.T) {
 		st := newTestStore(t)
 		ctx := t.Context()
@@ -493,7 +621,7 @@ func TestJobs(t *testing.T) {
 		j := sampleJob("overlap")
 		j.ID = jobID
 		j.NextRunAt = &slotTime
-		require.NoError(t, st.UpdateJob(ctx, j))
+		require.NoError(t, st.UpdateJob(ctx, j, nil))
 
 		live := Run{JobID: &jobID, Trigger: TriggerSchedule, Status: RunRunning,
 			StartedAt: slot}
@@ -549,7 +677,7 @@ func TestJobs(t *testing.T) {
 		j := sampleJob("capped")
 		j.ID = jobID
 		j.NextRunAt = &slotTime
-		require.NoError(t, st.UpdateJob(ctx, j))
+		require.NoError(t, st.UpdateJob(ctx, j, nil))
 
 		other := id + 1
 		live := Run{JobID: &other, Trigger: TriggerSchedule, Status: RunRunning,
@@ -559,10 +687,11 @@ func TestJobs(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, claimed)
 
-		// one live run at the cap of 1 flips this fire to skipped
+		// one live run at the cap of 1 flips this fire to skipped; the claim
+		// above cleared the stored slot, so this write expects it gone
 		next := slot.Add(time.Minute)
 		j.NextRunAt = &next
-		require.NoError(t, st.UpdateJob(ctx, j))
+		require.NoError(t, st.UpdateJob(ctx, j, nil))
 		run2, status, claimed, err := st.StartScheduledFire(ctx, jobID, next, nil,
 			false, 1, live)
 		require.NoError(t, err)
@@ -585,7 +714,7 @@ func TestJobs(t *testing.T) {
 		j := sampleJob("preskipped")
 		j.ID = jobID
 		j.NextRunAt = &slot
-		require.NoError(t, st.UpdateJob(ctx, j))
+		require.NoError(t, st.UpdateJob(ctx, j, nil))
 
 		// the scheduler's skip shape: a terminal row with no finish time yet
 		run := Run{JobID: &jobID, Trigger: TriggerSchedule, Status: RunSkipped,

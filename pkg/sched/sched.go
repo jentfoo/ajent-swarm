@@ -386,9 +386,11 @@ func (s *Scheduler) CreateJob(ctx context.Context, j store.Job) (int64, error) {
 	return id, nil
 }
 
-// UpdateJob writes one job's fields and wakes the trigger loop.
-func (s *Scheduler) UpdateJob(ctx context.Context, j store.Job) error {
-	if err := s.store.UpdateJob(ctx, j); err != nil {
+// UpdateJob writes one job's fields only while the row's stored slot still
+// matches expectedNext, the slot the caller's read carried: a moved slot
+// reports the store's ErrConflict. Success wakes the trigger loop.
+func (s *Scheduler) UpdateJob(ctx context.Context, j store.Job, expectedNext *time.Time) error {
+	if err := s.store.UpdateJob(ctx, j, expectedNext); err != nil {
 		return err
 	}
 	s.Nudge()

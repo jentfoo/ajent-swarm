@@ -138,9 +138,12 @@ func (s *Store) CreateJob(ctx context.Context, j Job) (int64, error) {
 	return id, nil
 }
 
-// UpdateJob writes every mutable column of one job row, by id. A duplicate
-// name reports ErrConflict.
-func (s *Store) UpdateJob(ctx context.Context, j Job) error {
+// UpdateJob writes every mutable column of one job row, by id, but only while
+// the row's stored slot still equals expectedNext, the slot the caller's read
+// carried: a scheduler claim that landed after that read reports ErrConflict
+// instead of being undone, so a stale save cannot rearm a fired one-shot. A
+// duplicate name reports ErrConflict, a gone row ErrNotFound.
+func (s *Store) UpdateJob(ctx context.Context, j Job, expectedNext *time.Time) error {
 	const q = `UPDATE jobs SET
         name = ?, workspace = ?, command_prefix = ?, prompt = ?, spawn_mode = ?,
         session_target = ?, model = ?, permission = ?, tools = ?,
@@ -149,21 +152,31 @@ func (s *Store) UpdateJob(ctx context.Context, j Job) error {
         next_run_at = ?, on_missed = ?, overlap = ?, timeout_minutes = ?,
         keep_alive = ?, run_when_idle = ?, idle_max_delay_seconds = ?,
         trigger_command = ?, trigger_on = ?
-        WHERE id = ?`
+        WHERE id = ? AND next_run_at IS ?`
 	res, err := s.db.ExecContext(ctx, q,
 		j.Name, j.Workspace, j.CommandPrefix, j.Prompt, j.SpawnMode,
 		j.SessionTarget, j.Model, j.Permission, j.Tools, boolInt(j.ToolsCustom),
 		boolInt(j.Enabled), boolInt(j.Queued), j.ScheduleKind, j.IntervalSeconds,
 		j.DailyTime, j.TZ, j.Weekdays, unixSecPtr(j.NextRunAt), j.OnMissed,
 		j.Overlap, j.TimeoutMinutes, boolInt(j.KeepAlive), boolInt(j.RunWhenIdle),
-		j.IdleMaxDelaySeconds, j.TriggerCommand, j.TriggerOn, j.ID)
+		j.IdleMaxDelaySeconds, j.TriggerCommand, j.TriggerOn, j.ID,
+		unixSecPtr(expectedNext))
 	if isUniqueViolation(err) {
 		return fmt.Errorf("%w: job %q", ErrConflict, j.Name)
 	} else if err != nil {
 		return fmt.Errorf("update job %d: %w", j.ID, err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+		// zero rows: a delete or a claim won the race against the read this
+		// write is based on, a surviving row means the slot moved
+		var one int
+		err = s.db.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE id = ?`, j.ID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return fmt.Errorf("update job %d: %w", j.ID, err)
+		}
+		return fmt.Errorf("%w: job %d slot moved since read", ErrConflict, j.ID)
 	}
 	return nil
 }

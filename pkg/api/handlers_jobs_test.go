@@ -267,6 +267,32 @@ func (env *schedEnv) releaseLaunches() {
 		close(gate)
 	}
 }
+
+// gatedBody is one request body that withholds its payload until released.
+// With Expect: 100-continue the client sends nothing until the handler first
+// reads the body, which handleJobUpdate only does after reading the row, so
+// closing release lands a store transition between that read and the write.
+type gatedBody struct {
+	payload string
+	release chan struct{}
+	entered chan struct{} // closed once the client starts sending
+	started bool
+}
+
+func (b *gatedBody) Read(p []byte) (int, error) {
+	if !b.started {
+		b.started = true
+		close(b.entered)
+		<-b.release
+	}
+	if b.payload == "" {
+		return 0, io.EOF
+	}
+	n := copy(p, b.payload)
+	b.payload = ""
+	return n, nil
+}
+
 func TestJobHandlers(t *testing.T) {
 	t.Parallel()
 
@@ -461,8 +487,9 @@ func TestJobHandlers(t *testing.T) {
 		// markFired stores the post-claim shape a once fire leaves: the slot
 		// cleared, the row still enabled.
 		markFired := func(j store.Job) {
+			expected := j.NextRunAt // the stored slot this write is based on
 			j.NextRunAt = nil
-			require.NoError(t, env.store.UpdateJob(t.Context(), j))
+			require.NoError(t, env.store.UpdateJob(t.Context(), j, expected))
 		}
 		// toggle mirrors the list checkbox: the stored row spread back with
 		// enabled flipped, the exact body JobsHome PUTs.
@@ -543,6 +570,76 @@ func TestJobHandlers(t *testing.T) {
 		})
 	})
 
+	t.Run("stale_update_conflicts_after_claim", func(t *testing.T) {
+		env, client := newSchedEnv(t)
+
+		created := env.createJob(t, client, "racy", map[string]any{
+			"scheduleKind": store.ScheduleOnce,
+			"nextRunAt": time.Now().Add(time.Hour).UTC().Truncate(time.Second).
+				Format(time.RFC3339),
+		})
+		payload, err := json.Marshal(map[string]any{
+			"name":         "racy",
+			"workspace":    env.dir,
+			"scheduleKind": store.ScheduleOnce,
+			"nextRunAt":    created.NextRunAt, // the editor echoes the saved slot
+		})
+		require.NoError(t, err)
+
+		// the PUT parks mid-body: the handler has read the row and waits for
+		// the request, the claim lands in exactly that window
+		body := &gatedBody{payload: string(payload), release: make(chan struct{}),
+			entered: make(chan struct{})}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut,
+			env.server.URL+"/api/jobs/"+strconv.FormatInt(created.ID, 10), body)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Expect", "100-continue")
+
+		type reply struct {
+			code int
+			body errorBody
+			err  error
+		}
+		replies := make(chan reply, 1)
+		go func() {
+			resp, err := client.Do(req)
+			if err != nil {
+				replies <- reply{err: err}
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			var eb errorBody
+			readErr := json.NewDecoder(resp.Body).Decode(&eb)
+			replies <- reply{code: resp.StatusCode, body: eb, err: readErr}
+		}()
+
+		<-body.entered // the row read is done, the handler sits on the body
+
+		// a direct store claim stands in for the trigger loop: a fired
+		// one-shot's slot clears
+		j, err := env.sched.JobByID(t.Context(), created.ID)
+		require.NoError(t, err)
+		jobID := created.ID
+		_, _, claimed, err := env.store.StartScheduledFire(t.Context(), jobID,
+			*j.NextRunAt, nil, false, 4, store.Run{JobID: &jobID,
+				Trigger: store.TriggerSchedule, Status: store.RunRunning,
+				StartedAt: time.Now()})
+		require.NoError(t, err)
+		require.True(t, claimed)
+
+		close(body.release) // the stale save proceeds
+		got := <-replies
+		require.NoError(t, got.err)
+		require.Equal(t, http.StatusConflict, got.code)
+		assert.Equal(t, codeConflict, got.body.Error)
+
+		// the claim survived: the fired one-shot stays disarmed
+		j, err = env.sched.JobByID(t.Context(), created.ID)
+		require.NoError(t, err)
+		assert.Nil(t, j.NextRunAt)
+	})
+
 	t.Run("slot_preservation", func(t *testing.T) {
 		env, client := newSchedEnv(t)
 
@@ -555,8 +652,9 @@ func TestJobHandlers(t *testing.T) {
 			// trigger loop never runs in this env, so it waits for the edit
 			j, err := env.sched.JobByID(t.Context(), created.ID)
 			require.NoError(t, err)
+			expected := j.NextRunAt
 			j.NextRunAt = &due
-			require.NoError(t, env.store.UpdateJob(t.Context(), j))
+			require.NoError(t, env.store.UpdateJob(t.Context(), j, expected))
 
 			code, updated := callJSON[store.Job](t, client, env.server.URL,
 				http.MethodPut, "/api/jobs/"+strconv.FormatInt(created.ID, 10),

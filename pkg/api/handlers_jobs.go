@@ -221,7 +221,9 @@ func (s *apiServer) handleJobGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleJobUpdate replaces one job's fields. A schedule edit or an explicit
-// slot recomputes the next fire, other edits keep the stored one.
+// slot recomputes the next fire, other edits keep the stored one. The write
+// only lands on the row this handler read: a scheduler claim that slipped in
+// meanwhile answers 409, so a stale save can never rearm a fired one-shot.
 func (s *apiServer) handleJobUpdate(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r)
 	current, err := s.sched.JobByID(r.Context(), id)
@@ -271,7 +273,7 @@ func (s *apiServer) handleJobUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	j.NextRunAt = next
 
-	switch err = s.sched.UpdateJob(r.Context(), j); {
+	switch err = s.sched.UpdateJob(r.Context(), j, current.NextRunAt); {
 	case err == nil:
 		writeJSON(w, http.StatusOK, j)
 	case errors.Is(err, store.ErrConflict):

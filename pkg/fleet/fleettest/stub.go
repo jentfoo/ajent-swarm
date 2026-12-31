@@ -83,6 +83,7 @@ type Stub struct {
 	refuseLeft   map[string]int         // remaining bound refusals per method
 	resultScript map[string]any         // scripted success payloads
 	onSubmit     func(ctl.SubmitParams) // fires after a submit request is recorded
+	onInterrupt  func()                 // fires after an interrupt request is recorded
 	requests     []RecordedRequest
 }
 
@@ -352,6 +353,15 @@ func (f *Stub) OnSubmit(fn func(ctl.SubmitParams)) {
 	f.onSubmit = fn
 }
 
+// OnInterrupt registers fn to run whenever the stub serves an interrupt
+// request, fired once its reply is on the wire like OnSubmit. A one-shot's
+// stop ends the run upstream, so its test hooks the exit here.
+func (f *Stub) OnInterrupt(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onInterrupt = fn
+}
+
 // Received returns every request the stub has served, oldest first.
 func (f *Stub) Received() []RecordedRequest {
 	f.mu.Lock()
@@ -421,8 +431,9 @@ func (f *Stub) serveConn(conn net.Conn) {
 	}
 }
 
-// handle answers one request, false closes the connection. Submit hooks fire
-// after the reply is encoded: a real ajent answers /exit before ending.
+// handle answers one request, false closes the connection. Submit and
+// interrupt hooks fire after the reply is encoded: a real ajent answers
+// before ending the turn or run.
 func (c *stubConn) handle(req ctl.Request) bool {
 	if req.Method != ctl.MethodSubmit {
 		return c.dispatch(req)
@@ -478,7 +489,19 @@ func (c *stubConn) dispatch(req ctl.Request) bool {
 		c.s.mu.Unlock()
 		return c.reply(ctl.Reply{ID: req.ID, Seq: seq})
 
-	case ctl.MethodInterrupt, ctl.MethodModeCycle,
+	case ctl.MethodInterrupt:
+		// a one-shot serves its interrupt with no seat to claim, like ajent
+		if !c.s.oneshot && !c.requireSeat(req) {
+			return true
+		}
+		c.s.mu.Lock()
+		seq := c.s.seq
+		c.s.mu.Unlock()
+		sent := c.reply(ctl.Reply{ID: req.ID, Seq: seq})
+		c.s.fireInterrupt()
+		return sent
+
+	case ctl.MethodModeCycle,
 		ctl.MethodQueueRecall, ctl.MethodRewind,
 		ctl.MethodResolve:
 		if c.oneshotRefusal(req) || !c.requireSeat(req) {
@@ -578,6 +601,16 @@ func (f *Stub) fireSubmit(params json.RawMessage) {
 	var p ctl.SubmitParams
 	_ = json.Unmarshal(params, &p)
 	hook(p)
+}
+
+// fireInterrupt runs the interrupt hook once the request's answer hit the wire.
+func (f *Stub) fireInterrupt() {
+	f.mu.Lock()
+	hook := f.onInterrupt
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 // attach applies the seat rules, false refuses with seat-held.

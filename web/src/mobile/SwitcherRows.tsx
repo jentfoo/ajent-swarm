@@ -303,14 +303,14 @@ function SwitchRow({
 }
 
 // RowActions is the row's trailing edge: the keyboard entry's Open control in
-// its focus-reveal slot, the state's own verb -- armed Stop on live rows,
-// Resume on ended ones with a recorded workspace the running ajent can resume
-// (the menu carries neither) -- and the ⋯ trigger opening the shared session
-// menu at the button, so agent settings, rename and the chain entries never
-// depend on a held gesture. A live one-shot carries no Stop, it exits with its
-// turn. It swallows clicks and pointer-downs so tapping or holding an action
-// never reads as the row's own open or long-press gestures. A refused resume
-// or stop reports on its own line under the row.
+// its focus-reveal slot, the state's own verb (armed Stop on live rows,
+// one-shots included, a one-shot's stop ends the run), Resume on ended ones
+// with a recorded workspace the running ajent can resume (the menu carries
+// neither), and the ⋯ trigger opening the shared session menu at the button,
+// so agent settings, rename and the chain entries never depend on a held
+// gesture. It swallows clicks and pointer-downs so tapping or holding an
+// action never reads as the row's own open or long-press gestures. A refused
+// resume or stop reports on its own line under the row.
 function RowActions({
   row,
   onOpen,
@@ -358,7 +358,7 @@ function RowActions({
               {resumingId === row.sessionId ? 'Resuming…' : 'Resume'}
             </button>
           )
-        ) : row.oneshot === true ? null : (
+        ) : (
           <button
             type="button"
             className={`danger${confirm.armed ? ' armed' : ''}`}

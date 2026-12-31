@@ -206,13 +206,34 @@ describe('StatusHeader one-shot', () => {
   it('stands down every control without a verb', async () => {
     render(headerTree(snapFor({ session: { id: ID }, oneshot: true })))
 
-    // ajent serves steering submits alone on a one-shot, so the mode, tools,
-    // model and settings controls have nothing to act on
+    // ajent serves steering and the interrupt alone on a one-shot, so these
+    // controls have no verb to act on
     await screen.findByText('one-shot')
     expect(screen.queryByTitle('Permission mode')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Toggle tools')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Switch model')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Agent settings' })).not.toBeInTheDocument()
+  })
+
+  it('reads the model chip only', async () => {
+    render(
+      headerTree(
+        snapFor({
+          session: { id: ID },
+          oneshot: true,
+          model: {
+            key: 'p/m',
+            short: 'm',
+            window: 0,
+            caps: { reasoning: false, images: false, parallelToolCalls: false },
+          },
+        }),
+      ),
+    )
+
+    const chip = await screen.findByTitle('Model')
+    expect(chip).toHaveTextContent('m')
+    expect(chip).toHaveClass('badge', 'accent', 'model-chip')
   })
 })
 

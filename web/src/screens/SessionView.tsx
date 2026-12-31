@@ -86,7 +86,7 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
   const [showRewind, setShowRewind] = useState(false)
 
   const working = sessionBusy(snap)
-  // a one-shot steers and exits: no interrupt, rewind or queue verb
+  // a one-shot steers and exits: no rewind or queue verb, its interrupt is the stop
   const oneshot = snap.oneshot === true
   // an ended session serves no actor, so a deep link's stream never settles
   // the phase nor applies an exit: the roster's recorded facts carry it
@@ -100,12 +100,13 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
   // the chips band and poll cards carry stop controls and real statuses
   const agentJobs = useAgentJobs(sessionId, snap.activity, snap.status?.segments, pushToast)
   // Escape interrupts while this surface is being viewed, only the focused tile
-  // pane binds it. The same guarded fire drives the composer's Stop button.
+  // pane binds it. The same guarded fire drives the composer's Stop button. A
+  // one-shot's Escape stands down, ending the run stays a button's job.
   const { interrupt, inFlight: stopBusy } = useInterruptStream({
     sessionId,
-    busy: working && !oneshot,
+    busy: working,
     onToast: pushToast,
-    enabled: focused,
+    enabled: focused && !oneshot,
   })
 
   // Esc Esc while at rest is ajent's rewind gesture: two presses inside the
@@ -217,7 +218,7 @@ function SessionSurface({ sessionId, focused }: { sessionId: string; focused: bo
         onQueueFailed={(pendingId) => dispatch({ type: 'pendingFailed', pendingId })}
         recall={recall}
         steering={oneshot}
-        stop={working && !oneshot ? { onClick: interrupt, busy: stopBusy } : undefined}
+        stop={working ? { onClick: interrupt, busy: stopBusy } : undefined}
       />
 
       <StatusBar snap={snap} live={state.live} />

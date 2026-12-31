@@ -652,25 +652,26 @@ func (a *sessionActor) handleTakeControl(msg msgTakeControl) {
 	msg.reply <- nil
 }
 
-// handleStop ends the session through its own front door: claim the seat
-// only when swarm does not hold it, then submit /exit. A held seat surfaces
-// as seat-held rather than displacing its holder.
+// handleStop ends the session through its own front door: a one-shot's
+// interrupt (the aborted turn ends the run), else /exit behind the seat
+// check. A held seat surfaces as seat-held, never displaced.
 func (a *sessionActor) handleStop(msg msgStop) {
 	if !a.ready() {
 		// uncoded on purpose: StopSession then falls back to signals for children
 		msg.reply <- errors.New("session is not connected")
 		return
 	}
+	cctx, cancel := a.callWait()
+	defer cancel()
 	if a.oneshot.Load() {
-		msg.reply <- ctl.Errf(ctl.CodeUnavailable, "one-shot run: it exits on its own once its turn ends")
+		_, err := a.conn.Interrupt(cctx)
+		msg.reply <- err
 		return
 	}
 	if err := a.ensureWriteSeat(); err != nil {
 		msg.reply <- err // seat-held names its holder
 		return
 	}
-	cctx, cancel := a.callWait()
-	defer cancel()
 	msg.reply <- a.conn.Submit(cctx, ctl.SubmitParams{Line: stopLine})
 }
 

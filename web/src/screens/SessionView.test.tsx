@@ -962,14 +962,15 @@ describe('SessionView', () => {
       entries: [],
     })
 
-    // the shape is marked, every control without a verb stands down
+    // the shape is marked, verbless controls stand down, the running turn
+    // carries its stop
     expect(await screen.findByText('one-shot')).toHaveClass('oneshot')
     expect(screen.queryByRole('button', { name: 'Rewind' })).not.toBeInTheDocument()
     expect(screen.queryByTitle('Permission mode')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Toggle tools')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Switch model')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Agent settings' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Queue prompt for the next idle point' }),
     ).not.toBeInTheDocument()

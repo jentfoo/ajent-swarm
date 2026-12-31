@@ -169,7 +169,7 @@ function MenuBody({
       ? sessions.filter((s) => s.groupId === groupIds[0]).map((s) => s.sessionId)
       : []
   const wholeGroup = together && groupMembers.every((id) => menu.sessionIds.includes(id))
-  const stoppable = rows.filter((s) => !childEnded(s.state) && s.oneshot !== true)
+  const stoppable = rows.filter((s) => !childEnded(s.state))
 
   const stop = async () => {
     setStopping(true)
@@ -366,7 +366,7 @@ function MenuBody({
                 Rename…
               </button>
             )}
-            {!ended && !oneshot && withStop && (
+            {!ended && withStop && (
               <button
                 type="button"
                 role="menuitem"
@@ -378,7 +378,17 @@ function MenuBody({
                 onBlur={confirm.onBlur}
                 disabled={stopping}
               >
-                {stopping ? 'Stopping…' : confirm.armed ? 'Stop?' : 'Stop session'}
+                {/* a one-shot's stop is its interrupt, the run ends with the
+                    aborted turn, so the label names the run */}
+                {stopping
+                  ? 'Stopping…'
+                  : confirm.armed
+                    ? oneshot
+                      ? 'Stop run?'
+                      : 'Stop?'
+                    : oneshot
+                      ? 'Stop run'
+                      : 'Stop session'}
               </button>
             )}
             {error !== '' && <p className="error-text">{error}</p>}

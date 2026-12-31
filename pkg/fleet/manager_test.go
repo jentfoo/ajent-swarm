@@ -377,26 +377,28 @@ func TestManager(t *testing.T) {
 			return req.Method == ctl.MethodAttach
 		}))
 
-		// other verbs surface ajent's refusal, code and message intact
-		var ce *ctl.Error
+		// the abort rides the same seatless path as steering
 		_, err = m.Interrupt(t.Context(), sid)
-		require.ErrorAs(t, err, &ce)
-		assert.Equal(t, ctl.CodeUnavailable, ce.Code)
-		assert.Equal(t, "one-shot run: only submit steering is served", ce.Message)
+		require.NoError(t, err)
+		assert.True(t, slices.ContainsFunc(f.Received(), func(req fleettest.RecordedRequest) bool {
+			return req.Method == ctl.MethodInterrupt
+		}))
 
-		// swarm's own verbs name the shape: no exit verb, no idle point
-		err = m.StopSession(t.Context(), sid)
-		require.ErrorAs(t, err, &ce)
-		assert.Equal(t, ctl.CodeUnavailable, ce.Code)
-		assert.Contains(t, ce.Message, "exits on its own")
+		// still-refused verbs surface ajent's refusal, code and message intact
+		var ce *ctl.Error
 		err = m.QueueSubmit(t.Context(), sid, ctl.SubmitParams{Line: "later"})
 		require.ErrorAs(t, err, &ce)
 		assert.Equal(t, ctl.CodeUnavailable, ce.Code)
 		assert.Contains(t, ce.Message, "nothing waits for an idle point")
 
-		// the run leaves the registry with its turn: the ended row keeps the mark
-		f.Exit("")
-		f.RemoveRegistry()
+		// the interrupt is the stop: the run ends with its turn
+		f.OnInterrupt(func() {
+			f.Exit("")
+			f.RemoveRegistry()
+		})
+		require.NoError(t, m.StopSession(t.Context(), sid))
+
+		// the ended row keeps the mark
 		require.NoError(t, m.diff())
 		row, ok := rowFor(m.Sessions(), sid)
 		require.True(t, ok)

@@ -496,11 +496,12 @@ describe('MobileSessionScreen', () => {
       })
     })
 
-    // the glyph marks the shape, every control without a verb stands down
+    // the glyph marks the shape, verbless controls stand down, the running
+    // turn carries its stop
     expect(await screen.findByRole('img', { name: 'one-shot' })).toBeInTheDocument()
     expect(screen.queryByTitle('Switch model')).not.toBeInTheDocument()
     expect(screen.queryByTitle('Permission mode')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Queue prompt for the next idle point' }),
     ).not.toBeInTheDocument()

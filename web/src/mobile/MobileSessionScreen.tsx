@@ -92,7 +92,8 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
   const [showSettings, setShowSettings] = useState(false)
 
   const working = sessionBusy(snap)
-  // a one-shot steers and exits: no interrupt, rewind, tools or settings controls
+  // a one-shot steers and exits: no rewind, tools or settings controls, its
+  // interrupt is the stop
   const oneshot = snap.oneshot === true
   const ended = endedBanner(phase, state.exitReason, row)
   // A live dialog holding the turn takes the composer's and the status bar's
@@ -107,7 +108,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
   // down behind any open layer without naming each one
   const { interrupt, inFlight: stopBusy } = useInterruptStream({
     sessionId,
-    busy: working && !oneshot,
+    busy: working,
     onToast: pushToast,
   })
   // the switcher's own label chain, so a rename follows the user into the view
@@ -138,6 +139,12 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
         <StatusBadge status={headerBadgeOf(working, itemFor(sessionId))} />
         {/* the glyph alone fits the one-line header */}
         {oneshot && <OneshotBadge compact />}
+        {/* the model reads out, switching refuses on a one-shot */}
+        {oneshot && (
+          <span className="badge accent model-chip" title="Model">
+            {snap.model.short || snap.model.key || 'model'}
+          </span>
+        )}
         <GroupChip sessionId={sessionId} />
         {!oneshot && (
           <>
@@ -244,7 +251,7 @@ function MobileSessionSurface({ sessionId }: { sessionId: string }): ReactElemen
           onQueueFailed={(pendingId) => dispatch({ type: 'pendingFailed', pendingId })}
           recall={recall}
           steering={oneshot}
-          stop={working && !oneshot ? { onClick: interrupt, busy: stopBusy } : undefined}
+          stop={working ? { onClick: interrupt, busy: stopBusy } : undefined}
         />
       )}
       {!dialogWaiting && <StatusBar snap={snap} live={state.live} />}

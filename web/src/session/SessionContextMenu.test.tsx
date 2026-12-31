@@ -378,7 +378,7 @@ describe('SessionContextMenu', () => {
     expect(screen.queryByRole('menuitem', { name: 'Stop session' })).toBeNull()
   })
 
-  it('drops stop, settings and chain entries for a one-shot run', async () => {
+  it('drops chain and settings entries for a one-shot run', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL) => {
@@ -403,13 +403,14 @@ describe('SessionContextMenu', () => {
       </MemoryRouter>,
     )
 
-    // none of the three apply to a one-shot
+    // the chain entries and settings still do not apply to a one-shot
     fireEvent.contextMenu(screen.getByTestId('row'), { clientX: 30, clientY: 40 })
     expect(await screen.findByRole('menu')).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Chain new session…' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Chain after…' })).toBeNull()
-    expect(screen.queryByRole('menuitem', { name: 'Stop session' })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: 'Agent settings…' })).toBeNull()
+    // the stop names the run it ends
+    expect(screen.getByRole('menuitem', { name: 'Stop run' })).toBeInTheDocument()
     // the rest stays
     expect(screen.getByRole('menuitem', { name: 'Group…' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: 'Rename…' })).toBeInTheDocument()

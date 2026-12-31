@@ -638,7 +638,7 @@ describe('SwitcherRows', () => {
     expect(screen.queryByText('one-shot')).not.toBeInTheDocument()
   })
 
-  it('offers a live one-shot row neither stop nor settings', async () => {
+  it('offers a live one-shot row the armed stop without settings', async () => {
     stubFacts()
     renderRows([
       row({ sessionId: '01A', oneshot: true }),
@@ -646,10 +646,10 @@ describe('SwitcherRows', () => {
     ])
     await screen.findByText('project')
 
-    // the plain row keeps its armed Stop
+    // the one-shot row carries the armed stop like any live row
     const stops = screen.getAllByRole('button', { name: 'Stop' })
-    expect(stops).toHaveLength(1)
-    expect(stops[0]!.closest<HTMLElement>('[data-session-id]')!.dataset.sessionId).toBe('01B')
+    expect(stops).toHaveLength(2)
+    expect(stops[0]!.closest<HTMLElement>('[data-session-id]')!.dataset.sessionId).toBe('01A')
 
     // its ⋯ menu drops the settings entry
     const user = userEvent.setup()

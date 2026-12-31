@@ -43,7 +43,8 @@ export function StatusHeader({
   // with its refresh, and the short id rides beside any real label
   const label = useSessionLabel(sessionId)
   const short = shortID(sessionId)
-  // a one-shot serves steering alone: no mode, tools, model or settings controls
+  // a one-shot serves steering and its stop: the model chip reads out, the
+  // rest of these controls have no verb to act on
   const oneshot = snap.oneshot === true
 
   return (
@@ -55,6 +56,12 @@ export function StatusHeader({
       <StatusBadge status={headerBadgeOf(working, itemFor(sessionId))} />
       {/* the shape rides beside the kind badge */}
       {oneshot && <OneshotBadge />}
+      {/* the model reads out, switching refuses on a one-shot */}
+      {oneshot && (
+        <span className="badge accent model-chip" title="Model">
+          {snap.model.short || snap.model.key || 'model'}
+        </span>
+      )}
       <GroupChip sessionId={sessionId} />
       {!oneshot && (
         <>

@@ -437,11 +437,12 @@ func (m *Manager) publishChildEvent(sessionID string, frame ChildFrame) {
 	}
 }
 
-// StopSession ends a session: /exit through the control connection first,
-// then SIGTERM and SIGKILL for children swarm spawned, external sessions end
-// through /exit alone, since swarm never signals a process it did not spawn.
-// ctx bounds only the control calls. Stopping an already-exited session
-// succeeds quietly, no other path tears children down (KillOnExit excepted).
+// StopSession ends a session: /exit through the control connection first (a
+// one-shot's interrupt instead, the aborted turn ends the run), then SIGTERM
+// and SIGKILL for children swarm spawned. Externals it did not spawn get the
+// control verb only, swarm never signals them. ctx bounds only the control
+// calls. Stopping an already-exited session succeeds quietly, no other path
+// tears children down (KillOnExit excepted).
 func (m *Manager) StopSession(ctx context.Context, sessionID string) (err error) {
 	// a confirmed stop settles its chains, a refused one leaves them armed:
 	// the pumps park first so no handoff races the stop itself
@@ -489,7 +490,7 @@ func (m *Manager) stopSession(ctx context.Context, sessionID string) error {
 			return err // a coded refusal reaches the caller: a held seat is never displaced
 		}
 		if err != nil {
-			m.log.Warn("stop: /exit failed", "session", sessionID, "err", err)
+			m.log.Warn("stop: control call failed", "session", sessionID, "err", err)
 		} else {
 			exited = true
 		}

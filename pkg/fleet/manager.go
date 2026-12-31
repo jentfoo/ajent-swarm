@@ -130,7 +130,6 @@ type Manager struct {
 	children        map[int]*childProc // by pid, running and exited
 	childBySession  map[string]*childProc
 	chains          map[string]*chainRun      // by chain id, pumps tick off-actor
-	chainSeq        uint64                    // registry insertion counter
 	pendingStops    map[string]string         // parent id -> stop-parent chain, fires once siblings land
 	restoredParks   map[string][]parkedSubmit // session id -> parks waiting for an actor: saved pre-Start, rebinds, rehomes
 	groups          map[string]*groupRun      // by group id

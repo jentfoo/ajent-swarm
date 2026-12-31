@@ -77,7 +77,7 @@ func endStub(t *testing.T, m *Manager, f *fleettest.Stub) {
 func addChainRow(m *Manager, id, parent, child string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.chains[id] = &chainRun{seq: m.nextChainSeqLocked(), ch: Chain{
+	m.chains[id] = &chainRun{ch: Chain{
 		ID: id, ParentID: parent, ChildID: child, State: ChainDone,
 	}}
 }

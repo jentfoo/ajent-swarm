@@ -116,7 +116,7 @@ type Chain struct {
 	// row from before attempts were counted and reads as the first one.
 	Composed     string `json:"-"`
 	FinalAttempt int    `json:"-"`
-	CreatedAt    int64  `json:"createdAt"` // unix milliseconds
+	CreatedAt    int64  `json:"createdAt"` // unix ms, creation order across restarts
 	UpdatedAt    int64  `json:"updatedAt"` // unix milliseconds
 }
 
@@ -134,7 +134,6 @@ type ChainParams struct {
 // Manager.mu guards the whole struct.
 type chainRun struct {
 	ch         Chain
-	seq        uint64 // registry insertion order, breaks CreatedAt ties
 	composed   string // the delivering line, built at handoff
 	prepared   string // the child line with the command block folded in, empty until delivery
 	refusedAt  int64  // unix ms the last retryable refusal landed
@@ -153,11 +152,16 @@ var heldChainDone = func() chan struct{} {
 	return done
 }()
 
-// nextChainSeqLocked hands out the next registry insertion number, restored
-// chains keep their stored order. mu must be held.
-func (m *Manager) nextChainSeqLocked() uint64 {
-	m.chainSeq++
-	return m.chainSeq
+// nextChainStampLocked answers the creation stamp of one new chain: the wall
+// clock, stepped past every registered chain's stamp, so two chains created
+// inside one millisecond still order by creation, the order a restart reads
+// back. mu must be held.
+func (m *Manager) nextChainStampLocked() int64 {
+	now := time.Now().UnixMilli()
+	for _, run := range m.chains {
+		now = max(now, run.ch.CreatedAt+1)
+	}
+	return now
 }
 
 // chainTerminal reports whether a state finished its work and keeps no pump.
@@ -244,9 +248,8 @@ func (m *Manager) CreateChain(ctx context.Context, parent, child string, p Chain
 
 	var seed [4]byte
 	rand.Read(seed[:]) // crypto/rand never fails, nothing sensible to answer anyway
-	now := time.Now().UnixMilli()
-	m.chainSeq++
-	run := &chainRun{seq: m.chainSeq, ch: Chain{
+	now := m.nextChainStampLocked()
+	run := &chainRun{ch: Chain{
 		ID:           "chn_" + hex.EncodeToString(seed[:]),
 		ParentID:     parent,
 		ChildID:      child,
@@ -447,7 +450,13 @@ func (m *Manager) pauseChainsForSession(sessionID string) *pausedChains {
 			frontier = append(frontier, run.ch.ParentID, run.ch.ChildID)
 		}
 	}
-	slices.SortFunc(selected, func(a, b *chainRun) int { return cmp.Compare(a.seq, b.seq) })
+	// creation order, created_at then id, the stored order LoadChains reads back
+	slices.SortFunc(selected, func(a, b *chainRun) int {
+		if a.ch.CreatedAt != b.ch.CreatedAt {
+			return cmp.Compare(a.ch.CreatedAt, b.ch.CreatedAt)
+		}
+		return strings.Compare(a.ch.ID, b.ch.ID)
+	})
 	for _, run := range selected {
 		run.cancel()
 	}
@@ -615,7 +624,7 @@ func (m *Manager) restoreChains(ctx context.Context) {
 		row := byID[ch.ID]
 		if _, ok := reconciled[ch.ID]; ok {
 			// the break just landed, its digest window starts now
-			run := &chainRun{seq: m.nextChainSeqLocked(), ch: *row}
+			run := &chainRun{ch: *row}
 			m.chains[ch.ID] = run
 			continue
 		}
@@ -636,7 +645,7 @@ func (m *Manager) restoreChains(ctx context.Context) {
 		default:
 			continue // unknown states never re-arm a pump
 		}
-		run := &chainRun{seq: m.nextChainSeqLocked(), ch: *row, restoredAt: now}
+		run := &chainRun{ch: *row, restoredAt: now}
 		m.chains[ch.ID] = run
 		//nolint:contextcheck // pumps ride the manager context, never the caller's
 		m.armChainLocked(m.ctx, run)
@@ -740,13 +749,13 @@ type chainClaim struct {
 	reason    string // the failure cause, empty while the link lives
 	held      bool   // the outbound link waits out sessionID's failed turn
 	at        int64  // the chain's last update, unix ms, ranks fresh failures
-	seq       uint64 // registry order, ranks live links and breaks ties
+	createdAt int64  // creation order, created_at then chainID, the stored order LoadChains reads back
 }
 
 // outranks reports whether c takes a slot ahead of o: a live link holds its
 // slot over a failed one, so the picker's occupied edge and the cycle walk
 // keep naming the delivery the registry serves. Among failed links a fresher
-// one wins, among live ones registry order does, so no fold depends on the
+// one wins, among live ones creation order does, so no fold depends on the
 // registry's map order.
 func (c chainClaim) outranks(o chainClaim) bool {
 	if c.failed != o.failed {
@@ -755,11 +764,14 @@ func (c chainClaim) outranks(o chainClaim) bool {
 	if c.failed && c.at != o.at {
 		return c.at > o.at
 	}
-	return c.seq < o.seq
+	if c.createdAt != o.createdAt {
+		return c.createdAt < o.createdAt
+	}
+	return c.chainID < o.chainID
 }
 
 // fresher reports whether c's failure outranks o's: a non-empty cause over an
-// empty one, then the newer update, then registry order.
+// empty one, then the newer update, then creation order.
 func (c chainClaim) fresher(o chainClaim) bool {
 	if (c.reason != "") != (o.reason != "") {
 		return c.reason != ""
@@ -767,7 +779,10 @@ func (c chainClaim) fresher(o chainClaim) bool {
 	if c.at != o.at {
 		return c.at > o.at
 	}
-	return c.seq < o.seq
+	if c.createdAt != o.createdAt {
+		return c.createdAt < o.createdAt
+	}
+	return c.chainID < o.chainID
 }
 
 // chainFoldAccum merges one session's claims into its digest fold.
@@ -856,9 +871,9 @@ func (m *Manager) chainFolds() map[string]chainFold {
 			}
 		}
 		child := chainClaim{sessionID: ch.ChildID, otherID: ch.ParentID, chainID: ch.ID,
-			inbound: true, at: ch.UpdatedAt, seq: run.seq}
+			inbound: true, at: ch.UpdatedAt, createdAt: ch.CreatedAt}
 		parent := chainClaim{sessionID: ch.ParentID, otherID: ch.ChildID, chainID: ch.ID,
-			at: ch.UpdatedAt, seq: run.seq, held: held}
+			at: ch.UpdatedAt, createdAt: ch.CreatedAt, held: held}
 		if fresh {
 			// both endpoints carry the failure: an exited child keeps no digest
 			// row of its own, the parent's row still surfaces the loss
@@ -1037,8 +1052,8 @@ func (m *Manager) chainInboundHeld(parentID string) bool {
 // chainSiblingHeld reports whether another live chain still drives the same
 // parent with its own final prompt: one parent runs one chain's turn at a
 // time, so two final prompts never interleave and each answer stays
-// attributable. The older chain goes first, so two waiting siblings never
-// deadlock.
+// attributable. The older chain goes first, created_at then id, so two waiting
+// siblings never deadlock.
 func (m *Manager) chainSiblingHeld(parentID, selfID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1054,7 +1069,9 @@ func (m *Manager) chainSiblingHeld(parentID, selfID string) bool {
 		if ch.State == ChainFinal {
 			return true // its final turn owns the parent until it settles
 		}
-		if ch.State == ChainWaiting && ch.FinalPrompt != "" && run.seq < self.seq {
+		older := ch.CreatedAt < self.ch.CreatedAt ||
+			(ch.CreatedAt == self.ch.CreatedAt && ch.ID < self.ch.ID)
+		if ch.State == ChainWaiting && ch.FinalPrompt != "" && older {
 			return true
 		}
 	}

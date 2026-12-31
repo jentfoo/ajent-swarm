@@ -396,6 +396,45 @@ func TestCreateChain(t *testing.T) {
 			ChainParams{ChildPrompt: "go"})
 		assert.ErrorIs(t, err, ErrTooManyChains)
 	})
+
+	t.Run("stamps_never_collide", func(t *testing.T) {
+		t.Parallel()
+		m, parent, home := newChainFleet(t)
+		parent.Broadcast(ctl.EventTurnStart, nil) // hold every chain in waiting
+		waitForRunning(t, m, parent, true)
+		mid := chainStub(t, m, home, "01CHILDSESSION00000B")
+		other := chainStub(t, m, home, "01THIRDSESSION000000C")
+
+		// back-to-back creates land inside one millisecond, yet the stored
+		// created_at still orders them the way they were created
+		first, err := m.CreateChain(t.Context(), parent.SessionID(), mid.SessionID(),
+			ChainParams{ChildPrompt: "go"})
+		require.NoError(t, err)
+		second, err := m.CreateChain(t.Context(), parent.SessionID(), other.SessionID(),
+			ChainParams{ChildPrompt: "go"})
+		require.NoError(t, err)
+		assert.Less(t, first.CreatedAt, second.CreatedAt)
+
+		// the store reads them back in that same order
+		rows, err := m.store.LoadChains(t.Context())
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+		assert.Equal(t, []string{first.ID, second.ID}, []string{rows[0].ID, rows[1].ID})
+	})
+}
+
+func TestNextChainStampLocked(t *testing.T) {
+	t.Parallel()
+	m := New(Options{Log: testLogger(), Store: newMemStore(), Discover: noLive, SavedSessions: noSaved})
+
+	m.mu.Lock()
+	first := m.nextChainStampLocked()
+	assert.GreaterOrEqual(t, first, time.Now().Add(-time.Second).UnixMilli())
+	// a registered chain stamped ahead, by a clock that stepped back: the
+	// next stamp lands past it, never beside it
+	m.chains["chn_ahead"] = &chainRun{ch: Chain{ID: "chn_ahead", CreatedAt: first + 5}}
+	assert.Equal(t, first+6, m.nextChainStampLocked())
+	m.mu.Unlock()
 }
 
 // TestChainQueuedChildNaming covers the create-time labeler kick: a queued
@@ -1837,7 +1876,7 @@ func TestChainFolds(t *testing.T) {
 	}
 
 	t.Run("folds_live_chain_both_endpoints", func(t *testing.T) {
-		m := registry(t, chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C",
+		m := registry(t, chainRun{ch: Chain{ID: "chn_1", CreatedAt: 1, ParentID: "01P", ChildID: "01C",
 			State: ChainWaiting, UpdatedAt: now}})
 		assert.Equal(t, map[string]chainFold{
 			"01C": {inbound: "01P", inboundID: "chn_1"},
@@ -1846,7 +1885,7 @@ func TestChainFolds(t *testing.T) {
 	})
 
 	t.Run("folds_fresh_failure_both_endpoints", func(t *testing.T) {
-		m := registry(t, chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C",
+		m := registry(t, chainRun{ch: Chain{ID: "chn_1", CreatedAt: 1, ParentID: "01P", ChildID: "01C",
 			State: ChainFailed, Reason: "child exited", UpdatedAt: now}})
 		assert.Equal(t, map[string]chainFold{
 			"01C": {inbound: "01P", inboundID: "chn_1", inboundFailed: true, failure: "child exited"},
@@ -1856,11 +1895,11 @@ func TestChainFolds(t *testing.T) {
 
 	t.Run("stale_and_quiet_stay_quiet", func(t *testing.T) {
 		m := registry(t,
-			chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C",
+			chainRun{ch: Chain{ID: "chn_1", CreatedAt: 1, ParentID: "01P", ChildID: "01C",
 				State: ChainFailed, Reason: "child exited", UpdatedAt: stale}},
-			chainRun{seq: 2, ch: Chain{ID: "chn_2", ParentID: "01P", ChildID: "01D",
+			chainRun{ch: Chain{ID: "chn_2", CreatedAt: 2, ParentID: "01P", ChildID: "01D",
 				State: ChainCanceled, UpdatedAt: now}},
-			chainRun{seq: 3, ch: Chain{ID: "chn_3", ParentID: "01P", ChildID: "01E",
+			chainRun{ch: Chain{ID: "chn_3", CreatedAt: 3, ParentID: "01P", ChildID: "01E",
 				State: ChainDone, UpdatedAt: now}},
 		)
 		assert.Empty(t, m.chainFolds())
@@ -1871,9 +1910,9 @@ func TestChainFolds(t *testing.T) {
 		// live one keeps naming the delivery the picker and cycle walk read,
 		// the failure still rides the row
 		m := registry(t,
-			chainRun{seq: 1, ch: Chain{ID: "chn_live", ParentID: "01P2", ChildID: "01C",
+			chainRun{ch: Chain{ID: "chn_live", CreatedAt: 1, ParentID: "01P2", ChildID: "01C",
 				State: ChainWaiting, UpdatedAt: now}},
-			chainRun{seq: 2, ch: Chain{ID: "chn_dead", ParentID: "01P1", ChildID: "01C",
+			chainRun{ch: Chain{ID: "chn_dead", CreatedAt: 2, ParentID: "01P1", ChildID: "01C",
 				State: ChainFailed, Reason: "parent exited", UpdatedAt: now}},
 		)
 		assert.Equal(t, chainFold{inbound: "01P2", inboundID: "chn_live",
@@ -1885,9 +1924,9 @@ func TestChainFolds(t *testing.T) {
 
 	t.Run("live_outbound_holds_the_slot", func(t *testing.T) {
 		m := registry(t,
-			chainRun{seq: 1, ch: Chain{ID: "chn_live", ParentID: "01P", ChildID: "01C2",
+			chainRun{ch: Chain{ID: "chn_live", CreatedAt: 1, ParentID: "01P", ChildID: "01C2",
 				State: ChainDelivering, UpdatedAt: now}},
-			chainRun{seq: 2, ch: Chain{ID: "chn_dead", ParentID: "01P", ChildID: "01C1",
+			chainRun{ch: Chain{ID: "chn_dead", CreatedAt: 2, ParentID: "01P", ChildID: "01C1",
 				State: ChainFailed, Reason: "child exited", UpdatedAt: now}},
 		)
 		assert.Equal(t, chainFold{outbound: "01C2", outboundID: "chn_live",
@@ -1898,9 +1937,9 @@ func TestChainFolds(t *testing.T) {
 
 	t.Run("freshest_failure_wins", func(t *testing.T) {
 		m := registry(t,
-			chainRun{seq: 1, ch: Chain{ID: "chn_old", ParentID: "01P1", ChildID: "01C",
+			chainRun{ch: Chain{ID: "chn_old", CreatedAt: 1, ParentID: "01P1", ChildID: "01C",
 				State: ChainFailed, Reason: "parent exited", UpdatedAt: now - 30_000}},
-			chainRun{seq: 2, ch: Chain{ID: "chn_new", ParentID: "01P2", ChildID: "01C",
+			chainRun{ch: Chain{ID: "chn_new", CreatedAt: 2, ParentID: "01P2", ChildID: "01C",
 				State: ChainFailed, Reason: "child exited", UpdatedAt: now}},
 		)
 		assert.Equal(t, chainFold{inbound: "01P2", inboundID: "chn_new",
@@ -1908,11 +1947,11 @@ func TestChainFolds(t *testing.T) {
 	})
 
 	t.Run("oldest_sibling_names_the_slot", func(t *testing.T) {
-		// registry order shuffled, seq decides
+		// registry order shuffled, creation order decides
 		m := registry(t,
-			chainRun{seq: 2, ch: Chain{ID: "chn_2", ParentID: "01P", ChildID: "01C2",
+			chainRun{ch: Chain{ID: "chn_2", CreatedAt: 2, ParentID: "01P", ChildID: "01C2",
 				State: ChainWaiting, UpdatedAt: now}},
-			chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C1",
+			chainRun{ch: Chain{ID: "chn_1", CreatedAt: 1, ParentID: "01P", ChildID: "01C1",
 				State: ChainWaiting, UpdatedAt: now}},
 		)
 		assert.Equal(t, chainFold{outbound: "01C1", outboundID: "chn_1"}, m.chainFolds()["01P"])
@@ -1920,9 +1959,9 @@ func TestChainFolds(t *testing.T) {
 
 	t.Run("hold_adds_across_siblings", func(t *testing.T) {
 		m := registry(t,
-			chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C1",
+			chainRun{ch: Chain{ID: "chn_1", CreatedAt: 1, ParentID: "01P", ChildID: "01C1",
 				State: ChainWaiting, UpdatedAt: now}},
-			chainRun{seq: 2, ch: Chain{ID: "chn_2", ParentID: "01P", ChildID: "01C2",
+			chainRun{ch: Chain{ID: "chn_2", CreatedAt: 2, ParentID: "01P", ChildID: "01C2",
 				State: ChainWaiting, UpdatedAt: now}},
 		)
 		failedTurn(m, "01P")
@@ -1932,9 +1971,9 @@ func TestChainFolds(t *testing.T) {
 
 	t.Run("unheld_sibling_keeps_the_hold", func(t *testing.T) {
 		m := registry(t,
-			chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C1",
+			chainRun{ch: Chain{ID: "chn_1", CreatedAt: 1, ParentID: "01P", ChildID: "01C1",
 				State: ChainWaiting, UpdatedAt: now}},
-			chainRun{seq: 2, ch: Chain{ID: "chn_2", ParentID: "01P", ChildID: "01C2",
+			chainRun{ch: Chain{ID: "chn_2", CreatedAt: 2, ParentID: "01P", ChildID: "01C2",
 				State: ChainDelivering, UpdatedAt: now}}, // past its gate, never held
 		)
 		failedTurn(m, "01P")
@@ -1943,16 +1982,16 @@ func TestChainFolds(t *testing.T) {
 	})
 
 	t.Run("clean_turn_carries_no_hold", func(t *testing.T) {
-		m := registry(t, chainRun{seq: 1, ch: Chain{ID: "chn_1", ParentID: "01P", ChildID: "01C",
+		m := registry(t, chainRun{ch: Chain{ID: "chn_1", CreatedAt: 1, ParentID: "01P", ChildID: "01C",
 			State: ChainWaiting, UpdatedAt: now}})
 		assert.Equal(t, chainFold{outbound: "01C", outboundID: "chn_1"}, m.chainFolds()["01P"])
 	})
 
 	t.Run("failure_names_the_freshest_link", func(t *testing.T) {
 		m := registry(t,
-			chainRun{seq: 1, ch: Chain{ID: "chn_in", ParentID: "01A", ChildID: "01M",
+			chainRun{ch: Chain{ID: "chn_in", CreatedAt: 1, ParentID: "01A", ChildID: "01M",
 				State: ChainFailed, Reason: "parent exited", UpdatedAt: now}},
-			chainRun{seq: 2, ch: Chain{ID: "chn_out", ParentID: "01M", ChildID: "01Z",
+			chainRun{ch: Chain{ID: "chn_out", CreatedAt: 2, ParentID: "01M", ChildID: "01Z",
 				State: ChainFailed, Reason: "child exited", UpdatedAt: now + 1}},
 		)
 		// both links ride a slot, the fresher failure names the line
@@ -1964,9 +2003,9 @@ func TestChainFolds(t *testing.T) {
 
 	t.Run("dual_roles_stack", func(t *testing.T) {
 		m := registry(t,
-			chainRun{seq: 1, ch: Chain{ID: "chn_a", ParentID: "01A", ChildID: "01M",
+			chainRun{ch: Chain{ID: "chn_a", CreatedAt: 1, ParentID: "01A", ChildID: "01M",
 				State: ChainWaiting, UpdatedAt: now}},
-			chainRun{seq: 2, ch: Chain{ID: "chn_z", ParentID: "01M", ChildID: "01Z",
+			chainRun{ch: Chain{ID: "chn_z", CreatedAt: 2, ParentID: "01M", ChildID: "01Z",
 				State: ChainDelivering, UpdatedAt: now}},
 		)
 		assert.Equal(t, chainFold{

@@ -71,14 +71,15 @@ test('the session card reports online with the reply visible after reload', asyn
   // the committed history survives a fresh subscription; scoped to the transcript
   // and exact because the auto-titler lands the same sentence as the page title
   // (the fake provider answers every prompt alike) and the turn-end status line
-  // quotes the reply
+  // quotes the reply. Latest, not only: this session collects turns from other
+  // tests, and any committed reply proves the history reloaded
   await card.getByRole('link', { name: 'Open' }).click()
   const reply = page
     .getByRole('region', { name: 'Transcript' })
     .getByText('The smoke test reply.', {
       exact: true,
     })
-  await expect(reply).toBeVisible({ timeout: 30_000 })
+  await expect(reply.last()).toBeVisible({ timeout: 30_000 })
 })
 
 test('the job editor keeps its action footer visible while the form scrolls', async ({ page }) => {
@@ -104,11 +105,13 @@ test('the job editor keeps its action footer visible while the form scrolls', as
   expect(box).not.toBeNull()
   expect(box!.y + box!.height).toBeLessThanOrEqual(await page.evaluate(() => window.innerHeight))
 
-  // and the save action still works from that always-visible footer
-  await page.getByRole('textbox', { name: /^Name/ }).fill('e2e-sticky')
+  // and the save action still works from that always-visible footer; the name
+  // is unique per run so a repeat never trips the job-name conflict
+  const jobName = `e2e-sticky-${Date.now()}`
+  await page.getByRole('textbox', { name: /^Name/ }).fill(jobName)
   await page.getByLabel(/Workspace directory/).fill(workspace)
   await page.getByRole('button', { name: 'Create job' }).click()
-  await expect(page.getByText('Job “e2e-sticky” saved.')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(`Job “${jobName}” saved.`)).toBeVisible({ timeout: 15_000 })
 })
 
 test('reduced motion leaves overlay entrances at zero duration', async ({ page }) => {
@@ -172,31 +175,56 @@ test('the phone session fits its width through a waiting dialog', async ({ brows
 
     // the fake session reports a short bar, so seed a realistic one: more
     // chips than a 320px row holds must wrap onto a second line, never widen
-    // the bar or the page
-    await page.evaluate(() => {
-      const bar = document.querySelector('.status-bar')!
-      for (const text of [
-        'context 120k',
-        'agents 2 active · 5 total · 3 done',
-        '3 queued',
-        '14 turns',
-        'auto+write',
-      ]) {
-        const chip = document.createElement('span')
-        chip.className = 'badge'
-        chip.textContent = text
-        bar.appendChild(chip)
-      }
-    })
-    expect(await fitsWidth()).toBe(true)
-    const wrappedBelow = await page.evaluate(() => {
-      const bar = document.querySelector('.status-bar')!
-      const lead = bar.querySelector('.spinner')!.getBoundingClientRect()
-      return [...bar.children].some(
-        (el) => !el.classList.contains('sr-only') && el.getBoundingClientRect().top >= lead.bottom,
+    // the bar or the page. Seeding and measuring share one evaluate: a
+    // stream-driven re-render between calls replaces the bar's children and
+    // drops the seeded chips, so a bar caught mid-repaint returns null and
+    // the poll retries.
+    const seedBar = () =>
+      page.evaluate(() => {
+        const bar = document.querySelector('.status-bar')
+        if (bar === null) return null
+        const lead = bar.querySelector('.spinner')
+        if (lead === null) return null
+        const chips = [
+          'context 120k',
+          'agents 2 active · 5 total · 3 done',
+          '3 queued',
+          '14 turns',
+          'auto+write',
+        ].map((text) => {
+          const chip = document.createElement('span')
+          chip.className = 'badge'
+          chip.textContent = text
+          bar.appendChild(chip)
+          return chip
+        })
+        const content = document.querySelector('.mobile-content') as HTMLElement
+        // keep in step with fitsWidth above: the same checks, read while the
+        // seeded chips are still in the bar
+        const fits =
+          content.scrollWidth <= content.clientWidth &&
+          document.documentElement.scrollWidth <= window.innerWidth &&
+          bar.scrollWidth <= bar.clientWidth
+        const leadBottom = lead.getBoundingClientRect().bottom
+        const wrappedBelow = [...bar.children].some(
+          (el) => !el.classList.contains('sr-only') && el.getBoundingClientRect().top >= leadBottom,
+        )
+        for (const chip of chips) chip.remove()
+        return { fits, wrappedBelow }
+      })
+    let seeded!: NonNullable<Awaited<ReturnType<typeof seedBar>>>
+    await expect
+      .poll(
+        async () => {
+          const measured = await seedBar()
+          if (measured !== null) seeded = measured
+          return measured
+        },
+        { timeout: 30_000 },
       )
-    })
-    expect(wrappedBelow).toBe(true)
+      .not.toBeNull()
+    expect(seeded.fits).toBe(true)
+    expect(seeded.wrappedBelow).toBe(true)
 
     // one gated bash call parks the turn on a permission dialog (exact: the
     // dock's live region announces the same sentence)
@@ -615,6 +643,13 @@ test.describe('mobile touch floors', () => {
         }
         expect(value).toBeGreaterThanOrEqual(44)
       }
+
+      // the dialog was only staged for the floor measurements: deny it and
+      // wait the turn out, so the session never stays parked on an open
+      // dialog that a later test tapping this row would find instead of a
+      // composer
+      await page.getByRole('button', { name: 'Deny', exact: true }).click()
+      await expect(prompt).toBeEnabled({ timeout: 30_000 })
     } finally {
       await phone.close()
     }
@@ -639,34 +674,47 @@ test.describe('mobile touch floors', () => {
 
       // jsdom cannot lay out and the harness produces no real refusal, so seed
       // one: the wrapper keeps its behaviour role while the span joins the
-      // row's own flex lines
-      await page.evaluate(() => {
-        const trailing = document.querySelector('.switch-row .switch-trailing')
-        if (trailing === null) throw new Error('no switcher row rendered')
-        const refusal = document.createElement('span')
-        refusal.className = 'error-text'
-        refusal.textContent =
-          'resume refused: the recorded workspace has moved and the session cannot restart from it'
-        trailing.appendChild(refusal)
-      })
-
-      // the refusal sits under both columns, spans the row and never widens
-      // the page; every measurement reads the same first row
-      const layout = await page.evaluate(() => {
-        const row = document.querySelector('.switch-row')!
-        const refusal = row.querySelector('.switch-trailing > .error-text')!
-        const buttons = row.querySelectorAll('.switch-trailing > button')
-        const box = refusal.getBoundingClientRect()
-        const last = buttons[buttons.length - 1]!.getBoundingClientRect()
-        return {
-          top: box.top,
-          buttonsBottom: last.bottom,
-          width: box.width,
-          rowWidth: row.getBoundingClientRect().width,
-          scrollWidth: document.documentElement.scrollWidth,
-          innerWidth: window.innerWidth,
-        }
-      })
+      // row's own flex lines. Seeding and measuring share one evaluate: a
+      // stream-driven re-render between calls replaces the row's children and
+      // drops the injected span, so a row caught mid-repaint returns null and
+      // the poll retries.
+      const measure = () =>
+        page.evaluate(() => {
+          const row = document.querySelector('.switch-row')
+          if (row === null) return null
+          const trailing = row.querySelector('.switch-trailing')
+          if (trailing === null) return null
+          const buttons = row.querySelectorAll('.switch-trailing > button')
+          const last = buttons.item(buttons.length - 1)
+          if (last === null) return null
+          const refusal = document.createElement('span')
+          refusal.className = 'error-text'
+          refusal.textContent =
+            'resume refused: the recorded workspace has moved and the session cannot restart from it'
+          trailing.appendChild(refusal)
+          const box = refusal.getBoundingClientRect()
+          const layout = {
+            top: box.top,
+            buttonsBottom: last.getBoundingClientRect().bottom,
+            width: box.width,
+            rowWidth: row.getBoundingClientRect().width,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          }
+          refusal.remove()
+          return layout
+        })
+      let layout!: NonNullable<Awaited<ReturnType<typeof measure>>>
+      await expect
+        .poll(
+          async () => {
+            const measured = await measure()
+            if (measured !== null) layout = measured
+            return measured
+          },
+          { timeout: 30_000 },
+        )
+        .not.toBeNull()
       expect(layout.top).toBeGreaterThanOrEqual(layout.buttonsBottom)
       expect(layout.width).toBeGreaterThanOrEqual(layout.rowWidth * 0.9)
       expect(layout.scrollWidth).toBeLessThanOrEqual(layout.innerWidth)

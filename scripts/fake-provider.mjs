@@ -48,11 +48,14 @@ const server = http.createServer((req, res) => {
       choices: [{ index: 0, delta, finish_reason }],
     })
     const messages = JSON.parse(body || '{}').messages ?? []
-    // JSON.stringify reads a body as text, string or part list alike
-    const asked = messages.some(
-      (m) => m.role === 'user' && JSON.stringify(m.content ?? '').includes(toolPrompt),
-    )
-    const answered = messages.some((m) => m.role === 'tool')
+    // JSON.stringify reads a body as text, string or part list alike. The gate
+    // is per turn: only a tool answer recorded after the latest user prompt
+    // counts as answered, so re-asking in a session that already ran one tool
+    // call still parks on the barrier.
+    const lastUser = messages.findLastIndex((m) => m.role === 'user')
+    const asked =
+      lastUser >= 0 && JSON.stringify(messages[lastUser].content ?? '').includes(toolPrompt)
+    const answered = messages.slice(lastUser + 1).some((m) => m.role === 'tool')
     send(chunk({ role: 'assistant' }))
     if (asked && !answered) {
       send(chunk({ tool_calls: [toolCall] }))

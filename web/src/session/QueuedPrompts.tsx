@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { shortID } from './names'
+import { shortID } from '../lib/format'
 import type { DroppedQueueRow, PendingSubmit } from '../state/eventApplier'
 import type { QueueRow } from '../api/types'
 

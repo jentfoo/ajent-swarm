@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { RefObject } from 'react'
+
+import { useLatest } from '../hooks/primitives/useLatest'
+import { plainUnclaimed } from '../lib/keys'
 
 // Open overlay layers, outermost first. ModalShell cards, MenuPopover layers
 // and the mobile sheets and pushed screens share this one order, so exactly
@@ -34,10 +37,7 @@ export function useOverlayDismiss<T extends HTMLElement>(
   onClose: () => void,
 ): void {
   // latest onClose, so the key listener never resubscribes
-  const closeRef = useRef(onClose)
-  useEffect(() => {
-    closeRef.current = onClose
-  })
+  const closeRef = useLatest(onClose)
 
   // captured once at first render on purpose: content-level autoFocus only
   // fires later, at commit, so this stays the element closing hands focus
@@ -53,9 +53,7 @@ export function useOverlayDismiss<T extends HTMLElement>(
 
     const onKey = (ev: KeyboardEvent) => {
       // only the topmost layer answers, and never a press claimed elsewhere
-      if (ev.key !== 'Escape' || ev.ctrlKey || ev.metaKey || ev.altKey) return
-      if (ev.defaultPrevented || !overlayTopmost(el)) return
-      if (ev.isComposing) return // an IME mid-composition keeps its keys
+      if (ev.key !== 'Escape' || !plainUnclaimed(ev) || !overlayTopmost(el)) return
       closeRef.current()
     }
     window.addEventListener('keydown', onKey)
@@ -67,5 +65,5 @@ export function useOverlayDismiss<T extends HTMLElement>(
       window.removeEventListener('keydown', onKey)
       if (restore !== null && restore.isConnected) restore.focus()
     }
-  }, [ref, restore])
+  }, [ref, restore, closeRef])
 }

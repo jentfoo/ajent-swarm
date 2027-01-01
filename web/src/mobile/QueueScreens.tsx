@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 
-import { QueueFields, queueSubmitLabel } from '../workspace/QueueFields'
+import { QueueFields } from '../workspace/QueueFields'
 import type { QueueFollowForm } from '../workspace/useQueueFollowForm'
 import { PushedScreen } from './PushedScreen'
 
@@ -26,17 +26,7 @@ export function QueueScreen({
       }}
     >
       <div className="settings-screen-body">
-        <QueueFields
-          form={form}
-          footer={
-            <div className="editor-actions">
-              <span className="spacer" style={{ flex: 1 }} />
-              <button className="primary" type="submit" disabled={form.saving || form.pending}>
-                {form.saving ? 'Chaining…' : queueSubmitLabel()}
-              </button>
-            </div>
-          }
-        />
+        <QueueFields form={form} />
       </div>
     </PushedScreen>
   )

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   chainLineHeader,
-  composeChainedLine,
   deriveBlocks,
   isRenderableImage,
   maxRecallPrompts,
@@ -10,7 +9,16 @@ import {
   recallPrompts,
   splitChained,
 } from './derive'
-import type { DerivedBlock, RecallPrompt, ToolCallInfo } from './derive'
+
+// composeChainedLine builds one chained line exactly as the server composes
+// it, the single template shared by the pump's wire format and the tests.
+const chainLineSep = '\n\n----\n\n'
+
+function composeChainedLine(body: string, prompt: string): string {
+  return `${chainLineHeader}\n${body}${chainLineSep}${prompt}`
+}
+import type { DerivedBlock, RecallPrompt } from './derive'
+import type { ToolCallView } from './eventApplier'
 import type { Entry } from '../api/types'
 
 // Fixtures transcribed from ajent's docs/control-api.md entry shapes, the
@@ -51,7 +59,7 @@ function injectedEntry(id: string, text: string): Entry {
 }
 
 // callPartsOf flattens an assistant block's calls, text parts stay inline.
-function callPartsOf(block: DerivedBlock): ToolCallInfo[] {
+function callPartsOf(block: DerivedBlock): ToolCallView[] {
   if (block.kind !== 'assistant') return []
   return block.parts.flatMap((p) => (p.kind === 'call' ? [p.call] : []))
 }
@@ -238,7 +246,7 @@ describe('deriveBlocks assistant shape', () => {
     // parts preserve the wire's content order: text, call, then the closing text
     expect(block.parts).toEqual([
       { kind: 'text', text: 'first' },
-      { kind: 'call', call: { id: 'c9', name: 'edit', input: { path: '/x' } } },
+      { kind: 'call', call: { outputs: [], id: 'c9', name: 'edit', input: { path: '/x' } } },
       { kind: 'text', text: 'second' },
     ])
     expect(block.thinking).toEqual(['reasoning'])
@@ -272,11 +280,15 @@ describe('deriveBlocks assistant shape', () => {
     ])
     const map = new Map([assistant].map((e) => [e.id, e]))
     const out = deriveBlocks(['01A'], map, undefined, verdicts)
-    expect(callPartsOf(out[0])).toEqual([{ id: 'c1', name: 'bash', verdict: 'auto allowed' }])
+    expect(callPartsOf(out[0])).toEqual([
+      { outputs: [], id: 'c1', name: 'bash', input: undefined, verdict: 'auto allowed' },
+    ])
 
     // no verdicts captured: cards render exactly as before
     const bare = deriveBlocks(['01A'], map)
-    expect(callPartsOf(bare[0])).toEqual([{ id: 'c1', name: 'bash' }])
+    expect(callPartsOf(bare[0])).toEqual([
+      { outputs: [], id: 'c1', name: 'bash', input: undefined },
+    ])
   })
 })
 

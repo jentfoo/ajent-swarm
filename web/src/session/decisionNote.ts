@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useReducer, useRef } from 'react'
 
-import { ApiError } from '../api/client'
-import { sessions } from '../api/endpoints'
+import { useLatest } from '../hooks/primitives/useLatest'
+
 import type { InteractionPending, ResolveAnswer } from '../api/types'
 import type { DialogAnswerOutcome } from './dialogResolve'
+import { postDialogResolve } from './dialogResolve'
 
 // Markers match case-insensitively as substrings so upstream wording drift
 // ("Deny this call", "add a reason for denying") never breaks the flow. Option
@@ -33,7 +34,7 @@ export function isPermitDialog(dialog: InteractionPending): boolean {
 // reasonAskDeny tolerantly matches the barrier's follow-up note ask by
 // prompt: "reason for denying" or "note for allowing" today. It reports the
 // ask's flavor, undefined when the prompt is not the note ask at all.
-export function reasonAskDeny(prompt: string): boolean | undefined {
+function reasonAskDeny(prompt: string): boolean | undefined {
   const p = prompt.toLowerCase()
   if (p.includes(denyAskMarker)) return true
   if (p.includes(allowAskMarker)) return false
@@ -197,12 +198,8 @@ export function usePermitNoteAutoAnswer(
   const timersRef = useRef(new Map<number, ReturnType<typeof setTimeout>>())
   const inFlightRef = useRef(new Set<number>())
   // the callbacks ride refs, so parent re-renders never rearm the scan
-  const answeredRef = useRef(onAnswered)
-  const outcomeRef = useRef(onAnswerOutcome)
-  useEffect(() => {
-    answeredRef.current = onAnswered
-    outcomeRef.current = onAnswerOutcome
-  }, [onAnswered, onAnswerOutcome])
+  const answeredRef = useLatest(onAnswered)
+  const outcomeRef = useLatest(onAnswerOutcome)
 
   // layout effect so suppression lands before the ask can paint a frame
   useLayoutEffect(() => {
@@ -231,25 +228,18 @@ export function usePermitNoteAutoAnswer(
       // ownership rides the submit, not the response: the ask's settled frame
       // takes the stream and can land first
       answeredRef.current(id)
-      sessions
-        .resolve(sessionId, body)
-        .then(
-          () => outcomeRef.current(id, true),
-          (err: unknown) => {
-            // settled keeps its benign meaning everywhere, matching the card,
-            // the lost race still reads as this surface's answer. Any other
-            // failure reports refused and re-renders the ask for hand
-            // answering with the intent spent.
-            const settled = err instanceof ApiError && err.code === 'settled'
-            outcomeRef.current(id, settled)
-            if (!settled) applySuppression({ type: 'reveal', id })
-          },
-        )
+      postDialogResolve(sessionId, body)
+        .then((landed) => {
+          // a refusal re-renders the ask for hand answering with the intent
+          // spent, a landed or settled answer keeps it hidden
+          outcomeRef.current(id, landed)
+          if (!landed) applySuppression({ type: 'reveal', id })
+        })
         .finally(() => {
           inFlightRef.current.delete(id)
         })
     }
-  }, [dialogs, sessionId])
+  }, [answeredRef, outcomeRef, dialogs, sessionId])
 
   useEffect(() => {
     // intents never outlive their dock, copies quiet the stale-ref lint

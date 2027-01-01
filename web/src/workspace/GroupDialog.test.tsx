@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DraftSurfaces } from '../DraftSurfaces'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
-import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
+import { WorkspaceProvider, useDrafts } from '../providers/workspace'
 import type { SessionStatus } from '../api/types'
 
 // The editor's contract with the wire: rename commits on blur and Enter and an
@@ -102,7 +102,7 @@ describe('GroupDialog', () => {
   // DraftProbe publishes the workspace setter so a test opens the editor like
   // every entry point does.
   function DraftProbe({ sessionId }: { sessionId: string }) {
-    const { setGroupDraft } = useWorkspace()
+    const { setGroupDraft } = useDrafts()
     return <button data-testid="open-draft" onClick={() => setGroupDraft({ sessionId })} />
   }
 

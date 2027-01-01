@@ -1,10 +1,10 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 
 import { describeError } from '../api/errors'
+import { useToastFn } from '../ui/toastContext'
 import { sessions as sessionAPI } from '../api/endpoints'
-import { useMediaQuery } from '../hooks/useMediaQuery'
-import { MenuPopover } from './MenuPopover'
-import { OverlayMenu } from './OverlayMenu'
+import { useInFlight } from '../hooks/primitives/useInFlight'
+import { ChipMenu } from './ChipMenu'
 
 // The permission gate's fixed upstream vocabulary, mode.set refuses anything
 // else. Order matches ajent's own cycle so the menu reads as a progression.
@@ -21,24 +21,19 @@ const permissionModes = ['allow-read', 'auto', 'auto+write', 'allow-all', 'block
 export function ModeMenu({
   sessionId,
   mode,
-  onToast,
   onApplied,
 }: {
   sessionId: string
   mode: string
-  onToast: (text: string, level?: 'info' | 'error') => void
   onApplied?: (mode: string) => void
 }) {
   const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const chipRef = useRef<HTMLButtonElement>(null)
-  // read live rather than at import: tests stub the pointer class per render
-  const touch = useMediaQuery('(pointer: coarse)')
+  const onToast = useToastFn()
+  const flight = useInFlight()
 
   const pick = useCallback(
     async (next: string) => {
-      if (busy) return
-      setBusy(true)
+      if (!flight.enter()) return
       try {
         const res = await sessionAPI.setMode(sessionId, next)
         onApplied?.(res.mode ?? '')
@@ -46,10 +41,10 @@ export function ModeMenu({
       } catch (err) {
         onToast(describeError(err, 'Mode change refused.'), 'error')
       } finally {
-        setBusy(false)
+        flight.leave()
       }
     },
-    [busy, sessionId, onToast, onApplied],
+    [flight, sessionId, onToast, onApplied],
   )
 
   if (mode === '') return null // no gate exists on this session
@@ -70,35 +65,17 @@ export function ModeMenu({
   ))
 
   return (
-    <div className="model-menu">
-      <button
-        ref={chipRef}
-        type="button"
-        className="badge mode-chip"
-        disabled={busy}
-        title="Permission mode"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        mode: {mode}
-      </button>
-      {open &&
-        (touch ? (
-          <OverlayMenu anchorRef={chipRef} label="Permission mode" onClose={() => setOpen(false)}>
-            {items}
-          </OverlayMenu>
-        ) : (
-          <MenuPopover
-            anchorRef={chipRef}
-            role="menu"
-            aria-label="Permission mode"
-            className="menu card"
-            onClose={() => setOpen(false)}
-          >
-            {items}
-          </MenuPopover>
-        ))}
-    </div>
+    <ChipMenu
+      className="model-menu"
+      menuLabel="Permission mode"
+      title="Permission mode"
+      chipClassName="badge mode-chip"
+      chipLabel={<>mode: {mode}</>}
+      open={open}
+      onToggle={() => setOpen((v) => !v)}
+      disabled={flight.busy}
+    >
+      {items}
+    </ChipMenu>
   )
 }

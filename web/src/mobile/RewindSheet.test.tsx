@@ -1,8 +1,9 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RewindSheet } from './RewindSheet'
+import { renderWithToasts } from '../test/renderWithToasts'
 import { RewindDialog } from '../session/RewindDialog'
 import type { RewindCandidates } from '../api/types'
 
@@ -76,8 +77,8 @@ function stubCandidates(reply: () => RewindCandidates): Record<string, unknown>[
 }
 
 function renderSheet() {
-  return render(
-    <RewindSheet sessionId="01S" open onClose={() => {}} onPrefill={() => {}} onToast={() => {}} />,
+  return renderWithToasts(
+    <RewindSheet sessionId="01S" open onClose={() => {}} onPrefill={() => {}} />,
   )
 }
 
@@ -134,24 +135,8 @@ describe('RewindSheet', () => {
 
     // close, recover the transport, reopen: the old failure is gone
     fail = false
-    rerender(
-      <RewindSheet
-        sessionId="01S"
-        open={false}
-        onClose={() => {}}
-        onPrefill={() => {}}
-        onToast={() => {}}
-      />,
-    )
-    rerender(
-      <RewindSheet
-        sessionId="01S"
-        open
-        onClose={() => {}}
-        onPrefill={() => {}}
-        onToast={() => {}}
-      />,
-    )
+    rerender(<RewindSheet sessionId="01S" open={false} onClose={() => {}} onPrefill={() => {}} />)
+    rerender(<RewindSheet sessionId="01S" open onClose={() => {}} onPrefill={() => {}} />)
 
     expect(await screen.findByText('first prompt')).toBeInTheDocument()
     expect(screen.queryByText(/candidates refused/)).not.toBeInTheDocument()
@@ -200,8 +185,8 @@ describe('RewindSheet', () => {
 
   it('matches the desktop dialog row for row', async () => {
     stubCandidates(() => forks)
-    const desktop = render(
-      <RewindDialog sessionId="01S" onClose={() => {}} onToast={() => {}} onPrefill={() => {}} />,
+    const desktop = renderWithToasts(
+      <RewindDialog sessionId="01S" onClose={() => {}} onPrefill={() => {}} />,
     )
     const phone = renderSheet()
 
@@ -254,16 +239,9 @@ describe('RewindSheet', () => {
       ],
     }))
     const onClose = vi.fn()
-    const onToast = vi.fn()
     const onPrefill = vi.fn()
-    render(
-      <RewindSheet
-        sessionId="01S"
-        open
-        onClose={onClose}
-        onToast={onToast}
-        onPrefill={onPrefill}
-      />,
+    const { pushToast: onToast } = renderWithToasts(
+      <RewindSheet sessionId="01S" open onClose={onClose} onPrefill={onPrefill} />,
     )
 
     await user.click(await screen.findByTestId('rewind-01U'))
@@ -271,7 +249,9 @@ describe('RewindSheet', () => {
     expect(onToast).toHaveBeenCalledWith('Rewound onto user.', 'info')
     expect(onToast).toHaveBeenCalledWith('The prompt was too large to prefill in full.', 'error')
     // the warning lands before the prefill does
-    expect(onToast.mock.invocationCallOrder[1]).toBeLessThan(onPrefill.mock.invocationCallOrder[0])
+    expect(vi.mocked(onToast).mock.invocationCallOrder[1]).toBeLessThan(
+      onPrefill.mock.invocationCallOrder[0],
+    )
     expect(onPrefill).toHaveBeenCalledWith('big…')
     expect(onClose).toHaveBeenCalled()
   })

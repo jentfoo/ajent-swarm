@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { describeError, launchPendingCopy } from '../api/errors'
+import { useInFlight } from './primitives/useInFlight'
+import { useLatest } from './primitives/useLatest'
 import { fleet } from '../api/endpoints'
 import type { LaunchRequest, SavedSession } from '../api/types'
 import { useAuth } from '../providers/auth'
@@ -31,7 +33,7 @@ async function blockedTarget(target: string): Promise<boolean> {
 // ResumeOptions are the launch options a manual resume passes back, so the
 // relaunched session runs the way it was launched. Ajent restores the model
 // and tools from the transcript, the command prefix only swarm knows.
-export interface ResumeOptions {
+interface ResumeOptions {
   model?: string
   commandPrefix?: string
   blocked?: boolean // recorded in a newer format the running ajent cannot resume
@@ -51,19 +53,13 @@ export function useResume(onResumed?: (sessionId: string) => void | Promise<void
   const { home } = useAuth()
   const [resumingId, setResumingId] = useState<string | null>(null)
   const [error, setError] = useState('')
-  // onResumed rides a ref so resume stays stable across renders
-  const onResumedRef = useRef(onResumed)
-  useEffect(() => {
-    onResumedRef.current = onResumed
-  })
-  // home rides a ref beside it, for the same stability
-  const homeRef = useRef(home)
-  useEffect(() => {
-    homeRef.current = home
-  })
-  // mirrors resumingId synchronously, so an overlapping click cannot start a
-  // second launch behind a button that has not re-rendered disabled yet
-  const inflightRef = useRef(false)
+  // onResumed and home ride refs so resume stays stable across renders
+  const onResumedRef = useLatest(onResumed)
+  const homeRef = useLatest(home)
+  // the flight guard mirrors resumingId synchronously, so an overlapping
+  // click cannot start a second launch behind a button that has not
+  // re-rendered disabled yet
+  const flight = useInFlight()
 
   const resume = useCallback(
     async (workspace: string, target: string, options?: ResumeOptions): Promise<void> => {
@@ -72,8 +68,7 @@ export function useResume(onResumed?: (sessionId: string) => void | Promise<void
         setError(blockedResumeCopy)
         return
       }
-      if (inflightRef.current) return
-      inflightRef.current = true
+      if (!flight.enter()) return
       setResumingId(target)
       setError('')
       try {
@@ -98,11 +93,11 @@ export function useResume(onResumed?: (sessionId: string) => void | Promise<void
       } catch (err) {
         setError(describeError(err, 'Resume failed.'))
       } finally {
-        inflightRef.current = false
+        flight.leave()
         setResumingId(null)
       }
     },
-    [navigate],
+    [flight, navigate, homeRef, onResumedRef],
   )
 
   return { resume, resumingId, error }

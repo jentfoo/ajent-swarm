@@ -3,11 +3,11 @@ import type { ComponentProps } from 'react'
 
 import { describeError } from '../api/errors'
 import { groupsApi, sessions as sessionAPI } from '../api/endpoints'
-import type { Toasts } from './Toasts'
-import { useToasts } from './useToasts'
+import type { Toasts } from '../ui/Toasts'
+import { useToasts } from '../ui/useToasts'
 import { useAuth } from '../providers/auth'
 import { useSwarm } from '../providers/swarm'
-import { tildePath } from '../session/names'
+import { tildePath } from '../lib/format'
 
 // useGroupWrites is the one grouping write path every surface shares: the
 // drop's join and the editor's rename, recolor, remove and dissolve.

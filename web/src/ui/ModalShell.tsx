@@ -1,18 +1,13 @@
-import { createContext, useCallback, useEffect, useContext, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef } from 'react'
 import type { ReactElement, ReactNode, RefObject } from 'react'
 
-import { overlayTopmost, useOverlayDismiss } from './overlayStack'
+import { useLatest } from '../hooks/primitives/useLatest'
+import { pressIsUnclaimed } from './keys'
+import { overlayTopmost } from './overlayStack'
 import { CloseIcon } from './icons'
-import { useFocusTrap } from './useFocusTrap'
-import { useOverlayBack } from './useOverlayBack'
-
-// HistoryShield ties one dialog to browser history for as long as it mounts:
-// platform back and the browser back button call `onClose` instead of
-// unmounting whatever hosts the dialog. It renders nothing itself.
-function HistoryShield({ onClose }: { onClose: () => void }) {
-  useOverlayBack(onClose)
-  return null
-}
+import { useDiscardGuard } from './useDiscardGuard'
+import { useOverlayLayer } from './useOverlayLayer'
+import { HistoryShield } from './useOverlayBack'
 
 // RequestCloseContext carries a shell's guarded close to its content: an
 // in-form dismiss button rides the same discard confirm as Escape and ×.
@@ -34,7 +29,9 @@ const RequestCloseContext = createContext<(() => void) | null>(null)
 // closing while dirty holds. It also mounts a history entry for the dialog's
 // lifetime, so platform back reaches that same guard instead of unmounting the
 // form behind it. Content Cancel buttons ride that guard through
-// ModalCancelButton. Omit `dirty` to close on every affordance directly.
+// ModalCancelButton. `historyLayer` mounts that history entry for clean
+// dialogs too, so platform back closes them. Omit both to close on every
+// affordance directly.
 // `cardRef` hands the card element to the caller, for content that must know
 // its scroll owner (the run detail's recorded transcript).
 export function ModalShell({
@@ -43,6 +40,7 @@ export function ModalShell({
   showClose = false,
   onKey,
   dirty,
+  historyLayer = false,
   cardRef,
   onClose,
   children,
@@ -51,8 +49,10 @@ export function ModalShell({
   className?: string
   showClose?: boolean
   onKey?: (ev: KeyboardEvent) => void
-  // any value mounts the history guard; true makes close requests ask first
+  // any value mounts the discard guard; true makes close requests ask first
   dirty?: boolean
+  // mounts a history entry even without dirty, so platform back closes it
+  historyLayer?: boolean
   cardRef?: RefObject<HTMLDivElement | null>
   onClose: () => void
   children: ReactNode
@@ -60,60 +60,20 @@ export function ModalShell({
   const localCardRef = useRef<HTMLDivElement>(null)
   const card = cardRef ?? localCardRef
 
-  const [confirming, setConfirming] = useState(false)
-  // remount key for the shield: a back-initiated request lands off the dialog's
-  // own entry, so remounting re-anchors one beneath the current position and
-  // later backs keep hitting the guard instead of leaving the page behind it
-  const [shieldEpoch, setShieldEpoch] = useState(0)
+  const { requestClose, confirming, keepEditing, discard, historyShield } = useDiscardGuard(
+    onClose,
+    dirty,
+    { alwaysBack: historyLayer },
+  )
 
-  // latest onClose and onKey, so the window listener never resubscribes while
-  // the guard reads current state through the refs
-  const closeRef = useRef(onClose)
-  const keyRef = useRef(onKey)
-  const dirtyRef = useRef(dirty === true)
-
-  // requestClose is every exit affordance's single entry point: while dirty
-  // holds it asks first instead of discarding typed content silently. It only
-  // reads the refs, so one stable identity serves the window listener and the
-  // content context alike.
-  const requestClose = useCallback(() => {
-    if (!dirtyRef.current) {
-      closeRef.current()
-      return
-    }
-    setConfirming(true)
-  }, [])
-
-  // backRequested answers platform back, which has already stepped off the
-  // dialog's own entry. Only it re-anchors the shield: affordances that did
-  // not move history must leave their entry current, or every request would
-  // strand a dead entry behind the remount and grow the back stack.
-  const backRequested = () => {
-    setShieldEpoch((epoch) => epoch + 1)
-    requestClose()
-  }
-
-  // keepEditing answers the confirm: the dialog's shield sits directly beneath
-  // the confirm's own, so dismissing the question leaves this dialog guarded.
-  const keepEditing = () => setConfirming(false)
-
-  // discard settles the confirm into the real close the viewer asked for.
-  const discard = () => {
-    setConfirming(false)
-    closeRef.current()
-  }
-
-  useEffect(() => {
-    closeRef.current = onClose
-    keyRef.current = onKey
-    dirtyRef.current = dirty === true
-  })
+  // latest onKey, so the window listener never resubscribes
+  const keyRef = useLatest(onKey)
 
   // the shared layer contract: useOverlayDismiss owns stack order, Escape
   // and the focus restore on close, useFocusTrap owns Tab containment and
-  // focus recapture while this shell is the topmost layer
-  useOverlayDismiss(card, requestClose)
-  useFocusTrap(card)
+  // focus recapture while this shell is the topmost layer. The guard's
+  // history shield owns the history entry, so `back` stays off here.
+  useOverlayLayer(card, requestClose, { back: false })
 
   // onKey receives the plain keydowns neither the dismiss nor the trap
   // listener owns, only while this shell is the topmost layer
@@ -123,22 +83,18 @@ export function ModalShell({
 
     const onWindowKey = (ev: KeyboardEvent) => {
       // only the topmost layer answers, and never a press claimed elsewhere
-      if (!overlayTopmost(panel) || ev.defaultPrevented) return
-      // chords like Ctrl+X belong to the platform, never to a layer
-      // Shift stays free because keys like ? arrive shifted
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return
-      if (ev.isComposing) return // an IME mid-composition keeps its keys
+      if (!overlayTopmost(panel) || !pressIsUnclaimed(ev)) return
       if (ev.key === 'Escape' || ev.key === 'Tab') return
       keyRef.current?.(ev)
     }
 
     window.addEventListener('keydown', onWindowKey)
     return () => window.removeEventListener('keydown', onWindowKey)
-  }, [card])
+  }, [card, keyRef])
 
   return (
     <>
-      {dirty !== undefined && <HistoryShield key={shieldEpoch} onClose={backRequested} />}
+      {historyShield}
       <div className="modal-backdrop" role="presentation" onClick={requestClose}>
         <div
           ref={card}

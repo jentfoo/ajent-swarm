@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createNotificationBridge } from './notifications'
 import type { NotificationRequest } from './notifications'
-import type { AttentionItem } from '../workspace/attention'
+import type { AttentionItem } from '../state/attention'
 
 // The bridge is driven with an injected notify so the tests never touch the
 // real Notification API: only needs-input items announce, only while hidden,

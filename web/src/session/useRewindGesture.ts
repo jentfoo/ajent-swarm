@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react'
 
-import { overlayOpen } from '../ui/overlayStack'
+import { useLatest } from '../hooks/primitives/useLatest'
 
+import { overlayOpen } from '../ui/overlayStack'
+import { useGlobalKey } from '../ui/useGlobalKey'
 // rewindWindowMs is how close two idle Escapes must be to read as the rewind
 // gesture, matching ajent's TUI double-Esc window.
 const rewindWindowMs = 400
@@ -29,26 +31,26 @@ export function useRewindGesture({
   enabled = true,
 }: UseRewindGestureOptions): void {
   // the key listener binds once, every decision below reads this mirror
-  const ref = useRef({ idle, onRewind })
-  useEffect(() => {
-    ref.current = { idle, onRewind }
-  })
+  const ref = useLatest({ idle, onRewind })
   // the clock reading of the first eligible Esc, null while unarmed
   const armedRef = useRef<number | null>(null)
 
-  useEffect(() => {
-    if (!enabled) return
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape' || ev.ctrlKey || ev.metaKey || ev.altKey) {
+  useGlobalKey({
+    enabled,
+    ignoreEditable: true,
+    // overlays answer the chain themselves: the gesture only stands down to
+    // keep the armed window honest, so it watches every press
+    ignoreOverlays: true,
+    match: () => true,
+    claim: false,
+    onFire: (ev) => {
+      if (ev.key !== 'Escape') {
         armedRef.current = null // any other key ends the window
         return
       }
-      if (ev.isComposing || ev.defaultPrevented) {
-        armedRef.current = null // the press belonged to another surface
-        return
-      }
+      // an open overlay owns Escape: the press disarms instead of arming
       if (overlayOpen()) {
-        armedRef.current = null // the open layer keeps Escape
+        armedRef.current = null
         return
       }
       const cur = ref.current
@@ -64,11 +66,14 @@ export function useRewindGesture({
         return
       }
       armedRef.current = Date.now() // a lone Esc arms; the next key decides
-    }
-    window.addEventListener('keydown', onKey)
+    },
+  })
+
+  // an unbound surface keeps no half pair
+  useEffect(() => {
+    if (!enabled) return
     return () => {
-      window.removeEventListener('keydown', onKey)
-      armedRef.current = null // an unbound surface keeps no half pair
+      armedRef.current = null
     }
   }, [enabled])
 }

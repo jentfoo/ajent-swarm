@@ -1,9 +1,10 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ModeMenu } from './ModeMenu'
+import { renderWithToasts } from '../test/renderWithToasts'
 import { stubCoarsePointer } from '../test/matchMedia'
 
 // The permission mode chip: the fixed upstream vocabulary as one single-select
@@ -40,13 +41,13 @@ describe('ModeMenu', () => {
   })
 
   it('renders nothing without a gate', () => {
-    render(<ModeMenu sessionId={SESSION} mode="" onToast={() => {}} />)
+    renderWithToasts(<ModeMenu sessionId={SESSION} mode="" />)
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
   it('announces the chip as a toggleable menu', async () => {
     const user = userEvent.setup()
-    render(<ModeMenu sessionId={SESSION} mode="auto" onToast={() => {}} />)
+    renderWithToasts(<ModeMenu sessionId={SESSION} mode="auto" />)
 
     const chip = screen.getByRole('button', { name: 'mode: auto' })
     expect(chip).toHaveAttribute('aria-haspopup', 'menu')
@@ -63,7 +64,7 @@ describe('ModeMenu', () => {
   it('lists the vocabulary as radios, the current mode checked', async () => {
     stubFetch(acceptAll)
     const user = userEvent.setup()
-    render(<ModeMenu sessionId={SESSION} mode="auto" onToast={() => {}} />)
+    renderWithToasts(<ModeMenu sessionId={SESSION} mode="auto" />)
 
     await user.click(screen.getByRole('button', { name: 'mode: auto' }))
     // the menu carries its own name, a popup never inherits the chip's
@@ -83,9 +84,8 @@ describe('ModeMenu', () => {
 
   it('sets a named level through the mode endpoint and closes', async () => {
     const spy = stubFetch(acceptAll)
-    const onToast = vi.fn()
     const user = userEvent.setup()
-    render(<ModeMenu sessionId={SESSION} mode="auto" onToast={onToast} />)
+    const { pushToast: onToast } = renderWithToasts(<ModeMenu sessionId={SESSION} mode="auto" />)
     await user.click(screen.getByRole('button', { name: 'mode: auto' }))
     await screen.findByRole('menu', { name: 'Permission mode' })
 
@@ -102,7 +102,7 @@ describe('ModeMenu', () => {
   it('re-requests the current mode so a stale chip can repair', async () => {
     const spy = stubFetch(acceptAll)
     const user = userEvent.setup()
-    render(<ModeMenu sessionId={SESSION} mode="auto" onToast={() => {}} />)
+    renderWithToasts(<ModeMenu sessionId={SESSION} mode="auto" />)
     await user.click(screen.getByRole('button', { name: 'mode: auto' }))
     await screen.findByRole('menu', { name: 'Permission mode' })
 
@@ -122,9 +122,9 @@ describe('ModeMenu', () => {
     // updates it here, the stream never delivers a permission event
     function Harness() {
       const [mode, setMode] = useState('auto')
-      return <ModeMenu sessionId={SESSION} mode={mode} onToast={() => {}} onApplied={setMode} />
+      return <ModeMenu sessionId={SESSION} mode={mode} onApplied={setMode} />
     }
-    render(<Harness />)
+    renderWithToasts(<Harness />)
     await user.click(screen.getByRole('button', { name: 'mode: auto' }))
     await screen.findByRole('menu', { name: 'Permission mode' })
 
@@ -134,7 +134,6 @@ describe('ModeMenu', () => {
   })
 
   it('surfaces a refusal as a toast and keeps the menu open', async () => {
-    const onToast = vi.fn()
     stubFetch((url, init) => {
       if (url === `/api/sessions/${SESSION}/mode` && init?.method === 'POST') {
         return Response.json(
@@ -145,7 +144,7 @@ describe('ModeMenu', () => {
       throw new Error(`unexpected fetch ${init?.method ?? 'GET'} ${url}`)
     })
     const user = userEvent.setup()
-    render(<ModeMenu sessionId={SESSION} mode="auto" onToast={onToast} />)
+    const { pushToast: onToast } = renderWithToasts(<ModeMenu sessionId={SESSION} mode="auto" />)
     await user.click(screen.getByRole('button', { name: 'mode: auto' }))
     await screen.findByRole('menu', { name: 'Permission mode' })
 
@@ -163,7 +162,7 @@ describe('ModeMenu', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {})
     try {
       const user = userEvent.setup()
-      render(<ModeMenu sessionId={SESSION} mode="auto+write" onToast={() => {}} />)
+      renderWithToasts(<ModeMenu sessionId={SESSION} mode="auto+write" />)
 
       await user.click(screen.getByRole('button', { name: 'mode: auto+write' }))
       expect(await screen.findByRole('menu', { name: 'Permission mode' })).toBeInTheDocument()

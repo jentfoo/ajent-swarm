@@ -16,6 +16,9 @@ interface SubmitPress {
   keyboardDismiss: boolean
   disabled: boolean
   handlers: PressHandlers
+  // className joins the host's base class with the keyboard-dismiss marker,
+  // so every submit keeps its exact variant string in one place
+  className: (base?: string) => string | undefined
 }
 
 // useSubmitPress owns a submit-beside-text button's press on touch: the
@@ -30,9 +33,20 @@ export function useSubmitPress(
   empty: boolean,
   hostDisabled: boolean,
 ): SubmitPress {
+  // no base keeps the bare marker the plain text answers used
+  const noDismiss = (base?: string) => base
   if (!touchKeyboard)
-    return { keyboardDismiss: false, disabled: hostDisabled || empty, handlers: {} }
+    return {
+      keyboardDismiss: false,
+      disabled: hostDisabled || empty,
+      handlers: {},
+      className: noDismiss,
+    }
   const keyboardDismiss = !hostDisabled && empty
+  const join = (base?: string) => {
+    if (base === undefined) return keyboardDismiss ? 'keyboard-dismiss' : undefined
+    return keyboardDismiss ? `${base} keyboard-dismiss` : base
+  }
   const handlers: PressHandlers = {
     onMouseDown: (ev) => ev.preventDefault(), // the input keeps its focus
   }
@@ -41,5 +55,5 @@ export function useSubmitPress(
       ev.preventDefault() // an empty draft never submits
       input.current?.blur() // the blur is the keyboard's dismissal
     }
-  return { keyboardDismiss, disabled: hostDisabled, handlers }
+  return { keyboardDismiss, disabled: hostDisabled, handlers, className: join }
 }

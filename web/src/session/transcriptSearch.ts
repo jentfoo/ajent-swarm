@@ -4,23 +4,22 @@
 // visible meaning is what matches, rendered text rather than internal wire
 // state: message bodies, thinking, tool arguments and outputs as painted,
 // injected context, diff content and system labels.
-import { parseEditInput } from './editInput'
 import { matchSpans } from '../ui/historySearch'
 import { diffVisibleText } from './DiffCard'
-import { prettyInput } from './toolInput'
+import { toolInputView, toolOutputText } from './toolInput'
 import type { DerivedBlock } from '../state/derive'
 import type { DiffView } from '../state/eventApplier'
 
 // SearchRegion is one visible piece of a block: the role the find surface
 // names beside a snippet and the text that matches.
-export interface SearchRegion {
+interface SearchRegion {
   label: string
   text: string
 }
 
 // SearchBlock is one virtual row's searchable shape: the block that scrolls
 // into view and the regions matched inside it.
-export interface SearchBlock {
+interface SearchBlock {
   id: string
   blockIdx: number // index into the derived block list, scrollToIndex's target
   regions: SearchRegion[]
@@ -28,7 +27,7 @@ export interface SearchBlock {
 
 // MatchPos is a spot in the matches' document order: block row, then region,
 // then offset inside the region.
-export interface MatchPos {
+interface MatchPos {
   blockIdx: number // index into the derived block list, scrollToIndex's target
   region: number // index into the block's regions
   at: number // match offset inside the region's text
@@ -99,7 +98,7 @@ function blockRegions(block: DerivedBlock): SearchRegion[] {
           text: input === undefined ? call.name : `${call.name}\n${input}`,
         })
         if (call.result !== undefined) {
-          regions.push({ label: 'tool output', text: call.result.fault ?? call.result.text })
+          regions.push({ label: 'tool output', text: toolOutputText(call.result) })
         }
       }
       return regions
@@ -107,7 +106,7 @@ function blockRegions(block: DerivedBlock): SearchRegion[] {
     case 'tool-results':
       return block.results.map((r) => ({
         label: r.toolName === undefined ? 'tool output' : `tool ${r.toolName}`,
-        text: r.fault ?? r.text,
+        text: toolOutputText(r),
       }))
     case 'system':
       // the chip label the derivation computed, the search matches it verbatim
@@ -127,12 +126,12 @@ function blockRegions(block: DerivedBlock): SearchRegion[] {
 // texts as the card's diff, everything else pretty-printed arguments. An op
 // replacing text with itself paints no fragment.
 function toolInputText(name: string, input: unknown): string {
-  const edit = name === 'edit' ? parseEditInput(input) : undefined
-  if (edit === undefined) return prettyInput(input)
-  const ops = edit.ops
+  const view = toolInputView(name, input)
+  if (view.kind !== 'edit') return view.text
+  const ops = view.edit.ops
     .filter((op) => op.oldText !== op.newText)
     .map((op) => `${op.oldText}\n${op.newText}`)
-  return [edit.path, ...ops].join('\n')
+  return [view.edit.path, ...ops].join('\n')
 }
 
 // matchBlocks finds every case-insensitive occurrence of the query, ordered

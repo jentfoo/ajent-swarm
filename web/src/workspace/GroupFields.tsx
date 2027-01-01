@@ -4,10 +4,10 @@ import { useNavigate } from 'react-router'
 
 import { childEnded } from '../api/types'
 import type { SessionStatus } from '../api/types'
-import { Toasts } from '../hooks/Toasts'
+import { Toasts } from '../ui/Toasts'
 import { useArmedConfirm } from '../hooks/useArmedConfirm'
 import { groupPaletteIndexes, groupSwatchStyle } from '../ui/groups'
-import { useSessionNamer } from '../session/useSessionLabel'
+import { useSessionNamer } from '../hooks/useSessionLabel'
 import { useSwarm } from '../providers/swarm'
 import type { GroupEditor } from './useGroupEditor'
 

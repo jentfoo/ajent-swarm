@@ -1,4 +1,7 @@
 import type { ActivityRow, AgentJob, AgentJobStatus, Segment } from '../api/types'
+import { toolSettled } from '../state/eventApplier'
+import type { ToolCallView } from '../state/eventApplier'
+import { asObject, unquoteJSON } from './toolInput'
 
 // The one sub-agent agreement. Upstream publishes one activity row per live
 // job keyed `sub-N` with the job number as rank, a `subagents` status segment
@@ -55,12 +58,7 @@ export function barActivity(activity: ActivityRow[] | undefined): CappedRows {
 }
 
 // SubAgentCall is the slice of a tool call the own-row filter reads.
-interface SubAgentCall {
-  name?: string
-  input?: unknown
-  result?: unknown
-  closed?: boolean // the turn ended before a result arrived
-}
+type SubAgentCall = Pick<ToolCallView, 'name' | 'input' | 'result' | 'closed'>
 
 // cardSubAgentRow resolves the one row an agent_poll card renders: the job the
 // call waits on, named by its id argument, and only while the call still
@@ -69,7 +67,7 @@ interface SubAgentCall {
 // card never has a row to show.
 export function cardSubAgentRow(call: SubAgentCall, rows: ActivityRow[]): ActivityRow | undefined {
   if (call.name !== 'agent_poll') return undefined
-  if (call.result !== undefined || call.closed === true) return undefined
+  if (toolSettled(call)) return undefined
   const key = pollJobKey(call.input)
   return rows.find((row) => row.key === key)
 }
@@ -78,16 +76,8 @@ export function cardSubAgentRow(call: SubAgentCall, rows: ActivityRow[]): Activi
 // bare-number ids (sub-2 or 2) and the double-encoded arguments models
 // sometimes send (see editInput.ts). '' when unreadable.
 function pollJobKey(input: unknown): string {
-  let args: unknown = input
-  if (typeof args === 'string') {
-    try {
-      args = JSON.parse(args) as unknown
-    } catch {
-      return ''
-    }
-  }
-  if (typeof args !== 'object' || args === null || Array.isArray(args)) return ''
-  const id = (args as Record<string, unknown>).id
+  const args = asObject(unquoteJSON(input))
+  const id = args?.id
   if (typeof id !== 'string') return ''
   const trimmed = id.trim()
   return trimmed === '' || trimmed.startsWith(rowPrefix) ? trimmed : rowPrefix + trimmed

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { resetSessionDrag, sessionDrag, useSessionDrag } from './dndContext'
-import { act, renderHook } from '@testing-library/react'
+import { resetSessionDrag, sessionDrag, useGroupDropTarget, useSessionDrag } from './dndContext'
+import { act, fireEvent, render, renderHook } from '@testing-library/react'
 
 describe('sessionDrag store', () => {
   it('begins and ends the drag for every reader', () => {
@@ -31,5 +31,33 @@ describe('sessionDrag store', () => {
     act(() => sessionDrag.begin('01B', ['01A', '01B', '01A']))
     expect(result.current.dragging).toEqual({ lead: '01B', ids: ['01B', '01A'] })
     act(() => resetSessionDrag())
+  })
+})
+
+describe('useGroupDropTarget', () => {
+  function Target({ id }: { id: string }) {
+    const target = useGroupDropTarget(id, { enabled: true, onDropped: () => {} })
+    return (
+      <div
+        data-over={target.over}
+        {...target.dragOverProps}
+        {...target.dragLeaveProps}
+        {...target.dropProps}
+      />
+    )
+  }
+
+  it('clears a stale over highlight when the drag ends elsewhere', () => {
+    const view = render(<Target id="01A" />)
+    const target = view.container.firstElementChild as HTMLElement
+
+    act(() => sessionDrag.begin('01A'))
+    fireEvent.dragOver(target, { dataTransfer: { dropEffect: 'none' } })
+    expect(target.dataset.over).toBe('true')
+
+    // the drag cancels away from this row: the shared store empties and the
+    // highlight must not survive it
+    act(() => sessionDrag.end())
+    expect(target.dataset.over).toBe('false')
   })
 })

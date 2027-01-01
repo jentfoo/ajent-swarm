@@ -1,0 +1,752 @@
+/* --- mobile experience ---
+   One session at a time under the breakpoint: launcher and switcher rows,
+   bottom sheets with drag handles, touch-sized dialogs, keyboard-aware
+   composer spacing and pushed full-screen panels. */
+
+/* double-tap zoom stands down for tappable controls on phones: buttons,
+   links, role=button rows (rewind cards) and clickable card faces. :where
+   holds specificity at zero so drag surfaces keep their own touch-action
+   (the sheet handle). The breakpoint alone scopes it: AuthGate forks to the
+   mobile shell on this same query */
+@media (max-width: 48rem) {
+  :where(button, [role='button'], a, .switch-row, .job-card, .run-card) {
+    touch-action: manipulation;
+  }
+}
+
+.mobile-topbar {
+  padding-right: calc(var(--unit) * 4);
+}
+/* tab links mirror the desktop nav at the phone's touch target floor */
+.mobile-topbar nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+/* the badge is the phone's needs-input affordance on the top bar and the
+   session header, so it meets the touch floor in both. Desktop's compact
+   topbar button keeps its own density */
+.mobile-topbar .attend-badge,
+.mobile-session-header .attend-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+.mobile-content {
+  padding: calc(var(--unit) * 3);
+  /* every hosted page clears the home indicator; .mobile-session drops its own
+     baseline so chat does not count this inset twice */
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--unit) * 3);
+  max-width: none;
+  /* pull-to-refresh plays in the launcher's own dead overscroll; containing it
+     here keeps the browser's page-level refresh from stealing the gesture */
+  overscroll-behavior-y: contain;
+}
+/* an immersive session screen renders no top bar: its sticky header owns the
+   top safe area, so main adds no top padding of its own, and a banner or
+   prompt stacked above the header carries the inset in its place */
+.mobile-shell.immersive .mobile-content {
+  padding-top: 0;
+}
+.mobile-shell.immersive > .banner {
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--unit) * 2);
+}
+.mobile-shell.immersive > .notify-prompt {
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--unit) * 3);
+}
+
+/* launcher and switcher rows: large targets with status beside the label */
+.switcher-rows {
+  /* the group stack pulls members up by exactly the row gap */
+  --row-gap: calc(var(--unit) * 2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--row-gap);
+}
+/* section headings reuse the desktop rail's label style, padded to the rows */
+.switcher-rows .rail-section-title {
+  padding: calc(var(--unit) * 2) calc(var(--unit) * 3) 0;
+}
+/* one row reads as a shrinking text column beside a fixed trailing edge, so
+   name, badges, path and reason stack about 90px tall while the ⋯ trigger
+   holds the row's right side at the 320px floor; a refused resume wraps under
+   both columns */
+.switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--unit) * 2);
+  padding: calc(var(--unit) * 3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  --group-tint-base: var(--surface);
+}
+/* grouped rows wash in their group's hue; press keeps its own fill */
+.switch-row.grouped {
+  background: color-mix(in srgb, var(--group-color) 7%, var(--group-tint-base));
+}
+.switch-row.pressed {
+  background: var(--surface-2);
+}
+/* a quick tap presses with the same fill the long-press state uses */
+.switch-row:active {
+  background: var(--surface-2);
+}
+/* the lifted source row of a held touch drag toward another session */
+.switch-row.drag-source {
+  opacity: 0.55;
+}
+.switch-main {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+}
+.switch-top {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 2);
+}
+/* the switcher's text column clips its badges line, so a long name or badge
+   never paints under the trailing edge */
+.switch-main .switch-top {
+  overflow: hidden;
+}
+.switch-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+}
+.switch-reason {
+  font-size: var(--fs-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* shared action row at the touch floor: the job and run cards' control rows
+   and the switcher row's trailing edge below */
+.switch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(var(--unit) * 2);
+}
+.switch-actions button,
+.switch-actions .btn {
+  min-height: 44px; /* touch target */
+}
+/* the switcher row's trailing edge: the wrapper renders no box, its buttons
+   and a refusal join the row's own flex lines, so the refusal wraps under
+   both columns like every other row line */
+.switch-trailing {
+  display: contents;
+}
+.switch-trailing > button {
+  flex: none;
+}
+.switch-trailing > .error-text {
+  flex-basis: 100%;
+}
+/* the keyboard entry's slot reserves the pill's width on fine pointers (a
+   narrowed desktop window is the keyboard case), so its reveal covers no
+   text; phones hand the width back to the name and a hardware keyboard's
+   reveal overlays. The pill sits outside flow either way, so the reveal never
+   reflows the row */
+.switch-open-slot {
+  position: relative;
+  flex: none;
+  width: 3.25rem;
+  height: 44px;
+}
+@media (pointer: coarse) {
+  .switch-open-slot {
+    width: 0;
+  }
+}
+/* hidden and untouchable at rest so the row takes every gesture; keyboard
+   focus reveals the sighted target while the accessible name stays for
+   screen readers */
+.switch-open {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0 calc(var(--unit) * 1.5);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+.switch-open:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* phone layout swaps the jobs and runs tables for stacked cards over the same
+   row facts; chrome follows the switcher rows: surface cards, status beside
+   the label, touch-sized controls (both screens mount these under
+   ui/useMediaQuery's shared 48rem breakpoint, so no media query is needed
+   here) */
+.job-cards,
+.run-cards {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 2);
+}
+.job-card,
+.run-card {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  padding: calc(var(--unit) * 3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+/* each card's labeled facts share one wrapping row so either side can take
+   the width */
+.job-card-when,
+.run-card-when {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(var(--unit) * 1) calc(var(--unit) * 3);
+}
+/* the job badge's trailing margin would double the column gap */
+.job-card-when .badge {
+  margin-right: 0;
+}
+/* the toggle's label is its touch target, matching the card's buttons */
+.job-card .toggle-row {
+  min-height: 44px;
+}
+/* a run card opens its detail from anywhere on its face, like its table row */
+.run-card {
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .run-card:hover {
+    background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  }
+}
+.run-card:active {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+}
+/* the table's clipped prompt and error render unclipped here: long text wraps
+   and long tokens break so neither widens the card */
+.run-card-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mobile-home {
+  position: relative; /* anchors .pull-refresh over the launcher's top edge */
+}
+/* the pull-to-refresh status floats instead of joining flow, so appearing or
+   clearing never shifts content beneath an in-flight gesture. The small
+   negative offset rides .mobile-content's page padding, which a scroll port
+   shows at rest, so nothing clips */
+.pull-refresh {
+  position: absolute;
+  top: calc(var(--unit) * -2);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 3);
+  margin: 0;
+  padding: calc(var(--unit) * 1.5) calc(var(--unit) * 4);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  pointer-events: none; /* taps pass through to the controls beneath */
+  animation: pull-refresh-in 150ms ease-out;
+}
+/* the entrance keeps the centering translate and rides the pull's downward
+   axis; `to` is omitted so resting state stays defined by the rule above */
+@keyframes pull-refresh-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(var(--unit) * -1.5));
+  }
+}
+/* decorative arc: currentColor follows .muted, pure CSS so no re-renders */
+.pull-refresh-spin {
+  inline-size: calc(var(--unit) * 3);
+  block-size: calc(var(--unit) * 3);
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: pull-refresh-rotate 700ms linear infinite;
+}
+@keyframes pull-refresh-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* every new transition and entrance reads the duration tokens, so zeroing
+     them here stills all of it; keyframes hold only `from`, so a zero
+     duration lands on each layer's resting style */
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+  }
+  .pull-refresh,
+  .pull-refresh-spin {
+    animation: none;
+  }
+}
+
+.mobile-home section {
+  margin-bottom: calc(var(--unit) * 5);
+}
+.mobile-home h2 {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 3);
+  font-size: var(--fs-title);
+  margin: 0 0 calc(var(--unit) * 2);
+}
+.mobile-home h2 button {
+  min-height: 44px; /* touch floor: the launch/hide toggle */
+}
+/* the launcher's group strip keeps the rail's look but scrolls sideways, its
+   dots and All meeting the touch floor the row dots' hit areas ride */
+.mobile-home .rail-filter {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  margin-bottom: calc(var(--unit) * 2);
+  min-height: 44px;
+}
+.mobile-home .rail-filter-all {
+  min-height: 44px;
+}
+.mobile-links {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 2);
+}
+.mobile-links a {
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--unit) * 3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  min-height: 44px; /* touch target floor */
+}
+.mobile-links a .muted {
+  font-size: var(--fs-small);
+}
+
+.launch-form label,
+.session-picker {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  margin-bottom: calc(var(--unit) * 3);
+}
+.saved-resume {
+  margin-top: calc(var(--unit) * 4);
+  border-top: 1px solid var(--border);
+  padding-top: calc(var(--unit) * 3);
+}
+.saved-resume h3 {
+  font-size: var(--fs-small);
+  margin: 0 0 calc(var(--unit) * 2);
+}
+.saved-row {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  text-align: left;
+  width: 100%;
+  margin-bottom: calc(var(--unit) * 2);
+}
+.saved-meta {
+  font-size: var(--fs-small);
+}
+/* the launcher card's buttons: Launch plus every saved row's Resume */
+.launch-form button {
+  min-height: 44px; /* touch target floor */
+}
+
+/* bottom sheet with drag handle */
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  /* the sheet rides this offset above the keyboard; ancestor padding cannot
+     move a fixed element, so MobileShell publishes --keyboard-inset at :root */
+  bottom: var(--keyboard-inset, 0px);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  z-index: 30;
+}
+.bottom-sheet {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  /* the keyboard-lifted backdrop is shorter than the layout viewport, so
+     cap against both instead of poking past the screen top */
+  max-height: min(82vh, 100%);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) 0 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  animation: sheet-in var(--dur-base) var(--ease-out);
+}
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+/* the drag writes an inline transform, so both the entrance and any
+   transition must stand down for it; the component keeps this class once a
+   gesture touches the handle, so a spring-back never replays the slide-in */
+.bottom-sheet.dragging {
+  transition: none;
+  animation: none;
+}
+.bottom-sheet > * {
+  min-height: 0; /* children shrink so the body can own scrolling */
+}
+/* the one child exempt from the flatten rule above: drag surface plus
+   tap-to-dismiss in a single 44px target. Same specificity, so this rule
+   must stay below that one */
+.sheet-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px; /* touch floor */
+  touch-action: none;
+  cursor: grab;
+}
+.sheet-grip {
+  width: 44px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--border);
+}
+/* mobile rewind rows: the shared picker row at touch scale, the kind dot
+   replaces the tree chrome, single-line cards meet the 44px floor */
+.bottom-sheet .rewind-list {
+  grid-template-columns: auto minmax(0, 1fr) max-content;
+  gap: calc(var(--unit) * 1);
+  padding: 0 calc(var(--unit) * 3) calc(var(--unit) * 4);
+}
+.bottom-sheet .rewind-row {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  min-height: 44px; /* touch floor */
+}
+.bottom-sheet .rewind-guide,
+.bottom-sheet .rewind-tag {
+  display: none; /* the dot carries the kind where the tree folds away */
+}
+.bottom-sheet .rewind-dot {
+  display: block;
+}
+.bottom-sheet .rewind-row[aria-disabled='true'] {
+  opacity: 0.55; /* the head row reads inert among the touch cards */
+}
+
+/* mobile session screen: compact sticky header, shared status bar under the
+   composer. The safe-area baseline lives on .mobile-content, so this padding
+   carries only --keyboard-inset; repeating it here would count the inset twice */
+.mobile-session {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-bottom: var(--keyboard-inset, 0px);
+}
+.mobile-session-header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  /* one line on every phone: the secondary actions collapse behind the
+     trailing menu button and the chips ellipsize before the row can overflow */
+  gap: calc(var(--unit) * 2);
+  padding: calc(var(--unit) * 2) calc(var(--unit) * 3);
+  /* the screen is immersive, no top bar above it, so the header carries the
+     top safe-area inset itself */
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--unit) * 2);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+/* a connection banner or notification prompt stacked above the header already
+   cleared the notch */
+.mobile-shell.immersive:has(> .banner, > .notify-prompt) .mobile-session-header {
+  padding-top: calc(var(--unit) * 2);
+}
+/* 44px touch-target floor for the header buttons, matching the back link */
+.mobile-session-header button {
+  min-height: 44px;
+}
+/* navigation controls never yield space to the shrinking chips */
+.mobile-session-header .back-link,
+.mobile-session-header .attend-badge,
+.mobile-session-header .header-menu-trigger {
+  flex: none;
+}
+.mobile-session-header .header-menu-trigger {
+  min-width: 44px; /* touch target, width included */
+}
+.mobile-session-header .back-link {
+  font-size: 1.2em;
+  min-width: 44px; /* touch target, width included */
+  min-height: 44px; /* touch target */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+/* session identity: one ellipsized label after the back link, sized by
+   leftover space so a long title truncates instead of forcing wraps */
+.mobile-session-header .session-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+/* chips and badges give way instead of wrapping: each ellipsizes inside the
+   one-line row, shrinking behind its own min-width */
+.mobile-session-header .badge,
+.mobile-session-header .model-menu {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* the chip wrapper yields with its button, since a visible-overflow flex item
+   otherwise floors at its content's width */
+.mobile-session-header .model-chip-wrap {
+  min-width: 0;
+}
+
+.model-chip-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+/* touch dialogs: full-width stacked cards, big answer buttons; every
+   tappable button in a card meets the 44px floor. The dock caps against its
+   flex space instead of a fixed px the keyboard cannot see: min-height 0
+   lets flex shrink it before the transcript (whose 0 basis never yields),
+   and the viewport ceiling keeps a free dock from filling the screen. Short
+   prompts never scroll, auto overflow engages only past the cap */
+.dialog-dock.touch {
+  padding: calc(var(--unit) * 2) calc(var(--unit) * 3);
+  min-height: 0;
+  max-height: min(60vh, 100%);
+  overflow-y: auto;
+}
+.dialog-card.touch button {
+  min-height: 44px;
+}
+.dialog-card.touch .dialog-choice {
+  display: block;
+  width: 100%; /* against the one-line compact row on purpose */
+  margin-bottom: calc(var(--unit) * 2);
+  text-align: center;
+}
+.dialog-card.secret-screen {
+  border-color: var(--warn);
+}
+.secret-row {
+  display: flex;
+  gap: calc(var(--unit) * 2);
+  margin-bottom: calc(var(--unit) * 3);
+}
+.secret-row input {
+  flex: 1;
+}
+
+/* pushed full-screen panels (tools, settings); named *Screen components,
+   beside draggable BottomSheets for lightweight pickers and centered modals
+   for tiny shared forms */
+.pushed-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  /* safe-area baseline plus the keyboard inset MobileShell publishes at
+     :root, so inputs inside scroll clear of the keyboard */
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--keyboard-inset, 0px));
+  animation: pushed-screen-in var(--dur-base) var(--ease-out);
+}
+@keyframes pushed-screen-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+.pushed-header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 3);
+  padding: calc(var(--unit) * 2) calc(var(--unit) * 3);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.pushed-header h2 {
+  font-size: var(--fs-title);
+  margin: 0;
+  flex: 1;
+}
+/* 44px touch-target floor for the header buttons; the ended screen reuses
+   this header, so its back and resume ride the same floor (the cold deep-link
+   fallback renders Back as an anchor) */
+.pushed-header button,
+.pushed-header a {
+  min-height: 44px;
+}
+/* fixed panels cover the whole viewport, so their sticky header carries the
+   top safe area itself; the ended-screen header sits below the shell topbar
+   and must not double it */
+.pushed-screen > .pushed-header {
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--unit) * 2);
+}
+/* the ended session reads as a bounded flex screen like .mobile-session: the
+   header stands still and the recorded transcript is the one scroller, its
+   find wrapper stretching with it */
+.ended-screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.ended-screen .transcript-preview-wrap {
+  flex: 1;
+  min-height: 0;
+}
+.tools-hint {
+  padding-left: calc(var(--unit) * 3);
+  padding-right: calc(var(--unit) * 3);
+}
+.settings-screen-body {
+  padding: 0 calc(var(--unit) * 3) calc(var(--unit) * 4);
+}
+.tool-rows {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 2);
+  padding: 0 calc(var(--unit) * 3) calc(var(--unit) * 4);
+}
+/* the shared .tool-row renders in the desktop popover too, so the phone
+   floors and surfaces scope to the mobile screen's own container */
+.tool-rows .tool-row {
+  min-height: 44px;
+  padding: calc(var(--unit) * 1) calc(var(--unit) * 2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+/* full-screen settings */
+.mobile-settings h2 {
+  font-size: var(--fs-title);
+}
+/* the settings header rides the pushed screens' row but the page scrolls
+   under it, so the sticky top bar never competes with a sticky header */
+.mobile-settings .pushed-header {
+  position: static;
+}
+/* every top-level settings card, so sections read as separate rows */
+.settings-card {
+  margin-bottom: calc(var(--unit) * 4);
+}
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.segmented button {
+  min-height: 44px; /* touch target floor, like every mobile button */
+  padding: 0 calc(var(--unit) * 4);
+  background: transparent;
+}
+.segmented button.active {
+  background: var(--accent-fill);
+  color: var(--accent-text);
+}
+
+/* contextual notification opt-in: one quiet card riding the attention moment,
+   shown only while a session waits and permission is undecided */
+.notify-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--unit) * 2) calc(var(--unit) * 3);
+}
+.notify-copy {
+  flex: 1;
+  min-width: 14rem;
+  margin: 0;
+}
+.notify-actions {
+  display: flex;
+  gap: calc(var(--unit) * 2);
+}
+.notify-prompt button {
+  min-height: 44px; /* touch target floor, like every mobile button */
+}
+
+/* mobile session screen: the transcript owns the scroll under the sticky
+   header, and the bottom status bar gets touch padding the desktop bar does
+   not need and wraps its chips where desktop stays one line. It hugs the
+   bottom edge like desktop's, inside the host's safe-area baseline */
+@media (max-width: 48rem) {
+  .mobile-session .transcript-wrap {
+    flex: 1;
+    min-height: 0;
+  }
+  .mobile-session .status-bar {
+    padding: calc(var(--unit) * 2) calc(var(--unit) * 3);
+    /* chips wrap onto a new line instead of panning the page sideways, the
+       row gap keeping the second line clear of the first */
+    flex-wrap: wrap;
+    row-gap: calc(var(--unit) * 1);
+  }
+  /* the activity row keeps the first line's priority: all but the spinner's
+     share is its ceiling (3rem with room to spare), ellipsizing there so chips
+     fit beside it or wrap under it */
+  .mobile-session .bar-activity {
+    max-width: calc(100% - 3rem);
+  }
+  /* queue chips wrap instead of clipping, and the edit button gets the 44px
+     touch target floor */
+  .mobile-session .queue-chip {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+  }
+  .mobile-session .queue-chip button {
+    min-height: 44px;
+  }
+  /* the sub-agent stop rides its chip, so it meets the floor too */
+  .mobile-session .sub-agent-stop {
+    min-height: 44px;
+  }
+}

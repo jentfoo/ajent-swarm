@@ -1,17 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useRef } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 
 import { ModalShell } from '../ui/ModalShell'
-import { useFocusTrap } from '../ui/useFocusTrap'
-import { useOverlayBack } from '../ui/useOverlayBack'
-import { useOverlayDismiss } from '../ui/overlayStack'
-
-// BackShield ties one layer to browser history for as long as it mounts:
-// platform back calls `onClose` instead of leaving the page behind it.
-function BackShield({ onClose }: { onClose: () => void }) {
-  useOverlayBack(onClose)
-  return null
-}
+import { useDiscardGuard } from '../ui/useDiscardGuard'
+import { HistoryShield } from '../ui/useOverlayBack'
+import { useOverlayLayer } from '../ui/useOverlayLayer'
 
 // PushedScreen is the shared chrome for the full-screen panels that read as
 // layers on phones (tools, agent settings): a fixed panel titled by `title`, a
@@ -36,48 +29,15 @@ export function PushedScreen({
   children: ReactNode
 }): ReactElement {
   const panelRef = useRef<HTMLElement>(null)
-  const [confirming, setConfirming] = useState(false)
-  // remount key for the back shield: a back-initiated request lands off the
-  // layer's own entry, so remounting re-anchors one beneath the current
-  // position and later backs keep hitting the guard instead of the page
-  const [shieldEpoch, setShieldEpoch] = useState(0)
 
-  // latest close and dirty flags, so the stable requestClose reads current
-  // state through refs and the listeners never resubscribe
-  const closeRef = useRef(onClose)
-  const dirtyRef = useRef(dirty === true)
-  useEffect(() => {
-    closeRef.current = onClose
-    dirtyRef.current = dirty === true
-  })
+  const { requestClose, confirming, keepEditing, discard, historyShield } = useDiscardGuard(
+    onClose,
+    dirty,
+    { alwaysBack: true },
+  )
 
-  // requestClose is every exit affordance's single entry point: while dirty
-  // holds it asks first instead of discarding typed content silently
-  const requestClose = useCallback(() => {
-    if (!dirtyRef.current) {
-      closeRef.current()
-      return
-    }
-    setConfirming(true)
-  }, [])
-
-  // backRequested answers platform back, which already stepped off the
-  // layer's own entry
-  const backRequested = () => {
-    setShieldEpoch((epoch) => epoch + 1)
-    requestClose()
-  }
-
-  // keepEditing answers the confirm: dismissing the question leaves the
-  // layer open, still guarded
-  const keepEditing = useCallback(() => setConfirming(false), [])
-  const discard = useCallback(() => {
-    setConfirming(false)
-    closeRef.current()
-  }, [])
-
-  useOverlayDismiss(panelRef, requestClose)
-  useFocusTrap(panelRef)
+  // the guard's history shield owns the history entry, so `back` stays off here
+  useOverlayLayer(panelRef, requestClose, { back: false })
 
   return (
     <section
@@ -95,11 +55,11 @@ export function PushedScreen({
         <h2>{title}</h2>
       </header>
       {children}
-      <BackShield key={shieldEpoch} onClose={backRequested} />
+      {historyShield}
       {confirming && (
         <>
           {/* a second back while asking cancels the question, never the layer */}
-          <BackShield onClose={keepEditing} />
+          <HistoryShield onClose={keepEditing} />
           <ModalShell label="Discard changes?" className="discard-modal" onClose={keepEditing}>
             <h2 className="modal-title">Discard unsaved changes?</h2>
             <p className="muted">Edits to this form are not saved yet.</p>

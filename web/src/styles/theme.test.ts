@@ -11,7 +11,19 @@ import { describe, expect, it } from 'vitest'
 const theme = (await import('node:fs')) as {
   readFileSync(path: string, encoding: string): string
 }
-const css = theme.readFileSync('src/styles/theme.css', 'utf8').replace(/\s+/g, ' ')
+// the section files in index.css's import order, the cascade's order
+const css = [
+  'src/styles/base.css',
+  'src/styles/screens.css',
+  'src/styles/session.css',
+  'src/styles/workspace.css',
+  'src/styles/jobs.css',
+  'src/styles/mobile.css',
+  'src/styles/session-chrome.css',
+]
+  .map((f) => theme.readFileSync(f, 'utf8'))
+  .join('\n')
+  .replace(/\s+/g, ' ')
 // comments stripped before token parsing so prose never parses as a value
 const bareCss = css.replace(/\/\*.*?\*\//g, ' ')
 
@@ -170,12 +182,10 @@ describe('theme switcher rows', () => {
     expect(main).toContain('min-width: 0;')
 
     const trailing = bareCss.match(/\.switch-trailing \{[^}]*\}/)![0]
-    expect(trailing).toContain('flex: none;')
-    expect(trailing).toContain('flex-wrap: nowrap;')
-    // the gaps around the buttons fall through to the row's own open, only
-    // the buttons take the pointer
-    expect(trailing).toContain('pointer-events: none;')
-    expect(bareCss).toContain('.switch-trailing > button { pointer-events: auto; }')
+    expect(trailing).toContain('display: contents;')
+    // the wrapper renders no box, so the buttons and a refusal join the
+    // row's own flex lines and only the buttons hold their width
+    expect(bareCss).toContain('.switch-trailing > button { flex: none; }')
   })
 
   it('reveals the Open pill on keyboard focus without reflowing the row', () => {
@@ -202,7 +212,7 @@ describe('theme switcher rows', () => {
     // job and run cards share .switch-actions, so the floor stays on the class
     expect(bareCss).toMatch(/\.switch-actions button, \.switch-actions \.btn \{ min-height: 44px;/)
     // the switcher's own refusal line spans the row under both columns
-    expect(bareCss).toContain('.switch-row > .error-text { flex-basis: 100%; }')
+    expect(bareCss).toContain('.switch-trailing > .error-text { flex-basis: 100%; }')
   })
 })
 
@@ -552,7 +562,9 @@ describe('theme native controls', () => {
 })
 
 describe('theme settings rows', () => {
-  const rowRule = bareCss.match(/\.setting-row \{[^}]*\}/)![0]
+  // anchored past a rule boundary: .rail-footer .setting-row now precedes the
+  // canonical rule in the cascade
+  const rowRule = bareCss.match(/(?:^|\})\s*\.setting-row \{[^}]*\}/)![0]
 
   it('lays each setting row out on a label-control-action grid', () => {
     // the label track holds 9-14rem, the control shrinks to zero and the

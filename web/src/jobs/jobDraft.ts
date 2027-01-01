@@ -7,6 +7,7 @@ import type {
   LaunchMode,
   MissPolicy,
   OverlapPolicy,
+  QueueRequest,
   ScheduleKind,
   TriggerOn,
 } from '../api/types'
@@ -174,25 +175,22 @@ function parseToolList(raw: string | undefined): string[] {
   ]
 }
 
-// draftsEqual reports whether a draft still matches the source it opened from,
-// the discard guard's clean test. Every field takes part: picked lists compare
-// as sets, since their pickers rebuild by filter and append so untoggling plus
-// retoggling reorders without changing what a close would lose; everything else
-// compares directly, so a new JobDraft field cannot slip the comparison.
-export function draftsEqual(a: JobDraft, b: JobDraft): boolean {
-  for (const key of Object.keys(a) as Array<keyof JobDraft>) {
-    const x = a[key]
-    const y = b[key]
-    if (Array.isArray(x) && Array.isArray(y)) {
-      const left = [...x].sort()
-      const right = [...y].sort()
-      // length first: .every walks vacuously true when one side emptied out
-      if (left.length !== right.length || !left.every((v, i) => v === right[i])) return false
-      continue
-    }
-    if (x !== y) return false
+// queuePayload builds the request body queueing a one-shot prompt sends. The
+// tools rule mirrors toPayload's: the server clears the stored list when
+// custom is off, sending the empty string keeps every client's payload
+// describing the same row.
+export function queuePayload(draft: JobDraft): QueueRequest {
+  return {
+    name: draft.name.trim(),
+    workspace: draft.workspace.trim(),
+    prompt: draft.prompt,
+    model: draft.model.trim(),
+    permission: draft.permission,
+    toolsCustom: draft.customTools,
+    tools: draft.customTools ? draft.tools.join(',') : '',
+    triggerCommand: draft.triggerCommand,
+    triggerOn: draft.triggerOn,
   }
-  return true
 }
 
 // toPayload builds the request body a save or preview sends. Recurring jobs
@@ -385,4 +383,25 @@ function toLocalInput(iso: string | null | undefined): string {
   if (Number.isNaN(d.getTime())) return ''
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+// draftsEqual reports whether a draft still matches the source it opened from,
+// the discard guard's clean test. Every field takes part: picked lists compare
+// as sets, since their pickers rebuild by filter and append so untoggling plus
+// retoggling reorders without changing what a close would lose; everything else
+// compares directly, so a new draft field cannot slip the comparison.
+export function draftsEqual<T extends object>(a: T, b: T): boolean {
+  for (const key of Object.keys(a) as Array<keyof T>) {
+    const x = a[key]
+    const y = b[key]
+    if (Array.isArray(x) && Array.isArray(y)) {
+      const left = [...x].sort()
+      const right = [...y].sort()
+      // length first: .every walks vacuously true when one side emptied out
+      if (left.length !== right.length || !left.every((v, i) => v === right[i])) return false
+      continue
+    }
+    if (x !== y) return false
+  }
+  return true
 }

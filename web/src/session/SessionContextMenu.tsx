@@ -1,22 +1,21 @@
 import { useCallback, useRef, useState } from 'react'
 import type { MouseEvent, ReactElement } from 'react'
 
-import { describeError } from '../api/errors'
-import { sessions as sessionAPI } from '../api/endpoints'
 import { childEnded } from '../api/types'
 import type { SessionStatus } from '../api/types'
 import { useArmedConfirm } from '../hooks/useArmedConfirm'
-import { Toasts } from '../hooks/Toasts'
+import { useStop } from '../hooks/useStop'
+import { Toasts } from '../ui/Toasts'
 import { useGroupWrites } from '../hooks/useGroupWrites'
 import { MenuPopover } from '../ui/MenuPopover'
 import { PinIcon } from '../ui/icons'
 import { useSwarm } from '../providers/swarm'
-import { useWorkspace } from '../providers/workspace'
+import { useSessionActions } from './sessionActions'
 
 // SessionMenuPoint is where a context menu opened, the session it acts on,
 // the whole selection when it acts on several, and an open counter so the
 // inner body remounts per open and armed stop state never survives a close.
-export interface SessionMenuPoint {
+interface SessionMenuPoint {
   x: number
   y: number
   sessionId: string
@@ -135,15 +134,16 @@ function MenuBody({
   onSettings?: () => void
   stop?: boolean
 }): ReactElement {
-  const { sessions, refreshSessions } = useSwarm()
-  const { pinnedSessionIds, togglePinnedSession, setQueueDraft, setGroupDraft } = useWorkspace()
+  const { sessions } = useSwarm()
   // the bulk grouping and dissolution writes report through the shared path,
   // its stack renders under the menu so a refusal names itself while it stays
   // open
   const { groupSessions, dissolveGroups, toasts } = useGroupWrites()
   const anchorRef = useRef<HTMLSpanElement>(null)
-  const [stopping, setStopping] = useState(false)
-  const [error, setError] = useState('')
+  // every stop rides the shared path, one request each and one roster refresh
+  // after; its inline error renders under the items
+  const { stopMany, stoppingId, error } = useStop()
+  const stopping = stoppingId !== null
   // the ended tail keeps resume instead of stop, like the cards and rows do
   const row = sessions.find((s) => s.sessionId === menu.sessionId)
   const ended = childEnded(row?.state ?? '')
@@ -171,40 +171,17 @@ function MenuBody({
   const wholeGroup = together && groupMembers.every((id) => menu.sessionIds.includes(id))
   const stoppable = rows.filter((s) => !childEnded(s.state))
 
-  const stop = async () => {
-    setStopping(true)
-    setError('')
-    try {
-      // the endpoint escalates on its own: /exit first, then signals for
-      // swarm children. The menu speaks for the session, so every live twin
-      // of it goes down, never one twin's exit beside another's signal.
-      await sessionAPI.stop(menu.sessionId)
-      onClose()
-      void refreshSessions() // rows re-badge now, not on the next poll
-    } catch (err) {
-      setError(describeError(err, 'Stop failed.'))
-      setStopping(false)
-    }
-  }
-
   // every stop rides its own request, the roster refreshes once they settle;
-  // a refusal stays inline while the sessions that did stop re-badge
-  const stopAll = async (ids: string[]) => {
-    setStopping(true)
-    setError('')
-    const results = await Promise.allSettled(ids.map((id) => sessionAPI.stop(id)))
-    await refreshSessions()
-    const failed = results.filter((result) => result.status === 'rejected')
-    if (failed.length > 0) {
-      setError(describeError(failed[0].reason, 'Stopping the sessions failed.'))
-      setStopping(false)
-      return
-    }
-    onClose()
+  // a refusal stays inline while the sessions that did stop re-badge, and the
+  // menu closes only when every named session went down
+  const stopAll = (ids: string[]) => {
+    void stopMany(ids).then(({ failed }) => {
+      if (failed.length === 0) onClose()
+    })
   }
 
-  const confirm = useArmedConfirm(() => void stop(), { disabled: stopping })
-  const confirmAll = useArmedConfirm(() => void stopAll(stoppable.map((s) => s.sessionId)), {
+  const confirm = useArmedConfirm(() => stopAll([menu.sessionId]), { disabled: stopping })
+  const confirmAll = useArmedConfirm(() => stopAll(stoppable.map((s) => s.sessionId)), {
     disabled: stopping,
   })
   const confirmDissolve = useArmedConfirm(() => dissolveGroups(groupIds, onClose))
@@ -283,90 +260,13 @@ function MenuBody({
           </>
         ) : (
           <>
-            {/* pin leads the menu; the wording reads the state the flip leaves
-                behind, and ended sessions keep it for their next live run */}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={(ev) => {
-                ev.stopPropagation()
-                togglePinnedSession(menu.sessionId)
-                onClose()
-              }}
-            >
-              <PinIcon />
-              {pinnedSessionIds.includes(menu.sessionId) ? 'Unpin' : 'Pin'}
-            </button>
-            {/* the portal bubbles clicks through the React tree into the row that
-                opened the menu, every item stands that leak down */}
-            {/* a stopped session has no next review point to hand off at, and a
-                one-shot exits with its turn so the pump would read it as a lost
-                parent: both chain entries stand down for either */}
-            {!ended && !oneshot && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={(ev) => {
-                  ev.stopPropagation()
-                  setQueueDraft({ parentId: menu.sessionId })
-                  onClose()
-                }}
-              >
-                Chain new session…
-              </button>
-            )}
-            {!ended && !oneshot && onChain && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={(ev) => {
-                  ev.stopPropagation()
-                  onChain()
-                  onClose()
-                }}
-              >
-                Chain after…
-              </button>
-            )}
-            {onSettings && !oneshot && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={(ev) => {
-                  ev.stopPropagation()
-                  onSettings()
-                  onClose()
-                }}
-              >
-                Agent settings…
-              </button>
-            )}
-            {/* grouping works for ended rows too, the listing still folds their
-                group facts; an ungrouped session lands on the picker */}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={(ev) => {
-                ev.stopPropagation()
-                setGroupDraft({ sessionId: menu.sessionId })
-                onClose()
-              }}
-            >
-              Group…
-            </button>
-            {onRename && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={(ev) => {
-                  ev.stopPropagation()
-                  onRename()
-                  onClose()
-                }}
-              >
-                Rename…
-              </button>
-            )}
+            <SingleSessionItems
+              sessionId={menu.sessionId}
+              onClose={onClose}
+              onChain={onChain}
+              onRename={onRename}
+              onSettings={onSettings}
+            />
             {!ended && withStop && (
               <button
                 type="button"
@@ -398,6 +298,80 @@ function MenuBody({
       </MenuPopover>
       {/* grouping refusals toast while the menu stays open for another try */}
       {bulk && <Toasts {...toasts} />}
+    </>
+  )
+}
+
+// SingleSessionItems renders the shared action set for one session: pin, the
+// chain entries, an optional agent settings extra, group and rename. Every
+// item closes the menu after its run.
+function SingleSessionItems({
+  sessionId,
+  onClose,
+  onChain,
+  onRename,
+  onSettings,
+}: {
+  sessionId: string
+  onClose: () => void
+  onChain?: () => void
+  onRename?: () => void
+  onSettings?: () => void
+}): ReactElement {
+  const actions = useSessionActions(sessionId, { onChainAfter: onChain, onRename })
+  const close = onClose
+  // the portal bubbles clicks through the React tree into the row that opened
+  // the menu, every item stands that leak down
+  const item = (action: { id: string; label: string; run: () => void }): ReactElement => (
+    <button
+      key={action.id}
+      type="button"
+      role="menuitem"
+      onClick={(ev) => {
+        ev.stopPropagation()
+        action.run()
+        close()
+      }}
+    >
+      {action.label}
+    </button>
+  )
+  return (
+    <>
+      {/* pin leads the menu; the wording reads the state the flip leaves
+          behind, and ended sessions keep it for their next live run */}
+      <button
+        type="button"
+        role="menuitem"
+        onClick={(ev) => {
+          ev.stopPropagation()
+          actions.pin.run()
+          close()
+        }}
+      >
+        <PinIcon />
+        {actions.pin.label}
+      </button>
+      {/* a stopped session has no next review point to hand off at, and a
+          one-shot exits with its turn so the pump would read it as a lost
+          parent: both chain entries stand down for either */}
+      {actions.chainNew !== undefined && item(actions.chainNew)}
+      {actions.chainAfter !== undefined && item(actions.chainAfter)}
+      {onSettings !== undefined && !actions.oneshot && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={(ev) => {
+            ev.stopPropagation()
+            onSettings()
+            close()
+          }}
+        >
+          Agent settings…
+        </button>
+      )}
+      {item(actions.group)}
+      {actions.rename !== undefined && item(actions.rename)}
     </>
   )
 }

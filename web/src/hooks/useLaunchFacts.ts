@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { fleet, models as modelsAPI } from '../api/endpoints'
+import { fleet } from '../api/endpoints'
 import type { ModelState, SavedSession, SessionStatus } from '../api/types'
 import { childEnded } from '../api/types'
+import { useLatestRequest } from './primitives/useLatestRequest'
 import { useSwarm } from '../providers/swarm'
+import { useModelOptions } from '../state/fleetOptions'
 
 export interface LaunchFacts {
   // recorded sessions most recently used first, resume pickers and the
@@ -41,41 +43,33 @@ export function workspaceOrder(sessions: SessionStatus[], saved: SavedSession[])
     .map(([w]) => w)
 }
 
-// useLaunchFacts gathers what the launch surfaces suggest from: known
-// workspaces across live and saved sessions, the deduped union of live model
-// registries, and the saved rows resume pickers render. Reads are best
-// effort, a refused one leaves that section empty instead of blocking a form.
-export function useLaunchFacts(): LaunchFacts {
+// useSavedSessions reads the recorded listing: fetched on mount and re-read
+// when live membership changes, an exit commits a transcript's final writes
+// and a launch creates one, anything between is only stale in facts the
+// roster already carries. The first read waits for the roster, whose
+// composition may change it at once.
+export function useSavedSessions(): {
+  saved: SavedSession[]
+  refreshSaved: () => Promise<void>
+} {
   const { sessions, sessionsLoaded } = useSwarm()
   const [saved, setSaved] = useState<SavedSession[]>([])
-  const [models, setModels] = useState<ModelState[]>([])
 
   // each read aborts its predecessor and only the newest may commit: a reply
   // resolving after a newer read must never overwrite the newer listing
-  const savedSeqRef = useRef(0)
-  const savedAbortRef = useRef<AbortController | null>(null)
-  useEffect(() => () => savedAbortRef.current?.abort(), [])
+  const latest = useLatestRequest()
 
   const refreshSaved = useCallback(() => {
-    const seq = ++savedSeqRef.current
-    savedAbortRef.current?.abort()
-    const controller = new AbortController()
-    savedAbortRef.current = controller
-    return fleet
-      .saved(controller.signal)
+    return latest
+      .run((signal) => fleet.saved(signal))
       .then((rows) => {
-        if (!controller.signal.aborted && seq === savedSeqRef.current) setSaved(rows)
+        if (rows !== null) setSaved(rows)
       })
       .catch(() => {
         // keep the current rows, a refused read retries on the next pull
       })
-  }, [])
+  }, [latest])
 
-  // The listing re-reads when live membership changes and otherwise serves
-  // the cache: an exit commits a transcript's final writes and a launch
-  // creates one, anything between is only stale in facts the roster already
-  // carries. The first read waits for the roster, whose composition may
-  // change it at once.
   const liveSig = useMemo(
     () =>
       sessions
@@ -94,19 +88,24 @@ export function useLaunchFacts(): LaunchFacts {
     void refreshSaved()
   }, [refreshSaved, sessionsLoaded, liveSig])
 
-  useEffect(() => {
-    let alive = true
-    modelsAPI
-      .options()
-      // the server unions every live registry by key, an empty fleet answers null
-      .then((rows) => alive && setModels(rows ?? []))
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [])
+  return { saved, refreshSaved }
+}
 
-  const workspaceOptions = useMemo(() => workspaceOrder(sessions, saved), [sessions, saved])
+// useWorkspaceOptions ranks every seen workspace most recently used first,
+// the pure workspaceOrder over the live roster and one saved listing.
+export function useWorkspaceOptions(saved: SavedSession[]): string[] {
+  const { sessions } = useSwarm()
+  return useMemo(() => workspaceOrder(sessions, saved), [sessions, saved])
+}
+
+// useLaunchFacts gathers what the launch surfaces suggest from: known
+// workspaces across live and saved sessions, the deduped model listing, and
+// the saved rows resume pickers render. Reads are best effort, a refused one
+// leaves that section empty instead of blocking a form.
+export function useLaunchFacts(): LaunchFacts {
+  const { models } = useModelOptions()
+  const { saved, refreshSaved } = useSavedSessions()
+  const workspaceOptions = useWorkspaceOptions(saved)
 
   return { saved, models, workspaceOptions, refreshSaved }
 }

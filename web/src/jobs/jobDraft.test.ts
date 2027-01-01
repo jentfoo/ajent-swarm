@@ -17,7 +17,6 @@ import {
   validSessionName,
 } from './jobDraft'
 import type { Job } from '../api/types'
-import type { WeekdayToken } from './schedule'
 
 const stored: Job = {
   id: 7,
@@ -450,34 +449,41 @@ describe('trigger fields', () => {
   })
 })
 
+// Draft is a stand-in shape with the field kinds the comparison must handle:
+// scalars, booleans and picked lists.
+interface Draft {
+  name: string
+  count: number
+  keep: boolean
+  weekdays: string[]
+  tools: string[]
+}
+
+function draft(): Draft {
+  return { name: 'job', count: 30, keep: false, weekdays: [], tools: [] }
+}
+
 describe('draftsEqual', () => {
   it('matches untouched drafts against their sources', () => {
-    expect(draftsEqual(defaultDraft(), defaultDraft())).toBe(true)
-    const job = { ...stored, scheduleKind: 'interval' as const, intervalSeconds: 1800 }
-    expect(draftsEqual(draftFromJob(job), draftFromJob(job))).toBe(true)
+    expect(draftsEqual(draft(), draft())).toBe(true)
   })
 
   it('flags any edited field', () => {
-    const cases: Array<{ name: string; edit: (d: ReturnType<typeof defaultDraft>) => void }> = [
+    const cases: Array<{ name: string; edit: (d: Draft) => void }> = [
       { name: 'text_field', edit: (d) => void (d.name = 'changed') },
-      { name: 'number_field', edit: (d) => void (d.timeoutMinutes = 5) },
-      { name: 'boolean_field', edit: (d) => void (d.keepAlive = true) },
+      { name: 'number_field', edit: (d) => void (d.count = 5) },
+      { name: 'boolean_field', edit: (d) => void (d.keep = true) },
       { name: 'picked_list', edit: (d) => d.weekdays.push('mon') },
     ]
     for (const tt of cases) {
-      const draft = defaultDraft()
-      tt.edit(draft)
-      expect(draftsEqual(draft, defaultDraft())).toBe(false)
+      const edited = draft()
+      tt.edit(edited)
+      expect(draftsEqual(edited, draft())).toBe(false)
     }
   })
 
   it('flags removing every pick', () => {
-    const source = {
-      ...defaultDraft(),
-      weekdays: ['mon', 'wed'] as WeekdayToken[],
-      customTools: true,
-      tools: ['builtin:read'],
-    }
+    const source = { ...draft(), weekdays: ['mon', 'wed'], tools: ['builtin:read'] }
     // dropping the last pick must read as dirty, not vacuously equal
     expect(draftsEqual({ ...source, weekdays: [] }, source)).toBe(false)
     expect(draftsEqual(source, { ...source, weekdays: [] })).toBe(false)
@@ -488,15 +494,18 @@ describe('draftsEqual', () => {
   })
 
   it('reads reordered picks as the same choice', () => {
-    const picked = {
-      ...defaultDraft(),
-      weekdays: ['tue', 'thu'] as WeekdayToken[],
-      customTools: true,
-      tools: ['a', 'b'],
-    }
+    const picked = { ...draft(), weekdays: ['tue', 'thu'], tools: ['a', 'b'] }
     // the pickers rebuild their arrays by filter and append, so untoggle plus
     // retoggle reorders without changing what would be lost on a close
-    const rebuilt = { ...picked, weekdays: ['thu', 'tue'] as WeekdayToken[], tools: ['b', 'a'] }
+    const rebuilt = { ...picked, weekdays: ['thu', 'tue'], tools: ['b', 'a'] }
     expect(draftsEqual(picked, rebuilt)).toBe(true)
+  })
+
+  it("walks the source side's own keys", () => {
+    // the walk keys off the first argument's keys, so the compared side's
+    // extra fields cannot slip a difference through
+    const widened = { ...draft(), fresh: true } as Draft & { fresh: boolean }
+    expect(draftsEqual(widened, draft())).toBe(false)
+    expect(draftsEqual(draft(), widened)).toBe(true)
   })
 })

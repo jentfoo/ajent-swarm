@@ -1,11 +1,12 @@
 import { useState } from 'react'
 
 import { describeError } from '../api/errors'
+import { useDraftReset } from '../hooks/useDraftReset'
 import { chainsApi, sessions as sessionAPI } from '../api/endpoints'
 import type { Chain } from '../api/types'
-import { useSessionNamer } from '../session/useSessionLabel'
+import { useSessionNamer } from '../hooks/useSessionLabel'
 import { useSwarm } from '../providers/swarm'
-import { useWorkspace } from '../providers/workspace'
+import { useDrafts } from '../providers/workspace'
 import type { ChainDraft } from '../providers/workspace'
 
 // The one chain form model behind both shells: the desktop modal and the
@@ -45,7 +46,7 @@ export interface ChainForm {
 // beside the optional pre-delivery command. onDone fires after a successful
 // create or edit.
 export function useChainForm(draft: ChainDraft | null, onDone: () => void): ChainForm {
-  const { rememberChain } = useWorkspace()
+  const { rememberChain } = useDrafts()
   const { refreshAttention, refreshSessions } = useSwarm()
   const nameFor = useSessionNamer()
 
@@ -57,13 +58,8 @@ export function useChainForm(draft: ChainDraft | null, onDone: () => void): Chai
   const [stopParent, setStopParent] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  // seen starts null so a first draft already riding the mount prefills too
-  const [seenDraft, setSeenDraft] = useState<ChainDraft | null>(null)
-
-  // fields reset per draft through the render-time prop-change pattern: a
-  // shell stays mounted while sessions swap beneath it
-  if (draft !== seenDraft) {
-    setSeenDraft(draft)
+  // fields reset per draft: a shell stays mounted while sessions swap beneath it
+  useDraftReset(draft, () => {
     if (draft !== null) {
       setFinalPrompt(draft.chain?.finalPrompt ?? '')
       setChildPrompt(draft.chain?.childPrompt ?? '')
@@ -71,7 +67,7 @@ export function useChainForm(draft: ChainDraft | null, onDone: () => void): Chai
       setStopParent(draft.chain?.stopParent ?? false)
     }
     setError('')
-  }
+  })
 
   const parentName = draft === null ? '' : nameFor(draft.parentId)
   const childName = draft === null ? '' : nameFor(draft.childId)

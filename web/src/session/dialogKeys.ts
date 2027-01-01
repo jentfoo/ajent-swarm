@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 
-import { overlayOpen } from '../ui/overlayStack'
+import { useLatest } from '../hooks/primitives/useLatest'
+import { useGlobalKey } from '../ui/useGlobalKey'
 
 // Live digit claims, newest last. Only the topmost claim answers, mirroring
 // ModalShell's open shell stack, so a second focused dock can never
@@ -18,14 +19,6 @@ export function dialogDigitsClaimed(): boolean {
   return claims.length > 0
 }
 
-// caretInInput reports whether a press belongs to a text field: the permit
-// note, the composer, any dialog answer box. Shared with workspace keys.
-export function caretInInput(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  if (target.isContentEditable) return true
-  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
-}
-
 // useDialogAnswerKeys binds digits 1..9 to `answer` while `enabled`: the
 // focused pane's head options card answers by position, one digit per option,
 // the vocabulary the rail and pane strips already use for jumps. A caret in an
@@ -33,31 +26,25 @@ export function caretInInput(target: EventTarget | null): boolean {
 // another listener already claimed is left alone.
 export function useDialogAnswerKeys(enabled: boolean, answer: (position: number) => void): void {
   // latest answer, so the listener below never resubscribes
-  const answerRef = useRef(answer)
-  useEffect(() => {
-    answerRef.current = answer
-  })
-
+  const answerRef = useLatest(answer)
+  // this dock's claim in the topmost-wins stack, live while enabled
+  const claimRef = useRef<symbol | null>(null)
   useEffect(() => {
     if (!enabled) return
     const claim = Symbol()
     claims.push(claim)
-
-    const onKey = (ev: KeyboardEvent) => {
-      if (claims[claims.length - 1] !== claim) return
-      if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return
-      if (!digitKey.test(ev.key)) return
-      if (caretInInput(ev.target)) return
-      if (overlayOpen()) return
-      ev.preventDefault() // claims the press: workspace digits stand down
-      answerRef.current(Number(ev.key))
-    }
-
-    window.addEventListener('keydown', onKey)
+    claimRef.current = claim
     return () => {
       const at = claims.indexOf(claim)
       if (at >= 0) claims.splice(at, 1)
-      window.removeEventListener('keydown', onKey)
+      claimRef.current = null
     }
   }, [enabled])
+
+  useGlobalKey({
+    match: (ev) => digitKey.test(ev.key),
+    // only the topmost claim answers, mirroring ModalShell's open shell stack
+    when: () => claimRef.current !== null && claims[claims.length - 1] === claimRef.current,
+    onFire: (ev) => answerRef.current(Number(ev.key)),
+  })
 }

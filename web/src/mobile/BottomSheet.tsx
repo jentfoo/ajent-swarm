@@ -1,9 +1,7 @@
 import { useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 
-import { useFocusTrap } from '../ui/useFocusTrap'
-import { useOverlayBack } from '../ui/useOverlayBack'
-import { useOverlayDismiss } from '../ui/overlayStack'
+import { useOverlayLayer } from '../ui/useOverlayLayer'
 
 // dismissThreshold is how far the sheet must be dragged down before release
 // closes it, below that it springs back open.
@@ -67,9 +65,7 @@ function SheetLayer({
   // one pointer owns a drag, later fingers can neither steer nor release it
   const start = useRef<{ pointerId: number; x: number; y: number } | null>(null)
 
-  useOverlayDismiss(sheetRef, onClose)
-  useFocusTrap(sheetRef)
-  useOverlayBack(onClose)
+  useOverlayLayer(sheetRef, onClose)
 
   const onPointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
     // a drag in flight never adopts the newcomer, that would hand it over

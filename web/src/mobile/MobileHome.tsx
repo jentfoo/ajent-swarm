@@ -5,23 +5,26 @@ import type { SavedSession } from '../api/types'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useLaunchFacts, type LaunchFacts } from '../hooks/useLaunchFacts'
 import { useLaunchForm } from '../hooks/useLaunchForm'
-import type { LaunchTarget } from '../hooks/useLaunchForm'
 import { useNewSessionShortcut } from '../hooks/useNewSessionShortcut'
-import { blockedResumeReason, useResume } from '../hooks/useResume'
+import { useResume } from '../hooks/useResume'
+import { useLaunchTarget } from '../hooks/useLaunchTarget'
+import { useNow } from '../hooks/useNow'
 import { useAuth } from '../providers/auth'
 import { useSwarm } from '../providers/swarm'
+import { liveGroupFilter } from '../state/attention'
 import { NewerFormatBadge } from '../session/NewerFormatBadge'
-import { displayName, tildePath } from '../session/names'
-import { relativeTime } from '../session/rewind'
+import { displayName, tildePath } from '../lib/format'
+import { relativeTime } from '../lib/format'
 import { ListFilter } from '../ui/ListFilter'
+import { FilterEmptyState } from '../ui/FilterEmptyState'
 import { inGroup } from '../ui/groups'
 import type { GroupFilter } from '../ui/groups'
 import { matchesQuery, normalizeQuery } from '../ui/textMatch'
 import { ModelSelect, WorkspaceSelect } from '../ui/LaunchFormFields'
 import { GroupFilterBar } from '../workspace/GroupFilterBar'
 import { SwitcherRows } from './SwitcherRows'
-import { switcherRoute, type SwitcherRow } from './switcher'
-import { usePullToRefresh } from './usePullToRefresh'
+import { settingsRoute, switcherRoute, type SwitcherRow } from './switcher'
+import { usePullToRefresh } from '../ui/usePullToRefresh'
 import { useSwitcherRows } from './useSwitcherRows'
 
 // the launcher caps its saved rows; the target field narrows past the cap
@@ -57,11 +60,20 @@ export default function MobileHome() {
   // last row left reads as no filter, the focused rail's rule
   const [groupFilter, setGroupFilter] = useState<GroupFilter | null>(null)
   const alive = useMemo(() => rows.filter((r) => r.section !== 'ended'), [rows])
-  const active =
-    groupFilter !== null && alive.some((r) => inGroup(r, groupFilter)) ? groupFilter : null
-  const scopedRows = active === null ? rows : rows.filter((r) => inGroup(r, active))
+  const active = liveGroupFilter(
+    alive.map((r) => r.listing),
+    groupFilter,
+  )
+  const scopedRows = active === null ? rows : rows.filter((r) => inGroup(r.listing, active))
   const visible = scopedRows.filter((row) =>
-    matchesQuery(query, row.label, row.sessionId, row.model, row.workspace, row.groupName),
+    matchesQuery(
+      query,
+      row.label,
+      row.sessionId,
+      row.listing.model,
+      row.listing.workspace,
+      row.listing.groupName,
+    ),
   )
 
   return (
@@ -79,14 +91,13 @@ export default function MobileHome() {
             />
           </div>
         )}
-        <GroupFilterBar rows={alive} filter={active} onChange={setGroupFilter} />
+        <GroupFilterBar
+          rows={alive.map((r) => r.listing)}
+          filter={active}
+          onChange={setGroupFilter}
+        />
         {rows.length > 0 && visible.length === 0 ? (
-          <p className="muted">
-            No sessions match “{filter.trim()}”.{' '}
-            <button type="button" onClick={() => setFilter('')}>
-              Clear filters
-            </button>
-          </p>
+          <FilterEmptyState noun="sessions" query={filter} onClear={() => setFilter('')} />
         ) : (
           <SwitcherRows rows={visible} onOpen={open} />
         )}
@@ -97,7 +108,7 @@ export default function MobileHome() {
           Jobs
           <span className="muted">scheduled runs and history</span>
         </Link>
-        <Link to="/m/settings" data-testid="link-settings">
+        <Link to={settingsRoute} data-testid="link-settings">
           Settings
           <span className="muted">theme and global settings</span>
         </Link>
@@ -161,15 +172,7 @@ function LaunchForm({
   const form = useLaunchForm(workspaceOptions)
 
   // a newer-format recording names its refusal and stands the launch down
-  const [target, setTarget] = useState('')
-  const trimmed = target.trim()
-  const savedHit = trimmed === '' ? undefined : saved.find((row) => row.id === trimmed)
-  const refusal = savedHit === undefined ? '' : blockedResumeReason(savedHit)
-  const launchTarget = (): LaunchTarget => {
-    if (trimmed === '') return { mode: 'new' }
-    if (savedHit !== undefined) return { mode: 'resume', target: savedHit.target }
-    return { mode: 'session', target: trimmed }
-  }
+  const { target, setTarget, trimmed, refusal, launchTarget } = useLaunchTarget(saved)
 
   const launchNew = async () => {
     if (refusal !== '') return
@@ -249,6 +252,9 @@ function SavedResume({
 }) {
   const [missing, setMissing] = useState('')
   const { resume, resumingId, error } = useResume(onResumed)
+  // the roster's equality guard holds the saved listing still, so the age
+  // labels need their own clock
+  const now = useNow(15_000)
 
   const start = (row: SavedSession) => {
     if (!row.workspace) {
@@ -286,8 +292,9 @@ function SavedResume({
               {row.live && <span className="badge accent">live</span>}
             </span>
             <span className="muted saved-meta">
-              {tildePath(row.workspace ?? '', home) || row.target} · {relativeTime(row.updatedMs)} ·{' '}
-              {row.messages} message{row.messages === 1 ? '' : 's'}
+              {tildePath(row.workspace ?? '', home) || row.target} ·{' '}
+              {relativeTime(row.updatedMs, now)} · {row.messages} message
+              {row.messages === 1 ? '' : 's'}
             </span>
             <button
               type="button"

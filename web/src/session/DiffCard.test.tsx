@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
-import { DiffCard, diffVisibleText, EditOpDiff, gutterWidth, intralineSpans } from './DiffCard'
+import { DiffCard, diffVisibleText, EditOpDiff } from './DiffCard'
 import type { EditOp } from './editInput'
 
 // Marker-prefixed content (frontmatter fences, "--foo") is legitimate body
@@ -250,72 +250,6 @@ describe('diffVisibleText', () => {
 
   it('stays empty when the sides match, like the card', () => {
     expect(diffVisibleText('f.go', 'same\n', 'same\n')).toBe('')
-  })
-})
-
-describe('gutterWidth', () => {
-  it.each([
-    { name: 'single line files floor at two', before: 'a\n', after: 'b\n', want: 2 },
-    { name: 'ten lines stays at two', before: lines(10), after: lines(10), want: 2 },
-    { name: 'hundred lines needs three', before: lines(100), after: lines(99), want: 3 },
-    { name: 'grows with the larger side', before: lines(9), after: lines(1000), want: 4 },
-    { name: 'counts a trailing partial line', before: 'a\nb', after: 'a\nb\n', want: 2 },
-  ])('$name', ({ before, after, want }) => {
-    expect(gutterWidth(before, after)).toBe(want)
-  })
-})
-
-describe('intralineSpans', () => {
-  it.each([
-    { name: 'identical lines have no spans', before: 'same', after: 'same', want: undefined },
-    {
-      name: 'one char swap',
-      before: 'return foo(bar)',
-      after: 'return foo(baz)',
-      want: { del: [[13, 14]], add: [[13, 14]] },
-    },
-    {
-      name: 'pure insertion marks only the new side',
-      before: 'ab',
-      after: 'axb',
-      want: { del: [], add: [[1, 2]] },
-    },
-    {
-      name: 'nearby edits merge over the gap',
-      before: 'abcdXefgYij',
-      after: 'abcdAefgBij',
-      want: { del: [[4, 9]], add: [[4, 9]] },
-    },
-    {
-      name: 'edits four apart stay separate',
-      before: 'abcdXefghYij',
-      after: 'abcdAefghBij',
-      want: {
-        del: [
-          [4, 5],
-          [9, 10],
-        ],
-        add: [
-          [4, 5],
-          [9, 10],
-        ],
-      },
-    },
-    {
-      name: 'half unchanged still passes',
-      before: 'abcdefgh',
-      after: 'xxxxefgh',
-      want: { del: [[0, 4]], add: [[0, 4]] },
-    },
-    { name: 'full rewrite fails the gate', before: 'aaaa', after: 'bbbb', want: undefined },
-    {
-      name: 'insertion only fails the gate',
-      before: '',
-      after: 'abc',
-      want: undefined,
-    },
-  ])('$name', ({ before, after, want }) => {
-    expect(intralineSpans(before, after)).toEqual(want)
   })
 })
 

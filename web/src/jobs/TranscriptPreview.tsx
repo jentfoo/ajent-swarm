@@ -4,10 +4,11 @@ import type { RefObject } from 'react'
 import { describeError } from '../api/errors'
 import { fleet } from '../api/endpoints'
 import type { Entry } from '../api/types'
+import { useLatestRequest } from '../hooks/primitives/useLatestRequest'
 import { deriveBlocks } from '../state/derive'
-import { FindBar } from '../session/FindBar'
+import { FindSurface } from '../session/FindSurface'
+import { findTargetClass, useTranscriptFind } from '../session/useTranscriptFind'
 import { EntryBlock } from '../session/EntryBlock'
-import { buildSearchIndex, matchBlocks, sameMatch } from '../session/transcriptSearch'
 import type { TranscriptMatch } from '../session/transcriptSearch'
 
 // Scroll writes ride a module fn: the owner is often a caller's ref, which the
@@ -15,6 +16,10 @@ import type { TranscriptMatch } from '../session/transcriptSearch'
 function setScrollTop(el: HTMLElement, top: number) {
   el.scrollTop = top
 }
+
+// the recorded transcript carries no anchored diffs, the find index rides an
+// empty map
+const NO_ANCHORED_DIFFS = new Map<string, never>()
 
 // TranscriptPreview renders a recorded session's transcript for offline run
 // history: the newest window first, older pages fetched on demand through the
@@ -40,41 +45,12 @@ export function TranscriptPreview({
   // One-shot: the newest window's commit pins the reader to its latest entry.
   // Older pages, errors and pending flips never set it again.
   const pinRef = useRef(false)
-  // Rides the reset below so a session switch retires an in-flight older page
-  // from the previous session instead of prepending into the new one.
-  const sessionToken = useRef(0)
   // The previously first block's id and viewport top, restored once an older
   // page commits so loading history never moves the reader.
   const anchorRef = useRef<{ id: string; top: number } | null>(null)
-
-  // --- transcript find ---
-
-  // findQuery holds the open find surface's query, null while closed. The
-  // index exists only while find is open: extraction walks the whole
-  // recorded transcript, so idle previews never pay for it.
-  const [findQuery, setFindQuery] = useState<string | null>(null)
-  const [activeMatch, setActiveMatch] = useState<TranscriptMatch | null>(null)
-  // dedupes the scroll a stable match would repeat, so reconciliation that
-  // keeps the same hit never moves the reader
-  const lastFindScrollRef = useRef('')
-
-  const closeFind = useCallback(() => {
-    setFindQuery(null)
-    lastFindScrollRef.current = '' // reopening rescrolls its first target
-  }, [])
-
-  // A session switch resets the walk during render, React's documented reset
-  // pattern. The effect then refetches against the fresh state.
-  const [session, setSession] = useState(sessionId)
-  if (session !== sessionId) {
-    setSession(sessionId)
-    setPages([])
-    setCursor(undefined)
-    setError('')
-    setLoading(true)
-    setLoadingOlder(false)
-    setFindQuery(null)
-  }
+  // Newest read wins: a session switch's refetch retires an in-flight older
+  // page from the previous session instead of prepending into the new one.
+  const latest = useLatestRequest()
 
   const entries = useMemo(() => pages.flat(), [pages])
   const blocks = useMemo(
@@ -88,55 +64,59 @@ export function TranscriptPreview({
 
   // the recorded transcript carries no anchored diffs, so the index rides an
   // empty map
-  const index = useMemo(
-    () => (findQuery === null ? [] : buildSearchIndex(blocks, new Map())),
-    [blocks, findQuery],
+  const find = useTranscriptFind(
+    blocks,
+    NO_ANCHORED_DIFFS,
+    useCallback((match: TranscriptMatch) => {
+      rootRef.current
+        ?.querySelector(`[data-entry-id="${match.blockId}"]`)
+        ?.scrollIntoView({ block: 'center' })
+    }, []),
+    useCallback(() => 0, []),
   )
-  const matches = useMemo(
-    () => (findQuery === null ? [] : matchBlocks(index, findQuery)),
-    [index, findQuery],
-  )
-  const activeIdx = activeMatch === null ? -1 : matches.findIndex((m) => sameMatch(m, activeMatch))
 
-  // the selection keeps a surviving match through reconciliation and falls to
-  // the first hit when the query opens, changes past it or its block leaves:
-  // the count stays truthful without the reader moving. Render-time
-  // adjustment, so selection never lags input.
-  if (findQuery === null || matches.length === 0) {
-    if (activeMatch !== null) setActiveMatch(null)
-  } else if (activeIdx === -1) {
-    setActiveMatch(matches[0])
+  // A session switch resets the walk during render, React's documented reset
+  // pattern. The effect then refetches against the fresh state.
+  const [session, setSession] = useState(sessionId)
+  if (session !== sessionId) {
+    setSession(sessionId)
+    setPages([])
+    setCursor(undefined)
+    setError('')
+    setLoading(true)
+    setLoadingOlder(false)
+    find.close()
   }
 
   useEffect(() => {
-    // Bumping retires any older-page fetch of the prior session, this walk's
-    // own fetch compares against the same token. The prior walk's prepend
-    // anchor retires with it, and so does find's scroll dedupe.
-    const token = ++sessionToken.current
+    // The refetch retires any older-page fetch of the prior session. The
+    // prior walk's prepend anchor retires with it, and so does find's scroll
+    // dedupe.
     anchorRef.current = null
-    lastFindScrollRef.current = ''
-    fleet
-      .savedEntries(sessionId)
+    let done = false
+    latest
+      .run(() => fleet.savedEntries(sessionId))
       .then((page) => {
-        if (token !== sessionToken.current) return
+        if (page === null) return // a newer read superseded this one
+        done = true
         setPages([page.entries])
         setCursor(page.cursor)
         setError('')
         if (page.entries.length > 0) pinRef.current = true
       })
       .catch((err: unknown) => {
-        if (token === sessionToken.current) {
-          setError(describeError(err, 'Reading the transcript failed.'))
-        }
+        done = true
+        setError(describeError(err, 'Reading the transcript failed.'))
       })
-      .finally(() => token === sessionToken.current && setLoading(false))
-  }, [sessionId])
+      .finally(() => {
+        if (done) setLoading(false)
+      })
+  }, [sessionId, latest, find.close])
 
   const loadOlder = async () => {
     // The guard pins the cursor for this walk, so a double-click cannot fire
     // two fetches for the same page. A new session retires the fetch outright.
     if (loadingOlder || cursor === undefined || cursor === '') return
-    const token = sessionToken.current
     // the first block's viewport spot anchors the restore after the prepend
     const first = blocks[0]?.id
     const kept =
@@ -149,17 +129,16 @@ export function TranscriptPreview({
         : { id: first, top: kept.getBoundingClientRect().top }
     setLoadingOlder(true)
     try {
-      const { entries: older, cursor: next } = await fleet.savedEntries(sessionId, cursor)
-      if (token !== sessionToken.current) return
-      setPages((ps) => [older, ...ps])
-      setCursor(next)
+      const page = await latest.run(() => fleet.savedEntries(sessionId, cursor))
+      if (page === null) return // a newer read superseded this one
+      setPages((ps) => [page.entries, ...ps])
+      setCursor(page.cursor)
       setError('') // a prior failed page clears once a retry succeeds
     } catch (err) {
-      if (token !== sessionToken.current) return
       anchorRef.current = null // no page lands, so no restore fires
       setError(describeError(err, 'Reading the transcript failed.'))
     } finally {
-      if (token === sessionToken.current) setLoadingOlder(false)
+      setLoadingOlder(false)
     }
   }
 
@@ -189,53 +168,10 @@ export function TranscriptPreview({
     setScrollTop(owner, owner.scrollTop + (kept.getBoundingClientRect().top - anchor.top))
   }, [blocks, scrollOwner])
 
-  // the active match's row scrolls into view and paints its marker, deduped
-  // so a stable selection never rescrolls the reader
-  useEffect(() => {
-    if (activeIdx < 0) return
-    const match = matches[activeIdx]
-    const key = `${findQuery ?? ''}\n${match.blockId}`
-    if (key === lastFindScrollRef.current) return
-    lastFindScrollRef.current = key
-    rootRef.current
-      ?.querySelector(`[data-entry-id="${match.blockId}"]`)
-      ?.scrollIntoView({ block: 'center' })
-  }, [activeIdx, matches, findQuery])
-
-  const stepFind = useCallback(
-    (delta: 1 | -1) => {
-      if (findQuery === null || matches.length === 0) return
-      setActiveMatch((prev) => {
-        const at = prev === null ? -1 : matches.findIndex((m) => sameMatch(m, prev))
-        return matches[at < 0 ? 0 : (at + delta + matches.length) % matches.length]
-      })
-    },
-    [findQuery, matches],
-  )
-
   return (
     <div className="transcript-preview-wrap">
       <div className="preview-find">
-        {findQuery === null ? (
-          <button
-            type="button"
-            className="find-open"
-            aria-label="Find in transcript"
-            onClick={() => setFindQuery('')}
-          >
-            Find
-          </button>
-        ) : (
-          <FindBar
-            query={findQuery}
-            count={matches.length}
-            active={activeIdx}
-            activeMatch={activeIdx >= 0 ? matches[activeIdx] : null}
-            onQuery={setFindQuery}
-            onStep={stepFind}
-            onClose={closeFind}
-          />
-        )}
+        <FindSurface find={find} />
       </div>
       <div ref={rootRef} className="transcript-preview" aria-label="Recorded transcript">
         {/* the pager leads the entries, matching the live transcript's control */}
@@ -262,7 +198,9 @@ export function TranscriptPreview({
           <div
             key={b.id}
             className={
-              activeIdx >= 0 && matches[activeIdx].blockId === b.id ? 'find-target' : undefined
+              find.activeIdx >= 0 && find.matches[find.activeIdx].blockId === b.id
+                ? findTargetClass
+                : undefined
             }
           >
             <EntryBlock block={b} />

@@ -13,12 +13,13 @@ import { sessionDrag } from '../ui/dndContext'
 import { coarseImport } from '../test/matchMedia'
 
 // jsdom applies no stylesheet, so the shared field-sizing contract rides a
-// source probe of theme.css (theme.test.ts reads it the same way).
+// source probe of the stylesheet (theme.test.ts reads the section files the
+// same way).
 // @ts-expect-error node builtins stay untyped in the web project on purpose
 const theme = (await import('node:fs')) as {
   readFileSync(path: string, encoding: string): string
 }
-const css = theme.readFileSync('src/styles/theme.css', 'utf8').replace(/\s+/g, ' ')
+const css = theme.readFileSync('src/styles/base.css', 'utf8').replace(/\s+/g, ' ')
 
 type Suggestion = { path: string; dir?: boolean }
 
@@ -91,7 +92,14 @@ function wireUploads() {
 
 // component swaps the module under test, the coarse-pointer cases re-import
 // Composer with matchMedia stubbed, since the flag reads once at import.
-type HarnessOverrides = Partial<ComposerProps> & { component?: typeof Composer }
+type HarnessOverrides = Partial<ComposerProps> & {
+  component?: typeof Composer
+  // the collapsed onSubmitted/onSubmitFailed split by verb, the harness adapts
+  onSubmit?: (line: string, pendingId: string) => void
+  onQueue?: (line: string, pendingId: string) => void
+  onSubmitFailed?: (pendingId: string) => void
+  onQueueFailed?: (pendingId: string) => void
+}
 
 // A controlled harness: SessionView owns the draft in production, so the test
 // mirrors that by feeding onChange back into value. A wired recall's accept
@@ -104,18 +112,32 @@ function Harness(overrides: HarnessOverrides = {}) {
 
 function ControlledHarness({ component: Component = Composer, ...overrides }: HarnessOverrides) {
   const [value, setValue] = useState('')
-  const { recall = { items: [], accept: prependDraft } } = overrides
+  const {
+    recall = { items: [], accept: prependDraft },
+    onSubmit,
+    onQueue,
+    onSubmitFailed,
+    onQueueFailed,
+    ...rest
+  } = overrides
+  // the verb rides the optimistic row's pendingId, failures route off it
+  const verbOf = new Map<string, 'send' | 'queue'>()
   const props: ComposerProps = {
     sessionId: '01S',
     value,
     onChange: setValue,
     disabled: false,
     disabledReason: '',
-    onSubmit: () => {},
-    onSubmitFailed: () => {},
-    onQueue: () => {},
-    onQueueFailed: () => {},
-    ...overrides,
+    onSubmitted: (line, pendingId, { parked }) => {
+      verbOf.set(pendingId, parked ? 'queue' : 'send')
+      if (parked) onQueue?.(line, pendingId)
+      else onSubmit?.(line, pendingId)
+    },
+    onSubmitFailed: (pendingId) => {
+      if (verbOf.get(pendingId) === 'queue') onQueueFailed?.(pendingId)
+      else onSubmitFailed?.(pendingId)
+    },
+    ...rest,
     recall: {
       items: recall.items,
       accept: (text: string, current: string) => {
@@ -2111,6 +2133,38 @@ describe('Composer attachments', () => {
     expect(box.value).toContain('@/state/shot.png')
   })
 
+  it('holds Enter fired inside the attach tick', () => {
+    const user = userEvent.setup()
+    const { fetchSpy } = uploadsFetch(() =>
+      Response.json({ path: '/home/you/.ajent/swarm/attachments/x.png' }),
+    )
+    vi.stubGlobal('fetch', fetchSpy)
+    render(Harness())
+
+    const box = screen.getByLabelText('Prompt') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'look at this' } })
+    // a paste of files fires the attach path; a synchronous Enter lands in
+    // the same tick, before any await lets the attaching flag settle
+    const file = new File(['png-bytes'], 'shot.png', { type: 'image/png' })
+    act(() => {
+      fireEvent.paste(box, {
+        clipboardData: { files: [file], types: ['Files'], getData: () => '' },
+      })
+      fireEvent.keyDown(box, { key: 'Enter' })
+    })
+
+    // the submit never rode the wire: the gate read the synchronous flag
+    const submits = fetchSpy.mock.calls.filter(([url]) => /\/(submit|queue)$/.test(String(url)))
+    expect(submits).toHaveLength(0)
+
+    // once the upload settles the draft carries the reference and Enter works
+    void user
+    return waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+      expect(box.value).toContain('@/home/you/.ajent/swarm/attachments/x.png')
+    })
+  })
+
   it('recall_prefill_mid_upload_survives', async () => {
     const user = userEvent.setup()
     const { fetchSpy, wire } = wireUploads()
@@ -2642,10 +2696,8 @@ function MirrorHarness() {
       onChange={setValue}
       disabled={false}
       disabledReason=""
-      onSubmit={() => {}}
+      onSubmitted={() => {}}
       onSubmitFailed={() => {}}
-      onQueue={() => {}}
-      onQueueFailed={() => {}}
       recall={recall}
     />
   )

@@ -2,11 +2,12 @@ import { Link, useLocation, useNavigate } from 'react-router'
 import type { ReactNode } from 'react'
 
 import { useSwarm } from '../providers/swarm'
-import { useWorkspace } from '../providers/workspace'
+import { useAttention } from '../providers/workspace'
+import { useLayoutProfile } from '../state/layoutProfile'
 import { useAuth } from '../providers/auth'
-import { attendBadgeLabels, attendBadgePath } from '../workspace/attention'
-import { isWorkspaceRoute } from '../workspace/routes'
-import { reachableSession } from '../workspace/TileWorkspace'
+import { attendBadgeLabels, attendBadgePath } from '../state/attention'
+import { isWorkspaceRoute } from '../state/routes'
+import { reachableSession } from '../state/chainable'
 import { BellIcon, BellOffIcon, MoonIcon, SunIcon } from '../ui/icons'
 import { GlobalSettingsMenu } from './GlobalSettingsMenu'
 import { ConnectionBanner } from '../ui/ConnectionBanner'
@@ -21,11 +22,10 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const {
     needs,
     needsInputCount,
-    profile,
-    setMode,
     notificationPermission: permission,
     requestNotifications,
-  } = useWorkspace()
+  } = useAttention()
+  const { profile, setMode } = useLayoutProfile()
   const auth = useAuth()
   const location = useLocation()
   const navigate = useNavigate()

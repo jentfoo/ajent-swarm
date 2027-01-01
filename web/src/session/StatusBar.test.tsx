@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { StatusBar } from './StatusBar'
+import { renderWithToasts } from '../test/renderWithToasts'
 import { ToolsPanel } from './ToolsPanel'
 import type { CtlState } from '../api/types'
 import type { LiveTurn } from '../state/eventApplier'
@@ -355,15 +356,13 @@ describe('ToolsPanel disabled states', () => {
   it('renders widen-only toggles disabled after the first prompt', async () => {
     const fetchSpy = vi.fn(async () => Response.json({ rows: [] }))
     vi.stubGlobal('fetch', fetchSpy)
-    const onToast = vi.fn()
-    render(
+    renderWithToasts(
       <ToolsPanel
         sessionId="01S"
         snap={snapFor({
           usage: { turns: 2, total: zero(), child: zero(), estimatedTurns: 0 },
           tools: [tool({ enabled: true }), tool({ name: 'search', enabled: false })],
         })}
-        onToast={onToast}
       />,
     )
     await userEvent.click(screen.getByRole('button', { name: '/tools' }))
@@ -376,11 +375,10 @@ describe('ToolsPanel disabled states', () => {
   it('allows free reshaping before any prompt dispatched', async () => {
     const fetchSpy = vi.fn(async () => Response.json({ rows: [] }))
     vi.stubGlobal('fetch', fetchSpy)
-    render(
+    renderWithToasts(
       <ToolsPanel
         sessionId="01S"
         snap={snapFor({ running: false, tools: [tool({ enabled: true })] })}
-        onToast={vi.fn()}
       />,
     )
     await userEvent.click(screen.getByRole('button', { name: '/tools' }))
@@ -391,11 +389,10 @@ describe('ToolsPanel disabled states', () => {
     const user = userEvent.setup()
     const fetchSpy = vi.fn(async () => Response.json({ rows: [] }))
     vi.stubGlobal('fetch', fetchSpy)
-    render(
+    renderWithToasts(
       <ToolsPanel
         sessionId="01S"
         snap={snapFor({ tools: [tool({ name: 'read', readOnly: true })] })}
-        onToast={vi.fn()}
       />,
     )
     await user.click(screen.getByRole('button', { name: '/tools' }))
@@ -416,7 +413,7 @@ describe('ToolsPanel disabled states', () => {
 describe('ToolsPanel disclosure', () => {
   it('advertises the popover and reflects its state on the trigger', async () => {
     const user = userEvent.setup()
-    render(<ToolsPanel sessionId="01S" snap={snapFor()} onToast={vi.fn()} />)
+    renderWithToasts(<ToolsPanel sessionId="01S" snap={snapFor()} />)
 
     const chip = screen.getByRole('button', { name: '/tools' })
     expect(chip).toHaveAttribute('aria-haspopup', 'dialog')
@@ -440,12 +437,8 @@ describe('ToolsPanel toggle intent', () => {
   it('composes quick successive toggles into one posted set', async () => {
     const fetchSpy = vi.fn(async () => Response.json({ rows: [] }))
     vi.stubGlobal('fetch', fetchSpy)
-    render(
-      <ToolsPanel
-        sessionId="01S"
-        snap={snapFor({ tools: [off('bash'), off('search')] })}
-        onToast={vi.fn()}
-      />,
+    renderWithToasts(
+      <ToolsPanel sessionId="01S" snap={snapFor({ tools: [off('bash'), off('search')] })} />,
     )
 
     const user = userEvent.setup()
@@ -465,8 +458,8 @@ describe('ToolsPanel toggle intent', () => {
   it('settles intent from the next tools event', async () => {
     const fetchSpy = vi.fn(async () => Response.json({ rows: [] }))
     vi.stubGlobal('fetch', fetchSpy)
-    const view = render(
-      <ToolsPanel sessionId="01S" snap={snapFor({ tools: [off('bash')] })} onToast={vi.fn()} />,
+    const view = renderWithToasts(
+      <ToolsPanel sessionId="01S" snap={snapFor({ tools: [off('bash')] })} />,
     )
 
     const user = userEvent.setup()
@@ -478,16 +471,10 @@ describe('ToolsPanel toggle intent', () => {
     // the tools event confirms, so the streamed fact decides again and an
     // external flip-back is never masked by stale intent
     view.rerender(
-      <ToolsPanel
-        sessionId="01S"
-        snap={snapFor({ tools: [tool({ name: 'bash' })] })}
-        onToast={vi.fn()}
-      />,
+      <ToolsPanel sessionId="01S" snap={snapFor({ tools: [tool({ name: 'bash' })] })} />,
     )
     expect(screen.getByRole('checkbox')).toBeChecked()
-    view.rerender(
-      <ToolsPanel sessionId="01S" snap={snapFor({ tools: [off('bash')] })} onToast={vi.fn()} />,
-    )
+    view.rerender(<ToolsPanel sessionId="01S" snap={snapFor({ tools: [off('bash')] })} />)
     expect(screen.getByRole('checkbox')).not.toBeChecked()
   })
 })

@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
+
+import { useLatest } from './primitives/useLatest'
 
 // usePoll runs fn once on mount and then on a fixed cadence while the tab is
 // visible, refreshing immediately when the tab regains focus. Backgrounded
@@ -6,14 +8,13 @@ import { useEffect, useRef } from 'react'
 // unless backgroundMs is set, which keeps a slower cadence alive while hidden
 // (what the attention digest needs to raise notifications). A mount that
 // starts hidden opens on the background cadence when one is requested, never
-// at foreground speed until a visibility change.
-export function usePoll(fn: () => void, intervalMs: number, backgroundMs?: number) {
-  const ref = useRef(fn)
-  useEffect(() => {
-    ref.current = fn
-  }, [fn])
+// at foreground speed until a visibility change. `enabled` false tears the
+// cadence down entirely until it flips back.
+export function usePoll(fn: () => void, intervalMs: number, backgroundMs?: number, enabled = true) {
+  const ref = useLatest(fn)
 
   useEffect(() => {
+    if (!enabled) return
     let timer: ReturnType<typeof setInterval> | null = null
 
     const tick = () => {
@@ -44,5 +45,5 @@ export function usePoll(fn: () => void, intervalMs: number, backgroundMs?: numbe
       if (timer !== null) clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [intervalMs, backgroundMs])
+  }, [ref, intervalMs, backgroundMs, enabled])
 }

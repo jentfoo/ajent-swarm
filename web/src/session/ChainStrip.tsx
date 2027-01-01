@@ -7,9 +7,9 @@ import { chainEditable } from '../api/types'
 import type { Chain } from '../api/types'
 import { useArmedConfirm } from '../hooks/useArmedConfirm'
 import { CloseIcon } from '../ui/icons'
-import { useSessionNamer } from '../session/useSessionLabel'
+import { useSessionNamer } from '../hooks/useSessionLabel'
 import { useSwarm } from '../providers/swarm'
-import { useWorkspace } from '../providers/workspace'
+import { useAttention, useDrafts } from '../providers/workspace'
 
 // ChainStrip renders one session's live chain links beside the queue chips:
 // the child's wait on its parent (or a fresh failure cause) and the parent's
@@ -19,7 +19,8 @@ import { useWorkspace } from '../providers/workspace'
 // chain even on a session chained in both directions. QueuedPrompts stays
 // untouched: chain links are not queue rows and never recall or expire.
 export function ChainStrip({ sessionId }: { sessionId: string }) {
-  const { itemFor, setChainDraft, chainById, refreshChain } = useWorkspace()
+  const { itemFor } = useAttention()
+  const { setChainDraft, chainById, refreshChain } = useDrafts()
   const nameFor = useSessionNamer()
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')

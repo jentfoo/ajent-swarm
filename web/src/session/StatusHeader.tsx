@@ -2,14 +2,14 @@ import type * as React from 'react'
 
 import type { CtlState } from '../api/types'
 import { sessionBusy } from '../state/eventApplier'
-import { headerBadgeOf } from '../workspace/attention'
-import { useWorkspace } from '../providers/workspace'
+import { headerBadgeOf } from '../state/attention'
+import { useAttention } from '../providers/workspace'
 import { ModeMenu } from '../ui/ModeMenu'
 import { ModelMenu } from '../ui/ModelMenu'
 import { GroupChip } from './GroupChip'
-import { shortID } from './names'
-import { useSessionLabel } from './useSessionLabel'
-import { AgentSettingsMenu } from './AgentSettingsMenu'
+import { shortID } from '../lib/format'
+import { useSessionLabel } from '../hooks/useSessionLabel'
+import { SessionActionsMenu } from './SessionActionsMenu'
 import { StatusBadge } from './StatusBadge'
 import { OneshotBadge } from './OneshotBadge'
 import { ToolsPanel } from './ToolsPanel'
@@ -24,13 +24,11 @@ import { ToolsPanel } from './ToolsPanel'
 export function StatusHeader({
   sessionId,
   snap,
-  onToast,
   onModeApplied,
   children,
 }: {
   sessionId: string
   snap: CtlState
-  onToast: (text: string, level?: 'info' | 'error') => void
   // The mode menu's reply-driven chip update, the session store dispatch.
   onModeApplied?: (mode: string) => void
   children?: React.ReactNode
@@ -38,7 +36,7 @@ export function StatusHeader({
   const working = sessionBusy(snap)
   // the badge reads the same derivation as the mobile header and the
   // switcher rows: needs-input outranks a turn still running behind it
-  const { itemFor } = useWorkspace()
+  const { itemFor } = useAttention()
   // identity reads the swarm listing like the rail does, so a rename lands
   // with its refresh, and the short id rides beside any real label
   const label = useSessionLabel(sessionId)
@@ -65,18 +63,13 @@ export function StatusHeader({
       <GroupChip sessionId={sessionId} />
       {!oneshot && (
         <>
-          <ModeMenu
-            sessionId={sessionId}
-            mode={snap.permission}
-            onToast={onToast}
-            onApplied={onModeApplied}
-          />
-          <ToolsPanel sessionId={sessionId} snap={snap} onToast={onToast} />
-          <ModelMenu sessionId={sessionId} snap={snap} onToast={onToast} />
+          <ModeMenu sessionId={sessionId} mode={snap.permission} onApplied={onModeApplied} />
+          <ToolsPanel sessionId={sessionId} snap={snap} />
+          <ModelMenu sessionId={sessionId} snap={snap} />
         </>
       )}
       {children}
-      {!oneshot && <AgentSettingsMenu sessionId={sessionId} />}
+      {!oneshot && <SessionActionsMenu sessionId={sessionId} />}
     </div>
   )
 }

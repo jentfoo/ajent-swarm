@@ -8,7 +8,7 @@ import { request } from './api/client'
 import { stubSwitchableLayout } from './test/matchMedia'
 import { AuthProvider, useAuth } from './providers/auth'
 import { SwarmProvider } from './providers/swarm'
-import { WorkspaceProvider, useWorkspace } from './providers/workspace'
+import { WorkspaceProvider, useDrafts } from './providers/workspace'
 import { MockWebSocket } from './test/mockWebSocket'
 
 // The editors ride the same gate the routes do: no editor stays mounted to
@@ -42,7 +42,7 @@ const meReplies = {
 // DraftProbe publishes the workspace setters so a test opens the drafts like
 // the roster menus and drop gestures do.
 function DraftProbe() {
-  const { setChainDraft, setQueueDraft, setGroupDraft } = useWorkspace()
+  const { setChainDraft, setQueueDraft, setGroupDraft } = useDrafts()
   return (
     <>
       <button

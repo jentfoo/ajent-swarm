@@ -1,5 +1,5 @@
 import { useSwarm } from '../providers/swarm'
-import { useWorkspace } from '../providers/workspace'
+import { useAttention } from '../providers/workspace'
 
 // SessionGroup is one session's group facts as its listing or digest row
 // carries them.
@@ -14,7 +14,7 @@ export interface SessionGroup {
 // for an ungrouped session or one neither source has reached.
 export function useSessionGroup(sessionId: string): SessionGroup | undefined {
   const { sessions } = useSwarm()
-  const { itemFor } = useWorkspace()
+  const { itemFor } = useAttention()
 
   const listed = sessions.find((s) => s.sessionId === sessionId)
   if (listed?.groupId !== undefined) {

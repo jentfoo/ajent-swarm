@@ -1,12 +1,9 @@
-import { useRef } from 'react'
 import type { ReactElement } from 'react'
 
 import type { CtlState } from '../api/types'
-import { useMediaQuery } from '../hooks/useMediaQuery'
+import { ChipMenu } from './ChipMenu'
 import { ListFilter } from './ListFilter'
-import { MenuPopover } from './MenuPopover'
 import { ModelMenuItems } from './ModelMenuItems'
-import { OverlayMenu } from './OverlayMenu'
 import { useModelMenu } from './useModelMenu'
 
 // ModelMenu is the model chip both chat headers render, over the shared
@@ -18,31 +15,12 @@ import { useModelMenu } from './useModelMenu'
 export function ModelMenu({
   sessionId,
   snap,
-  onToast,
 }: {
   sessionId: string
   snap: CtlState
-  onToast: (text: string, level?: 'info' | 'error') => void
 }): ReactElement {
-  const menu = useModelMenu(sessionId, snap.model.key, onToast)
-  const chipRef = useRef<HTMLButtonElement>(null)
-  // read live rather than at import: tests stub the pointer class per render
-  const touch = useMediaQuery('(pointer: coarse)')
+  const menu = useModelMenu(sessionId, snap.model.key)
 
-  const chip = (
-    <button
-      ref={chipRef}
-      type="button"
-      className="badge accent model-chip"
-      disabled={menu.busy}
-      title="Switch model"
-      aria-haspopup="menu"
-      aria-expanded={menu.open}
-      onClick={() => void menu.toggle()}
-    >
-      {snap.model.short || snap.model.key || 'model'}
-    </button>
-  )
   const header =
     menu.models.length > 0 ? (
       <div className="menu-filter-row">
@@ -59,34 +37,20 @@ export function ModelMenu({
     />
   )
 
-  // wrapper class and popover type are the touch branch's only deltas
-  if (touch) {
-    return (
-      <span className="model-chip-wrap">
-        {chip}
-        {menu.open && (
-          <OverlayMenu anchorRef={chipRef} label="Models" header={header} onClose={menu.close}>
-            {items}
-          </OverlayMenu>
-        )}
-      </span>
-    )
-  }
   return (
-    <div className="model-menu">
-      {chip}
-      {menu.open && (
-        <MenuPopover
-          anchorRef={chipRef}
-          role="menu"
-          aria-label="Models"
-          className="menu card"
-          header={header}
-          onClose={menu.close}
-        >
-          {items}
-        </MenuPopover>
-      )}
-    </div>
+    <ChipMenu
+      className="model-menu"
+      touchClassName="model-chip-wrap"
+      menuLabel="Models"
+      title="Switch model"
+      chipClassName="badge accent model-chip"
+      chipLabel={snap.model.short || snap.model.key || 'model'}
+      open={menu.open}
+      onToggle={() => void menu.toggle()}
+      disabled={menu.busy}
+      header={header}
+    >
+      {items}
+    </ChipMenu>
   )
 }

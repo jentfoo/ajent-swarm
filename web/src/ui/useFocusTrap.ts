@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import type { RefObject } from 'react'
 
 import { cycleFocus } from './focusTrap'
+import { pressIsUnclaimed } from './keys'
 import { overlayTopmost } from './overlayStack'
 
 // useFocusTrap holds one overlay layer's focus contract for as long as it
@@ -10,8 +11,12 @@ import { overlayTopmost } from './overlayStack'
 // topmost one. Registration, Escape and the focus restore on close stay with
 // useOverlayDismiss, which must be called before this hook: a layer still
 // open beneath recaptures focus moves made before this one joins the stack.
-export function useFocusTrap<T extends HTMLElement>(ref: RefObject<T | null>): void {
+export function useFocusTrap<T extends HTMLElement>(
+  ref: RefObject<T | null>,
+  enabled = true,
+): void {
   useEffect(() => {
+    if (!enabled) return
     const panel = ref.current
     if (panel === null) return
 
@@ -21,10 +26,7 @@ export function useFocusTrap<T extends HTMLElement>(ref: RefObject<T | null>): v
 
     const onWindowKey = (ev: KeyboardEvent) => {
       // only the topmost layer answers, and never a press claimed elsewhere
-      if (!overlayTopmost(panel) || ev.defaultPrevented) return
-      // chords like Ctrl+Tab belong to the platform, never to a layer
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return
-      if (ev.isComposing) return // an IME mid-composition keeps its keys
+      if (!overlayTopmost(panel) || !pressIsUnclaimed(ev)) return
       if (ev.key === 'Tab') cycleFocus(panel, ev)
     }
 
@@ -42,5 +44,5 @@ export function useFocusTrap<T extends HTMLElement>(ref: RefObject<T | null>): v
       window.removeEventListener('keydown', onWindowKey)
       document.removeEventListener('focusin', onFocusIn)
     }
-  }, [ref])
+  }, [ref, enabled])
 }

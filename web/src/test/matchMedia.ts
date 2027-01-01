@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 
-import { mobileLayout } from '../hooks/useMediaQuery'
+import { mobileLayout } from '../ui/useMediaQuery'
 
 // stubCoarsePointer reports a touch-primary device: only the coarse-pointer
 // query matches, and the stand-in carries the listener surface useMediaQuery

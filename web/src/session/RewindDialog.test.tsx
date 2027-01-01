@@ -1,9 +1,10 @@
 import { act } from 'react'
-import { render, screen, within } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RewindDialog } from './RewindDialog'
+import { renderWithToasts } from '../test/renderWithToasts'
 import type { RewindCandidates } from '../api/types'
 
 // The desktop picker renders the server's tree rows and drives them
@@ -79,9 +80,10 @@ function stubAPI(
 
 function renderDialog() {
   const onClose = vi.fn()
-  const onToast = vi.fn()
   const onPrefill = vi.fn()
-  render(<RewindDialog sessionId="01S" onClose={onClose} onToast={onToast} onPrefill={onPrefill} />)
+  const { pushToast: onToast } = renderWithToasts(
+    <RewindDialog sessionId="01S" onClose={onClose} onPrefill={onPrefill} />,
+  )
   return { onClose, onToast, onPrefill }
 }
 

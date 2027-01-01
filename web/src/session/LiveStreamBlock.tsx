@@ -1,14 +1,14 @@
-import { useLayoutEffect, useRef } from 'react'
+import { createContext, useContext, useLayoutEffect, useMemo, useRef } from 'react'
+import type { ReactNode } from 'react'
 
 import { barrierHold } from './barrierHold'
 import { MarkdownBlock } from './MarkdownBlock'
 import { ToolCallCard, SubAgentChips } from './ToolCallCard'
 import { capRows, subAgentRows } from './subAgents'
 import { useRafThrottled } from '../hooks/useRafThrottled'
-import type { AgentJobs } from './useAgentJobs'
+import { useAgentJobsListing } from './useAgentJobs'
 import type { LiveTurn } from '../state/eventApplier'
 import type { ActivityRow } from '../api/types'
-import type { ToolResultView } from '../state/derive'
 
 // LiveStreamBlock is the pinned streaming row: one in-flight turn fed by
 // rAF-batched buffers so transcript rows never re-render per delta. It paints
@@ -22,25 +22,40 @@ import type { ToolResultView } from '../state/derive'
 // the dialog, an unnumbered fragment copy would only repeat it. The block is
 // a named group, so a reader can tell the streaming row from committed history
 // without a live region narrating every delta.
+// LiveThinkingContext carries the thinking panel's toggle up to the applier,
+// the one action the panel reports. SessionBody provides it; nothing else
+// sits between.
+const LiveThinkingContext = createContext<((open: boolean) => void) | undefined>(undefined)
+
+export function LiveThinkingProvider({
+  onToggle,
+  children,
+}: {
+  onToggle: (open: boolean) => void
+  children: ReactNode
+}) {
+  return <LiveThinkingContext.Provider value={onToggle}>{children}</LiveThinkingContext.Provider>
+}
+
 export function LiveStreamBlock({
   live,
   activity,
-  agentJobs,
   dialogOpen = false, // an open dialog holds the turn at the gated call
-  onThinkingToggle,
 }: {
   live: LiveTurn
   activity?: ActivityRow[]
-  agentJobs?: AgentJobs
   dialogOpen?: boolean
-  // Reports each manual panel toggle's post-click state so the applier can
-  // stop applying programmatic collapses.
-  onThinkingToggle: (open: boolean) => void
 }) {
+  const agentJobs = useAgentJobsListing()
+  const onThinkingToggle = useContext(LiveThinkingContext)
   const current = useRafThrottled(live)
   const held = barrierHold(current.tools, dialogOpen)
-  const subs = subAgentRows(activity)
-  const chips = capRows(subs)
+  // One derivation per activity commit: the rAF buffer repaints text and
+  // tools per frame, the rows and chips only move when activity does.
+  const { subs, chips } = useMemo(() => {
+    const subs = subAgentRows(activity)
+    return { subs, chips: capRows(subs) }
+  }, [activity])
   return (
     <div className="live-block" role="group" aria-label="Live stream">
       <span className="block-role">live{current.model ? ` · ${current.model}` : ''}</span>
@@ -53,14 +68,9 @@ export function LiveStreamBlock({
         />
       )}
       {current.text !== '' && <MarkdownBlock text={current.text} />}
+      {/* the cards read the listing through SessionBody's provider above */}
       {held.shown.map((tool) => (
-        <LiveToolCard
-          key={tool.id}
-          tool={tool}
-          agents={subs}
-          agentJobs={agentJobs}
-          gated={tool.id === held.gatedId}
-        />
+        <ToolCallCard key={tool.id} call={tool} agents={subs} gated={tool.id === held.gatedId} />
       ))}
       {held.held > 0 && (
         <p className="held-calls">
@@ -97,47 +107,5 @@ function LiveThinking({
       <summary onClick={() => onUserToggle?.(!(ref.current?.open ?? false))}>thinking…</summary>
       <div className="muted thinking-text">{text}</div>
     </details>
-  )
-}
-
-function LiveToolCard({
-  tool,
-  agents,
-  agentJobs,
-  gated = false,
-}: {
-  tool: LiveTurn['tools'][number]
-  agents: ActivityRow[]
-  agentJobs?: AgentJobs
-  gated?: boolean
-}) {
-  const result: ToolResultView | undefined = tool.result
-    ? {
-        callId: tool.id,
-        text: tool.result.output,
-        images: [],
-        isError: tool.result.error,
-        fault: tool.result.fault,
-      }
-    : undefined
-  return (
-    <ToolCallCard
-      call={{
-        id: tool.id,
-        name: tool.name || undefined,
-        label: tool.label,
-        shell: tool.shell,
-        excluded: tool.excluded,
-        input: tool.input,
-        outputs: tool.outputs,
-        progress: tool.progress,
-        result,
-        verdict: tool.verdict,
-        closed: tool.closed,
-      }}
-      agents={agents}
-      agentJobs={agentJobs}
-      gated={gated}
-    />
   )
 }

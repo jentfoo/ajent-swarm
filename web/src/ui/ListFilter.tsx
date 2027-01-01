@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 
-import { useMediaQuery } from '../hooks/useMediaQuery'
-import { caretInInput } from '../session/dialogKeys'
+import { useMediaQuery } from '../ui/useMediaQuery'
 import { SearchIcon } from './icons'
 import { openedWithKeyboard } from './MenuPopover'
-import { overlayOpen } from './overlayStack'
+import { useGlobalKey } from './useGlobalKey'
 
 // the announced count trails typing by a beat, so one burst reads as one update
 const announceDebounceMs = 200
@@ -60,19 +59,11 @@ export function ListFilter({
   // '/' routes to the page filter only from outside an editable target and
   // behind no open layer. Chords keep their browser meaning, a press another
   // listener claimed is left alone.
-  useEffect(() => {
-    if (!hotkey) return
-    const onKey = (ev: globalThis.KeyboardEvent): void => {
-      if (ev.key !== '/' || ev.defaultPrevented) return
-      if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return // modifier chords
-      if (caretInInput(ev.target)) return
-      if (overlayOpen()) return
-      ev.preventDefault()
-      inputRef.current?.focus({ preventScroll: true })
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [hotkey])
+  useGlobalKey({
+    enabled: hotkey,
+    match: (ev) => ev.key === '/',
+    onFire: () => inputRef.current?.focus({ preventScroll: true }),
+  })
 
   const onKeyDown = (ev: KeyboardEvent<HTMLInputElement>) => {
     if (ev.key !== 'Escape' || ev.ctrlKey || ev.metaKey || ev.altKey) return

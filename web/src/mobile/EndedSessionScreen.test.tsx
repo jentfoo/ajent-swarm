@@ -206,6 +206,7 @@ describe('EndedSessionScreen resume', () => {
     vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
       const path = String(url).split('?')[0]
       if (path === '/api/saved-sessions') return Response.json([savedRow])
+      if (path === '/api/sessions' && init?.method !== 'POST') return Response.json([])
       if (path === `/api/saved-sessions/${ENDED}/entries`)
         return Response.json({ entries: [], cursor: '' })
       if (path === '/api/sessions' && init?.method === 'POST') {

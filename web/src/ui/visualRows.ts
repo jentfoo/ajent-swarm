@@ -6,7 +6,7 @@
 // CaretRow names where a caret sits among the visual rows its logical line
 // paints: row is the zero-based row holding the caret, count the rows the
 // line wraps to.
-export interface CaretRow {
+interface CaretRow {
   row: number
   count: number
 }

@@ -4,11 +4,12 @@ import type { ReactNode } from 'react'
 
 import { useKeyboardInset } from '../hooks/useKeyboardInset'
 import { useSwarm } from '../providers/swarm'
-import { useWorkspace } from '../providers/workspace'
+import { useAttention } from '../providers/workspace'
 import { ConnectionBanner } from '../ui/ConnectionBanner'
 import { GearIcon } from '../ui/icons'
-import { attendBadgeLabels, attendBadgePath } from '../workspace/attention'
+import { attendBadgeLabels, attendBadgePath } from '../state/attention'
 import NotificationPrompt from './NotificationPrompt'
+import { readRoutePrefix, settingsRoute } from './switcher'
 
 // Two tabs where the desktop nav has three: MobileHome is already the session
 // switcher, so one Sessions entry covers what Workspace plus Sessions do on
@@ -26,7 +27,7 @@ import NotificationPrompt from './NotificationPrompt'
 // .sheet-backdrop lifts the fixed panels that would otherwise sit behind it.
 export default function MobileShell({ children }: { children: ReactNode }) {
   const { connection } = useSwarm()
-  const { needs, needsInputCount } = useWorkspace()
+  const { needs, needsInputCount } = useAttention()
   const location = useLocation()
   const keyboardInset = useKeyboardInset()
 
@@ -44,7 +45,7 @@ export default function MobileShell({ children }: { children: ReactNode }) {
   // any /jobs path lights Jobs. Session screens render no bar at all, and the
   // remaining desktop-only paths (/focused, /tile, /sessions) redirect home in
   // AuthGate before rendering, so no extra rules are needed.
-  const sessionsRoute = location.pathname === '/' || location.pathname.startsWith('/m/read/')
+  const sessionsRoute = location.pathname === '/' || location.pathname.startsWith(readRoutePrefix)
   const jobsRoute = location.pathname.startsWith('/jobs')
   // a session screen brings its own top chrome, the shell's bar would stack
   // a second one under the notch
@@ -80,7 +81,7 @@ export default function MobileShell({ children }: { children: ReactNode }) {
               {needsInputCount}
             </Link>
           )}
-          <Link to="/m/settings" className="icon-btn" aria-label="Settings">
+          <Link to={settingsRoute} className="icon-btn" aria-label="Settings">
             <GearIcon />
           </Link>
         </header>

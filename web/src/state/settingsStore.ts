@@ -14,7 +14,7 @@ import type { GlobalSettings, GlobalSettingsUpdate } from '../api/types'
 // run (sub-agent children, the permission classifier).
 export type ModelField = 'titleModel' | 'subagentModel' | 'classifierModel'
 
-export interface SettingsState {
+interface SettingsState {
   autoGroup: boolean // the server default when the row is absent
   titleModel: string
   subagentModel: string // ajent's user-config subagent.model, empty for the session model

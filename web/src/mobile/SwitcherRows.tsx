@@ -1,32 +1,33 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import type { ReactElement } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+
+import { useLatest } from '../hooks/primitives/useLatest'
+import type { ReactElement, ReactNode } from 'react'
 
 import { RenameEditorModal } from '../session/RenameControl'
-import { tildePath } from '../session/names'
-import { relativeTime } from '../session/rewind'
 import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMenu'
-import { CheckIcon, MoreHorizontalIcon } from '../ui/icons'
-import { GroupDot } from '../ui/GroupDot'
+import { SessionCheckOff, SessionRowFacts } from '../session/SessionRowFacts'
+import { SessionResumeButton } from '../session/SessionResumeButton'
+import { SessionStopButton } from '../session/SessionStopButton'
+import { MoreHorizontalIcon } from '../ui/icons'
+import { sessionDrag, useSessionDrag } from '../ui/dndContext'
 import { groupColorStyle, groupMemberCounts } from '../ui/groups'
-import { StatusBadge } from '../session/StatusBadge'
-import { OneshotBadge } from '../session/OneshotBadge'
 import { NewerFormatBadge } from '../session/NewerFormatBadge'
-import { useSessionNamer } from '../session/useSessionLabel'
-import { useResume } from '../hooks/useResume'
-import { useStop } from '../hooks/useStop'
-import { useNow } from '../hooks/useNow'
-import { useArmedConfirm } from '../hooks/useArmedConfirm'
-import { Toasts } from '../hooks/Toasts'
+import { useSessionNamer } from '../hooks/useSessionLabel'
+import { Toasts } from '../ui/Toasts'
 import { useGroupWrites } from '../hooks/useGroupWrites'
-import { useAuth } from '../providers/auth'
 import { useSwarm } from '../providers/swarm'
-import { useWorkspace } from '../providers/workspace'
-import { chainNoticeOf, groupPositions, instanceKey, isActionable } from '../workspace/attention'
-import type { GroupStackPos } from '../workspace/attention'
+import { useAttention, useDrafts } from '../providers/workspace'
+import {
+  chainNoticeOf,
+  groupPositions,
+  instanceKey,
+  isActionable,
+  twinIds,
+} from '../state/attention'
+import type { GroupStackPos } from '../state/attention'
 import { SettingsScreen } from './SettingsScreen'
 import { ChainPickerScreen } from './ChainScreens'
-import { useLongPress } from './useLongPress'
-import { useOverlayBack } from '../ui/useOverlayBack'
+import { useLongPress } from '../ui/useLongPress'
 import { groupSwitcherRows } from './switcher'
 import type { SwitcherRow } from './switcher'
 
@@ -57,32 +58,24 @@ export function SwitcherRows({
   const [renaming, setRenaming] = useState<SwitcherRow | null>(null)
   const [settingsId, setSettingsId] = useState<string | null>(null)
   const [chainParent, setChainParent] = useState<SwitcherRow | null>(null)
-  // the live held drag across rows: its source row and the row under the
+  // the live held drag across rows: the source row and the row under the
   // finger, lifted state so every row can highlight itself as the target
   const [drag, setDrag] = useState<{ sourceId: string; target: string | null } | null>(null)
-  const { setChainDraft, setQueueDraft } = useWorkspace()
+  const { setChainDraft, setQueueDraft } = useDrafts()
   const { sessionsLoaded } = useSwarm()
   // grouping writes report through their own stack like the desktop rail's drops
   const { group: groupWrite, toasts } = useGroupWrites()
   // the rows feed the member counts unnamed dots report
-  const groupCounts = useMemo(() => groupMemberCounts(rows), [rows])
-  // only alive rows take a drop, the same reachable set the desktop picker offers
-  const droppableIds = useMemo(
-    () => new Set(rows.filter((r) => r.status !== 'ended').map((r) => r.sessionId)),
-    [rows],
-  )
+  const groupCounts = useMemo(() => groupMemberCounts(rows.map((r) => r.listing)), [rows])
   // sessions listed twice carry a pid badge so the rows stay tellable apart
-  const twinIds = useMemo(() => {
-    const seen = new Set<string>()
-    const twins = new Set<string>()
-    for (const s of rows) {
-      if (seen.has(s.sessionId)) twins.add(s.sessionId)
-      seen.add(s.sessionId)
-    }
-    return twins
+  const twins = useMemo(() => twinIds(rows), [rows])
+
+  // the shared drop rule every surface reads: an alive row takes a group drop
+  // unless the drag lifts from it; the row under the finger resolves here
+  const canDropOn = useMemo(() => {
+    const alive = new Set(rows.filter((r) => r.status !== 'ended').map((r) => r.sessionId))
+    return (sessionId: string) => alive.has(sessionId)
   }, [rows])
-  // the wait ages beside the status badge, one coarse tick keeps it honest
-  const now = useNow(15_000)
 
   // the roster has not committed yet: loading reads truthfully instead of
   // claiming an empty fleet
@@ -102,8 +95,16 @@ export function SwitcherRows({
       <div className="switcher-rows" role="list">
         {sections.map((group) => {
           // stack positions ride adjacency within the rendered section, so a
-          // pinned or capped section still reads its own ends
-          const positions = groupPositions(group.rows)
+          // pinned or capped section still reads its own ends; the listing
+          // carries the group fact, the projection feeds the shared adjacency
+          // rule so the stacks match the rows that render grouped
+          const positions = groupPositions(
+            group.rows.map((row) => ({
+              sessionId: row.sessionId,
+              pid: row.pid,
+              groupId: row.listing.groupId,
+            })),
+          )
           return (
             <Fragment key={group.section}>
               <div className="rail-section-title">
@@ -113,12 +114,11 @@ export function SwitcherRows({
                 <SwitchRow
                   key={instanceKey(row.sessionId, row.pid)}
                   row={row}
-                  now={now}
-                  twin={twinIds.has(row.sessionId)}
+                  twin={twins.has(row.sessionId)}
                   pos={positions.get(instanceKey(row.sessionId, row.pid))}
                   groupCounts={groupCounts}
                   drag={drag}
-                  droppableIds={droppableIds}
+                  canDropOn={canDropOn}
                   onOpen={onOpen}
                   onRename={() => setRenaming(row)}
                   onSettings={() => setSettingsId(row.sessionId)}
@@ -127,9 +127,15 @@ export function SwitcherRows({
                   onDragTarget={(target) =>
                     setDrag((cur) => (cur === null ? cur : { ...cur, target }))
                   }
-                  onDragEnd={() => setDrag(null)}
+                  onDragEnd={() => {
+                    setDrag(null)
+                    // the shared store clears whatever finger released it, so
+                    // the composer's file-drop gate never reads a stale drag
+                    sessionDrag.end()
+                  }}
                   onDrop={(anchorId) => {
                     setDrag(null)
+                    sessionDrag.end()
                     // the dropped-on row anchors, the dragged session joins it
                     groupWrite(anchorId, [row.sessionId])
                   }}
@@ -143,9 +149,10 @@ export function SwitcherRows({
           rows as a modal, like every other surface, and as its own history
           layer on phones */}
       {renaming !== null && (
-        <RenameLayer
+        <RenameEditorModal
           sessionId={renaming.sessionId}
-          label={renaming.label}
+          initial={renaming.label}
+          historyLayer
           onDone={() => setRenaming(null)}
         />
       )}
@@ -176,39 +183,22 @@ export function SwitcherRows({
   )
 }
 
-// RenameLayer mounts the open editor as its own history layer, so platform
-// back peels the editor while the rows beneath stay put, the shared
-// RenameEditorModal itself stays desktop-neutral. Exported for the session
-// screen's header menu, which renames the same stored title.
-export function RenameLayer({
-  sessionId,
-  label,
-  onDone,
-}: {
-  sessionId: string
-  label: string
-  onDone: () => void
-}): ReactElement {
-  useOverlayBack(onDone)
-  return <RenameEditorModal sessionId={sessionId} initial={label} onDone={onDone} />
-}
-
 // SwitchRow renders one launcher row: a shrinking text column (name, badges,
-// path, reason with its check-off) beside the trailing action edge. The group
-// dot leads the name line and the row washes in its group's hue. Twins badge
-// their pid, a state's age rides beside the status, and held seats and
-// swarm-spawned runs badge the reason line like the desktop cards. The row
-// itself opens on tap while the Open control inside gives keyboard users the
-// same activation, and the ⋯ trigger opens the shared session menu at the
-// button, carrying the row's agent settings, rename and chain entries.
+// path, reason with its check-off) beside the trailing action edge, the row
+// content the shared SessionRowFacts carries. The group dot leads the name
+// line and the row washes in its group's hue. Twins badge their pid, a
+// state's age rides beside the status, and held seats and swarm-spawned runs
+// badge the reason line like the desktop cards. The row itself opens on tap
+// while the Open control inside gives keyboard users the same activation, and
+// the ⋯ trigger opens the shared session menu at the button, carrying the
+// row's agent settings, rename and chain entries.
 function SwitchRow({
   row,
-  now,
   twin,
   pos,
   groupCounts,
   drag,
-  droppableIds,
+  canDropOn,
   onOpen,
   onRename,
   onSettings,
@@ -219,12 +209,11 @@ function SwitchRow({
   onDrop,
 }: {
   row: SwitcherRow
-  now: number // the tick the wait age reads against
   twin: boolean // another live row serves the same session id
   pos: GroupStackPos | undefined
   groupCounts: ReadonlyMap<string, number> // unnamed dots' member counts
   drag: { sourceId: string; target: string | null } | null
-  droppableIds: ReadonlySet<string>
+  canDropOn: (sessionId: string) => boolean
   onOpen: (row: SwitcherRow) => void
   onRename: () => void
   onSettings: () => void
@@ -234,24 +223,34 @@ function SwitchRow({
   onDragEnd: () => void
   onDrop: (anchorId: string) => void
 }) {
-  const { itemFor, acknowledgeItem, setGroupDraft } = useWorkspace()
-  const auth = useAuth()
+  const { itemFor } = useAttention()
   const nameFor = useSessionNamer()
   const { menu, openSessionMenuAt, closeSessionMenu } = useSessionMenu()
+  // the shared drag store drives every surface's droppable rule: an alive row
+  // takes a drop unless the drag lifts from it
+  const { dragging } = useSessionDrag()
   const ended = row.status === 'ended'
+  const droppable = !ended && dragging !== null && dragging.lead !== row.sessionId
   // pressed styles the row, the handlers spread without it; the hold opens
   // the shared session menu at the press point, and on live rows the same
   // held press converts into a group drag once it moves
-  const { pressed, dragging, ...pressProps } = useLongPress(
+  const {
+    pressed,
+    dragging: lifted,
+    ...pressProps
+  } = useLongPress(
     (x, y) => openSessionMenuAt(x, y, row.sessionId),
     ended
       ? undefined
       : {
-          canDrop: (id) => id !== row.sessionId && droppableIds.has(id),
+          canDrop: (id) => id !== row.sessionId && canDropOn(id),
           // the drag takes over the held press, its menu closes and the
           // launcher learns the live drag it highlights targets under
           onDragStart: () => {
             closeSessionMenu()
+            // the shared store drives every surface's droppable rule, the
+            // pressed and target visuals stay local
+            sessionDrag.begin(row.sessionId)
             onDragStart()
           },
           onDragTarget,
@@ -265,84 +264,73 @@ function SwitchRow({
   const canCheckOff = row.checkOff && item !== undefined && isActionable(item.kind)
   // a row the listing drops mid-drag still ends it, no row keeps a stale
   // target highlight; the ref keeps the once-registered cleanup current
-  const endDragRef = useRef(onDragEnd)
-  useEffect(() => {
-    endDragRef.current = onDragEnd
-  })
-  useEffect(() => () => endDragRef.current(), [])
+  const endDragRef = useLatest(onDragEnd)
+  useEffect(() => () => endDragRef.current(), [endDragRef])
   // the chain role leads the reason line: a chained follow-up names its parent,
   // the shared derivation the desktop rail reads too
   const chain = item !== undefined ? chainNoticeOf(item, nameFor) : undefined
+
+  const badges: ReactNode = (
+    <>
+      {/* twins badge their pid so the rows stay tellable apart */}
+      {twin && <span className="badge">pid {row.pid ?? 0}</span>}
+      {/* a blocked recording explains the resume the row refuses */}
+      {row.blocked === true && <NewerFormatBadge />}
+      {row.queued > 0 && <span className="badge">{row.queued} queued</span>}
+    </>
+  )
 
   return (
     <div
       role="listitem"
       className={`switch-row ${pressed ? 'pressed' : ''} status-${row.status} ${
-        dragging ? 'drag-source' : ''
-      } ${drag?.target === row.sessionId ? 'group-target' : ''} ${
-        row.groupId !== undefined ? 'grouped' : ''
+        lifted ? 'drag-source' : ''
+      } ${drag?.target === row.sessionId && droppable ? 'group-target' : ''} ${
+        row.listing.groupId !== undefined ? 'grouped' : ''
       }`}
-      style={groupColorStyle(row.groupId, row.groupColor)}
+      style={groupColorStyle(row.listing.groupId, row.listing.groupColor)}
       data-group-pos={pos}
       data-session-id={row.sessionId}
       onClick={() => onOpen(row)}
       {...pressProps}
     >
       <span className="switch-main">
-        <span className="switch-top">
-          {row.groupId !== undefined && (
-            <GroupDot
-              name={row.groupName}
-              members={groupCounts.get(row.groupId) ?? 1}
-              onOpen={() => setGroupDraft({ sessionId: row.sessionId })}
-            />
-          )}
-          <span className="switch-name">{row.label}</span>
-          <StatusBadge status={row.status} />
-          {twin && <span className="badge">pid {row.pid ?? 0}</span>}
-          {/* the glyph alone fits the row, ended or alive */}
-          {row.oneshot === true && <OneshotBadge compact />}
-          {/* a blocked recording explains the resume the row refuses */}
-          {row.blocked === true && <NewerFormatBadge />}
-          {row.queued > 0 && <span className="badge">{row.queued} queued</span>}
-          {row.since !== undefined && row.since > 0 && (
-            <span className="muted rail-wait">{relativeTime(row.since, now, { bare: true })}</span>
-          )}
-        </span>
-        {/* the path sub-line mirrors the desktop rail row: full tilde-folded
-            workspace, hover title carries the absolute directory */}
-        {row.workspace && (
-          <span className="rail-path muted" title={row.workspace}>
-            {tildePath(row.workspace, auth.home)}
-          </span>
-        )}
-        <span className="switch-bottom">
-          {chain !== undefined ? (
-            <span className="muted switch-reason">{chain}</span>
-          ) : (
-            row.reason !== '' && <span className="muted switch-reason">{row.reason}</span>
-          )}
-          {/* a held seat means a takeover is needed; the free default stays quiet */}
-          {row.seatHeld && (
-            <span className={row.seatOurs ? 'badge accent' : 'badge warn'}>
-              seat: {row.seatHolder || 'held'}
-            </span>
-          )}
-          {row.spawnedBy === 'swarm' && <span className="badge accent">swarm</span>}
-          {canCheckOff && (
-            <button
-              type="button"
-              className="rail-check icon-btn"
-              aria-label={`Mark ${row.label} reviewed`}
-              onClick={(ev) => {
-                ev.stopPropagation()
-                if (item) acknowledgeItem(item)
-              }}
-            >
-              <CheckIcon />
-            </button>
-          )}
-        </span>
+        <SessionRowFacts
+          variant="switcher"
+          sessionId={row.sessionId}
+          label={row.label}
+          status={row.status}
+          oneshot={row.listing.oneshot === true}
+          reason={row.reason}
+          chain={chain}
+          since={row.since}
+          workspace={row.listing.workspace}
+          group={
+            row.listing.groupId !== undefined
+              ? {
+                  name: row.listing.groupName,
+                  members: groupCounts.get(row.listing.groupId) ?? 1,
+                }
+              : undefined
+          }
+          badges={badges}
+          trailing={
+            <>
+              {/* a held seat means a takeover is needed; the free default stays quiet */}
+              {row.listing.seatHeld && (
+                <span className={row.listing.seatOurs ? 'badge accent' : 'badge warn'}>
+                  seat: {row.listing.seatHolder || 'held'}
+                </span>
+              )}
+              {row.listing.spawnedBy === 'swarm' && <span className="badge accent">swarm</span>}
+            </>
+          }
+          checkOff={
+            canCheckOff && item !== undefined ? (
+              <SessionCheckOff item={item} label={row.label} />
+            ) : undefined
+          }
+        />
       </span>
       <RowActions
         row={row}
@@ -354,7 +342,7 @@ function SwitchRow({
         onClose={closeSessionMenu}
         onRename={onRename}
         onChain={onChain}
-        onSettings={row.oneshot === true ? undefined : onSettings}
+        onSettings={row.listing.oneshot === true ? undefined : onSettings}
         stop={false} // the row carries its own armed stop
       />
     </div>
@@ -363,13 +351,13 @@ function SwitchRow({
 
 // RowActions is the row's trailing edge: the keyboard entry's Open control in
 // its focus-reveal slot, the state's own verb (armed Stop on live rows,
-// one-shots included, a one-shot's stop ends the run), Resume on ended ones
-// with a recorded workspace the running ajent can resume (the menu carries
-// neither), and the ⋯ trigger opening the shared session menu at the button,
-// so agent settings, rename and the chain entries never depend on a held
-// gesture. It swallows clicks and pointer-downs so tapping or holding an
-// action never reads as the row's own open or long-press gestures. A refused
-// resume or stop reports on its own line under the row.
+// one-shots included, a one-shot's stop ends the run; Resume on ended ones
+// with a recorded workspace the running ajent can resume), and the ⋯ trigger
+// opening the shared session menu at the button, so agent settings, rename
+// and the chain entries never depend on a held gesture. It swallows clicks
+// and pointer-downs so tapping or holding an action never reads as the row's
+// own open or long-press gestures. A refusal reports on its own line under
+// the row (the wrapper lays nothing out, see .switch-trailing).
 function RowActions({
   row,
   onOpen,
@@ -379,73 +367,47 @@ function RowActions({
   onOpen: () => void
   onMenuAt: (x: number, y: number) => void
 }): ReactElement {
-  const { resume, resumingId, error } = useResume()
-  const { stop, stoppingId, error: stopError } = useStop()
-  // the same armed guard the cards' stop buttons carry: the first click asks,
-  // a second within the window stops. The row's own instance goes down, the
-  // pid naming it among twins.
-  const confirm = useArmedConfirm(() => void stop(row.sessionId, row.pid), {
-    disabled: stoppingId !== null,
-  })
-
   return (
-    <>
-      <div
-        className="switch-actions switch-trailing"
-        onClick={(ev) => ev.stopPropagation()}
-        onPointerDown={(ev) => ev.stopPropagation()}
-      >
-        {/* the slot reserves the pill's place, so its focus reveal never reflows
-            the row */}
-        <span className="switch-open-slot">
-          <button type="button" className="switch-open" onClick={onOpen}>
-            Open
-          </button>
-        </span>
-        {row.status === 'ended' ? (
-          row.workspace &&
-          !row.blocked && (
-            <button
-              type="button"
-              disabled={resumingId !== null}
-              onClick={() =>
-                void resume(row.workspace!, row.sessionId, {
-                  model: row.model,
-                  commandPrefix: row.commandPrefix,
-                })
-              }
-            >
-              {resumingId === row.sessionId ? 'Resuming…' : 'Resume'}
-            </button>
-          )
-        ) : (
-          <button
-            type="button"
-            className={`danger${confirm.armed ? ' armed' : ''}`}
-            onClick={confirm.onClick}
-            onBlur={confirm.onBlur}
-            disabled={stoppingId !== null}
-          >
-            {stoppingId === row.sessionId ? 'Stopping…' : confirm.armed ? 'Stop?' : 'Stop'}
-          </button>
-        )}
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={`More actions for ${row.label}`}
-          aria-haspopup="menu"
-          onClick={(ev) => {
-            // the menu anchors at the button's foot like a long press does at
-            // the finger, placeMenu adding its own gap and viewport flips
-            const box = ev.currentTarget.getBoundingClientRect()
-            onMenuAt(box.left, box.bottom)
-          }}
-        >
-          <MoreHorizontalIcon />
+    <div
+      className="switch-actions switch-trailing"
+      onClick={(ev) => ev.stopPropagation()}
+      onPointerDown={(ev) => ev.stopPropagation()}
+    >
+      {/* the slot reserves the pill's place, so its focus reveal never reflows
+          the row */}
+      <span className="switch-open-slot">
+        <button type="button" className="switch-open" onClick={onOpen}>
+          Open
         </button>
-      </div>
-      {error !== '' && <span className="error-text">{error}</span>}
-      {stopError !== '' && <span className="error-text">{stopError}</span>}
-    </>
+      </span>
+      {row.status === 'ended' ? (
+        row.listing.workspace &&
+        !row.blocked && (
+          <SessionResumeButton
+            sessionId={row.sessionId}
+            workspace={row.listing.workspace}
+            model={row.listing.model}
+            commandPrefix={row.listing.commandPrefix}
+            busyLabel="Resuming…"
+          />
+        )
+      ) : (
+        <SessionStopButton sessionId={row.sessionId} pid={row.pid} busyLabel="Stopping…" />
+      )}
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label={`More actions for ${row.label}`}
+        aria-haspopup="menu"
+        onClick={(ev) => {
+          // the menu anchors at the button's foot like a long press does at
+          // the finger, placeMenu adding its own gap and viewport flips
+          const box = ev.currentTarget.getBoundingClientRect()
+          onMenuAt(box.left, box.bottom)
+        }}
+      >
+        <MoreHorizontalIcon />
+      </button>
+    </div>
   )
 }

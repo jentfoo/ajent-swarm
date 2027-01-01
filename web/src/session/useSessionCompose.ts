@@ -3,9 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { describeError } from '../api/errors'
 import { sessions as sessionAPI } from '../api/endpoints'
 import type { InteractionPending } from '../api/types'
-import { useToasts } from '../hooks/useToasts'
-import type { ToastView } from '../hooks/useToasts'
+import { useToasts } from '../ui/useToasts'
+import type { ToastView } from '../ui/useToasts'
 import { useSessionChannel } from '../hooks/useSessionChannel'
+import { useStableValue } from '../hooks/primitives/useStableValue'
+import type { LoadOlderResult } from '../stream/sessionStore'
+import type { SessionPhase } from '../stream/swarmStream'
+import { sessionBusy } from '../state/eventApplier'
+import type { ApplierAction, AppliedSessionState } from '../state/eventApplier'
 import { useSwarm } from '../providers/swarm'
 import { mergeRecallSources, maxRecallPrompts, recallPrompts } from '../state/derive'
 import type { RecallPrompt } from '../state/derive'
@@ -14,7 +19,16 @@ import { prependDraft } from './draftStore'
 import { endedBanner, phaseText } from './phases'
 import { placedAboveNotice, useComposerDraft } from './useComposerDraft'
 
-interface SessionCompose {
+// SessionChannel is the one stream subscription a session surface holds: the
+// reconciled state, its phase, and the dispatch both act through.
+interface SessionChannel {
+  state: AppliedSessionState
+  phase: SessionPhase
+  loadOlder: () => Promise<LoadOlderResult>
+  dispatch: (action: ApplierAction) => void
+}
+
+export interface SessionCompose {
   draft: string
   // setDraft applies one edit and writes through to storage.
   setDraft: (text: string) => void
@@ -43,6 +57,18 @@ interface SessionCompose {
   dismissToast: (id: number) => void
   pauseToast: (id: number) => void
   resumeToast: (id: number) => void
+  // the session's one stream subscription; hosts never call useSessionChannel
+  // themselves, so a surface holds exactly one
+  channel: SessionChannel
+  // the ended banner the disabled state already derives, shared with the body
+  ended: ReturnType<typeof endedBanner>
+  // a turn is streaming
+  working: boolean
+  // a one-shot steers and exits
+  oneshot: boolean
+  // the recorded launch facts a resume relaunches through: the snapshot's
+  // in-memory values with the roster row filling what a fresh snapshot omits
+  resume: { workspace: string; model: string | undefined; commandPrefix: string | undefined }
 }
 
 // useSessionCompose owns the session-compose glue every screen shares:
@@ -50,7 +76,7 @@ interface SessionCompose {
 // placement notices, the toast stack those surface through, and the disabled
 // state a holding dialog or unreachable session forces onto the composer.
 export function useSessionCompose(sessionId: string): SessionCompose {
-  const { state, phase, dispatch } = useSessionChannel(sessionId)
+  const { state, phase, loadOlder, dispatch } = useSessionChannel(sessionId)
   const { sessions } = useSwarm()
   const { draft, setDraft, prefill } = useComposerDraft(sessionId)
   const { toasts, pushToast, dismissToast, pauseToast, resumeToast } = useToasts()
@@ -115,13 +141,7 @@ export function useSessionCompose(sessionId: string): SessionCompose {
     () => mergeRecallSources(recallPrompts(state.chain.ids, state.entries), workspaceLines),
     [state.chain, state.entries, workspaceLines],
   )
-  const [heldRecall, setHeldRecall] = useState<readonly string[]>(mergedRecall)
-  const unchanged = sameTexts(heldRecall, mergedRecall)
-  if (!unchanged) {
-    // setState during render re-renders before React commits this pass
-    setHeldRecall(mergedRecall)
-  }
-  const recallItems = unchanged ? heldRecall : mergedRecall
+  const recallItems = useStableValue(mergedRecall, sameTexts)
 
   const recall = useMemo(
     () => ({
@@ -162,11 +182,16 @@ export function useSessionCompose(sessionId: string): SessionCompose {
   // borrow the shared banner copy (phases.tsx), a lost session keeps today's
   // short line, and a deep link's ended roster row names its recorded exit.
   const dialogs = state.snapshot.interactions ?? []
-  const ended = endedBanner(
-    phase,
-    state.exitReason,
-    sessions.find((s) => s.sessionId === sessionId),
-  )
+  // the roster row fills what an ended snapshot never carried: the recorded
+  // exit banners a deep link, the launch facts ride resume
+  const row = sessions.find((s) => s.sessionId === sessionId)
+  const ended = endedBanner(phase, state.exitReason, row)
+  // the recorded launch facts resume the session the way it was launched
+  const resume = {
+    workspace: state.snapshot.workspace || row?.workspace || '',
+    model: state.snapshot.model.key || row?.model,
+    commandPrefix: row?.commandPrefix,
+  }
   const composerDisabled = ended.show || phase !== 'live' || dialogs.length > 0
   const disabledReason = ended.show
     ? ended.text
@@ -191,6 +216,11 @@ export function useSessionCompose(sessionId: string): SessionCompose {
     dismissToast,
     pauseToast,
     resumeToast,
+    channel: { state, phase, loadOlder, dispatch },
+    ended,
+    working: sessionBusy(state.snapshot),
+    oneshot: state.snapshot.oneshot === true,
+    resume,
   }
 }
 

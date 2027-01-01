@@ -1,0 +1,623 @@
+/* --- status bar, tools panel, settings hamburger, barrier rows --- */
+
+/* bottom status bar under the composer: agent state at a glance */
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 3);
+  border-top: 1px solid var(--border);
+  padding: calc(var(--unit) * 1.5) 0;
+  font-size: var(--fs-small);
+  min-height: 2em;
+  /* inline-size container so segment chips trade long labels for short forms */
+  container-type: inline-size;
+}
+.bar-activity {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 40%;
+}
+.strip-segment.muted,
+.status-bar .muted {
+  flex-shrink: 0;
+}
+
+/* segment chip inside a status line; both label lengths render and the bar's
+   width picks, standing in for upstream's terminal-width collapse ladder.
+   The status bar is shared and its container query is width-based, not
+   phone-based, so the rules live beside the component */
+.strip-segment {
+  flex-shrink: 0;
+}
+.strip-segment .seg-short {
+  display: none;
+}
+@container (max-width: 44rem) {
+  .strip-segment .seg-text {
+    display: none;
+  }
+  .strip-segment .seg-short {
+    display: inline;
+  }
+  .meter-track {
+    width: 5rem;
+  }
+}
+
+/* sub-agent jobs */
+.subagent-chips,
+.subagent-state {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--unit) * 1);
+  margin: calc(var(--unit) * 1) 0;
+}
+/* one job = live line chip, record status/elapsed badges, optional stop */
+.sub-agent-job {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--unit) * 0.5);
+  min-width: 0;
+}
+/* rows run long upstream (~2048 runes); clamp keeps the bar one line tall */
+.sub-agent-chip {
+  max-width: 28rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--fs-small);
+}
+.sub-agent-stop {
+  font-size: var(--fs-small);
+  padding: 0 calc(var(--unit) * 1.5);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.sub-agent-stop:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* tools panel popover, positioned by MenuPopover beside its trigger chip */
+.menu .menu-empty {
+  display: block;
+  padding: calc(var(--unit) * 1) 0;
+}
+/* provider label heading a grouped model menu renders before its items */
+.menu .menu-heading {
+  display: block;
+  padding: calc(var(--unit) * 1.5) calc(var(--unit) * 2);
+  color: var(--muted);
+  font-size: var(--fs-small);
+}
+/* a provider group is semantic only; its items join the menu's own layout */
+.menu .model-menu-group {
+  display: contents;
+}
+/* filter input heading the model menus and the tile picker; sticky so a long
+   listing scrolls under it while the query stays reachable. Each menu paints
+   the row in its own surface so scrolled rows never show through */
+.menu .menu-filter-row,
+.tile-menu .menu-filter-row {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-bottom: calc(var(--unit) * 1);
+}
+.menu .menu-filter-row {
+  background: var(--surface);
+}
+.tile-menu .menu-filter-row {
+  background: var(--surface-2);
+}
+.menu .menu-filter-row .list-filter-field,
+.tile-menu .menu-filter-row .list-filter-field {
+  width: 100%;
+}
+
+/* search box heading the sessions grid, the jobs list and run history, beside
+   their compact trailing controls; a narrow viewport wraps those under the
+   field instead of squeezing it away */
+.list-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--unit) * 2);
+  margin-bottom: calc(var(--unit) * 3);
+}
+.list-filter-row .list-filter-field {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+/* the filter box's relative shell: a decorative magnifier leads, the input's
+   padding keeps its placeholder clear of it */
+.list-filter-field {
+  position: relative;
+}
+.list-filter-field svg {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  left: calc(var(--unit) * 3);
+  color: var(--muted);
+  pointer-events: none; /* a click on the glyph lands in the field */
+}
+.list-filter-field input[type='search'] {
+  width: 100%;
+  padding-left: calc(var(--unit) * 10);
+}
+.list-filter-count {
+  white-space: nowrap;
+}
+
+.tool-row {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 2);
+  color: var(--text);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+.tool-row.disabled {
+  opacity: 0.5;
+}
+.tool-row .tool-source {
+  margin-left: auto;
+}
+
+/* rename rides a centered modal at every breakpoint, so cramped cards and
+   rails never bury the editor */
+.rename-modal {
+  width: min(26rem, 92vw);
+}
+.rename-modal label {
+  margin-top: 0;
+}
+.rename-modal input {
+  width: 100%;
+  margin-top: calc(var(--unit) * 1);
+}
+.rename-modal .rename-actions {
+  display: flex;
+  gap: calc(var(--unit) * 2);
+  margin-top: calc(var(--unit) * 3);
+}
+
+/* spinner: the working glyph, first element of the status line, colored by
+   what the turn is waiting on and static dim at rest */
+.spinner {
+  display: inline-block;
+  min-width: 1.2em;
+  text-align: center;
+  font-family: var(--font-mono);
+}
+.spinner.idle {
+  color: var(--spin-idle);
+}
+.spinner.wait {
+  color: var(--spin-wait);
+}
+.spinner.stream {
+  color: var(--spin-stream);
+}
+.spinner.tool {
+  color: var(--spin-tool);
+}
+
+/* barrier buttons and cancel share one compact row */
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: calc(var(--unit) * 2);
+  margin-top: calc(var(--unit) * 2);
+}
+.dialog-actions button {
+  margin: 0;
+}
+
+/* both hamburger settings menus ride a centered modal narrower than the default, so
+   the setting rows read comfortably on wide screens too */
+.modal.settings-modal {
+  width: min(28rem, 92vw);
+}
+
+/* the settings row: shared by both settings menus, the global model selects
+   and the group toggle, phones included */
+.setting-row {
+  /* label | control (shrinks to zero) | action; the label track holds
+     9-14rem so controls stop trailing every row's ragged label width */
+  display: grid;
+  grid-template-columns: minmax(9rem, 14rem) minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: calc(var(--unit) * 3);
+  min-height: 44px;
+  padding: calc(var(--unit) * 1) 0;
+  border-bottom: 1px solid var(--border);
+}
+.setting-row:last-child {
+  border-bottom: none;
+}
+/* the text field fills the control column instead of flexing */
+.setting-row.text input {
+  width: 100%;
+  min-width: 0;
+}
+/* controls keep their natural size, only fields stretch with the track */
+.setting-row > button {
+  justify-self: start;
+}
+/* an uneditable row's muted value reads across control and action */
+.setting-row.disabled .setting-value {
+  grid-column: span 2;
+}
+@media (max-width: 48rem) {
+  /* narrow screens wrap each row onto two lines: the label takes the first
+     line whole, control and action share the second at the 320px floor */
+  .setting-row {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+  .setting-label {
+    grid-column: 1 / -1;
+  }
+}
+/* a checkbox row owns the whole settings row, its label needs the width */
+.setting-row.check-setting .check-row {
+  grid-column: 1 / -1;
+}
+.setting-row.check-setting .error-text {
+  grid-column: 1 / -1;
+}
+.setting-label {
+  font-weight: 550;
+}
+
+/* the discard confirm rides above its dialog, narrower than a default card */
+.modal.discard-modal {
+  width: min(24rem, 92vw);
+}
+
+/* seat badge and stop affordance */
+.seat-badge {
+  cursor: pointer;
+}
+.stop-session {
+  color: var(--danger);
+}
+
+/* exited session cards keep their facts readable */
+.session-card .card-detail {
+  overflow-wrap: anywhere;
+}
+.exited-transcript {
+  margin-top: calc(var(--unit) * 2);
+  max-height: 60vh;
+  overflow: auto;
+}
+
+/* focus rail: stored title leading line one, its workspace path a smaller
+   sub-line below so long titles keep the whole row width */
+.rail-path {
+  display: block;
+  font-size: var(--fs-small);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+/* the shared row facts' name line, rail and switcher variants clip alike */
+.rail-name,
+.switch-name {
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* job editor prompt takes the whole card width under its heading */
+.prompt-field,
+.prompt-field textarea {
+  display: block;
+  width: 100%;
+}
+.prompt-field textarea {
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+/* chat header identity: stored title leading, short session id trailing */
+.header-session-id {
+  margin-left: calc(var(--unit) * 2);
+  font-size: var(--fs-small);
+}
+
+/* --- session chains --- */
+
+/* one live chain link beside the queue chips */
+.chain-strip {
+  align-items: center;
+  display: inline-flex;
+  gap: calc(var(--unit) * 1);
+  font-size: var(--fs-small);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 2);
+}
+.chain-strip button {
+  padding: 0;
+}
+/* labeled chips carrying an inline glyph keep it on the text baseline */
+.chain-strip button svg {
+  vertical-align: -0.15em;
+  margin-right: calc(var(--unit) * 1);
+}
+.chain-strip .error-text {
+  /* the strip sits inside the chips row, keep the message on its own line */
+  width: 100%;
+}
+/* the strip's edit and cancel actions sit beside the mobile composer, so
+   phones give both the shared touch-target floor */
+@media (max-width: 48rem) {
+  .chain-strip {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .chain-strip button {
+    min-height: 44px;
+    padding: 0 calc(var(--unit) * 2);
+  }
+}
+/* the chain dialog's header chips */
+.chain-name-chip {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 2);
+}
+.chain-link {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--unit) * 1);
+  color: var(--warn-fg);
+  margin: 0 calc(var(--unit) * 1);
+}
+/* one handed-off prompt: the child prompt leads, the parent response rides
+   collapsed behind the disclosure */
+.entry.chained {
+  border-left: 3px solid var(--warn);
+  padding-left: calc(var(--unit) * 3);
+}
+.chained-body pre {
+  margin: calc(var(--unit) * 1) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* --- session chain editor --- */
+
+/* the shared target picker's rows, rendered inside the settings modal and
+   the mobile pushed screen alike */
+.chain-targets {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  margin: calc(var(--unit) * 1) 0;
+}
+.chain-target-row {
+  text-align: left;
+  /* role=listitem wraps each row, so the button stretches through its
+     wrapper and keeps the full-width column a direct flex child had */
+  width: 100%;
+}
+.chain-target-row .mono {
+  font-size: var(--fs-small);
+}
+/* the chain and group entries at the foot of the agent settings menu */
+.settings-chain-entry {
+  border-top: 1px solid var(--border);
+  margin-top: calc(var(--unit) * 2);
+  padding-top: calc(var(--unit) * 2);
+}
+.settings-chain-entry button {
+  display: block;
+  width: 100%;
+}
+.settings-chain-entry button + button {
+  margin-top: calc(var(--unit) * 1);
+}
+/* the role model note under the global model pickers, spaced off the rows
+   above and whatever note the host menu adds below */
+.models-hint {
+  margin: calc(var(--unit) * 2) 0;
+  font-size: var(--fs-small);
+}
+
+/* --- session groups --- */
+
+/* each host names its own --group-tint-base, so the wash replaces nothing, and
+   each grouped fill sits beside its component's own rules, where source order
+   keeps selection, active and press winning over the tint; the grid card has
+   no state fill to protect, so its tint lives here */
+.session-card.grouped {
+  --group-tint-base: var(--surface);
+  background: color-mix(in srgb, var(--group-color) 7%, var(--group-tint-base));
+}
+
+/* a picked card reads at a glance, the rail row's selection fill; it sits
+   after the group tint so both marks keep their meaning on one card */
+.session-card.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+.session-card.selected.grouped {
+  background: color-mix(
+    in srgb,
+    var(--accent) 10%,
+    color-mix(in srgb, var(--group-color) 7%, var(--group-tint-base))
+  );
+}
+
+/* the group dot leads the name on every surface; the row carries
+   --group-color from its palette index, so one rule covers all eight hues */
+.group-dot {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
+  border: 1px solid color-mix(in srgb, var(--group-color) 65%, var(--text));
+  border-radius: 50%;
+  background: var(--group-color);
+}
+/* the dot is a button, so the generic hover and press washes stand down to
+   keep the hue reading, and its hit area reaches the touch floor through an
+   invisible ::after without touching layout */
+button.group-dot {
+  position: relative;
+  padding: 0;
+}
+button.group-dot:not(:disabled):hover,
+button.group-dot:not(:disabled):active {
+  background: var(--group-color);
+}
+button.group-dot::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+}
+/* phones reach the touch floor on every side but the right, where the hit
+   area stops at the 6px gap so a tap on the name's first letters still opens
+   the session, not the editor */
+@media (max-width: 48rem) {
+  button.group-dot::after {
+    inset: -17px -6px -17px -17px;
+  }
+}
+
+/* adjacent members form one stack: no gap and no doubled border where they
+   meet, rounded only at the run's ends. The host names its spacing through
+   --row-gap, so a member pulls up exactly onto its neighbor */
+:is(.rail-row, .switch-row)[data-group-pos='middle'],
+:is(.rail-row, .switch-row)[data-group-pos='last'] {
+  margin-top: calc(var(--row-gap) * -1);
+  border-top: 0;
+}
+:is(.rail-row, .switch-row)[data-group-pos='first'] {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+:is(.rail-row, .switch-row)[data-group-pos='middle'] {
+  border-radius: 0;
+}
+:is(.rail-row, .switch-row)[data-group-pos='last'] {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+/* a foreign drag highlights the whole drop target on rail rows, switcher
+   rows, tile tabs, session cards and the focused view's open session alike:
+   all of those drops group and never reorder. An outline paints outside the
+   box, so the row keeps its size and a stacked member keeps the border the
+   group stack rules took away */
+.tile-tab.group-target,
+.rail-row.group-target,
+.switch-row.group-target,
+.session-card.group-target,
+.workspace-main.group-target {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  outline: 2px dashed var(--warn);
+  outline-offset: -2px;
+}
+
+/* --- session group editor --- */
+
+/* the named group's header chip; the hue rides --group-color from the palette
+   index like every grouped row, and the label ellipsizes before a phone's
+   one-line header can overflow */
+.group-chip {
+  min-width: 0;
+  max-width: 18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid color-mix(in srgb, var(--group-color) 55%, var(--border));
+  border-radius: 999px;
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 2);
+  background: color-mix(in srgb, var(--group-color) 10%, var(--bg));
+}
+
+/* the shared editor body, modal and sheet hosts alike */
+.group-fields {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 3);
+}
+/* the sheet adds no card padding of its own, so the body pads itself and
+   scrolls once its roster outgrows the sheet */
+.bottom-sheet .group-fields {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 calc(var(--unit) * 3) calc(var(--unit) * 4);
+}
+.group-fields > label {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  margin-bottom: 0; /* the column's gap spaces it like every other row */
+}
+/* swatch radios read as paint chips, not form controls; the checked ring
+   carries selection beside the hue, never by it */
+.group-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--unit) * 2);
+}
+.group-swatch {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--group-color);
+  border: 1px solid color-mix(in srgb, var(--group-color) 65%, var(--text));
+  cursor: pointer;
+}
+.group-swatch:checked {
+  box-shadow:
+    inset 0 0 0 2px var(--surface),
+    inset 0 0 0 4px var(--text);
+}
+/* member and picker rows run one per line, the group name trailing */
+.group-rows {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  margin: 0;
+  padding: 0;
+}
+.group-row {
+  text-align: left;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: calc(var(--unit) * 2);
+}
+/* remove and dissolve stack full width, the armed step reads like stop */
+.group-actions button {
+  display: block;
+  width: 100%;
+}
+.group-actions button + button {
+  margin-top: calc(var(--unit) * 1);
+}
+/* phones keep the shared touch floor on every editor control */
+@media (max-width: 48rem) {
+  .group-fields button {
+    min-height: 44px;
+  }
+  .group-swatch {
+    width: 32px;
+    height: 32px;
+  }
+}

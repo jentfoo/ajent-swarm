@@ -3,10 +3,10 @@ import { useEffect } from 'react'
 import { MemoryRouter, Route, Routes, useParams } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { WorkspaceProvider, useWorkspace } from './workspace'
+import { WorkspaceProvider, useAttention } from './workspace'
 import { AuthProvider } from './auth'
 import { SwarmProvider, useSwarm } from './swarm'
-import type { AttentionItem } from '../workspace/attention'
+import type { AttentionItem } from '../state/attention'
 import type { AttentionRow } from '../api/types'
 
 // The acknowledgment wiring at the wire boundary: a dialog acknowledgment
@@ -33,7 +33,7 @@ let itemFor: (sessionId: string, pid?: number) => AttentionItem | undefined = ()
 }
 
 function ProviderProbe() {
-  const { acknowledgeDialog, itemFor: lookup } = useWorkspace()
+  const { acknowledgeDialog, itemFor: lookup } = useAttention()
   useEffect(() => {
     ackDialog = acknowledgeDialog
     itemFor = lookup
@@ -257,7 +257,7 @@ let titleCounts: number[] = []
 
 function NoticeProbe() {
   const { refreshAttention } = useSwarm()
-  const { needsInputCount, titleCount } = useWorkspace()
+  const { needsInputCount, titleCount } = useAttention()
   useEffect(() => {
     refreshDigest = refreshAttention
   }, [refreshAttention])
@@ -287,6 +287,7 @@ describe('WorkspaceProvider notice dwell', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
 
   async function renderNotices() {
@@ -348,6 +349,17 @@ describe('WorkspaceProvider notice dwell', () => {
       await refreshDigest()
     })
     expect(titleCounts.at(-1)).toBe(0)
+  })
+
+  it('raises the tab notice once the dwell passes without a digest change', async () => {
+    vi.useFakeTimers()
+    attention = [dialog(Date.now() - 4_000)]
+    await renderNotices()
+    expect(titleCounts.at(-1)).toBe(0)
+
+    // the hook's own dwell timer raises the notice, no digest read needed
+    act(() => vi.advanceTimersByTime(1_500))
+    expect(titleCounts.at(-1)).toBe(1)
   })
 })
 

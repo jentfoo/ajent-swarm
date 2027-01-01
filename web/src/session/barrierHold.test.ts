@@ -14,7 +14,7 @@ function tool(id: string, over: Partial<Tool> = {}): Tool {
 }
 
 function result(): NonNullable<Tool['result']> {
-  return { output: 'done', error: false }
+  return { callId: '', text: 'done', images: [], isError: false }
 }
 
 describe('barrierHold', () => {

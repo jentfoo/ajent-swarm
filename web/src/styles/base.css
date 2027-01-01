@@ -1,0 +1,558 @@
+/* Theme tokens as CSS custom properties; dark/light via [data-theme]. */
+
+:root {
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, Ubuntu, Cantarell, sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --radius: 8px;
+
+  /* one compact density scale; no cozy variant anymore */
+  --unit: 3px;
+  /* type steps in rem, so a browser font-size preference scales the sheet;
+     px comments name the step at the default root size */
+  --fs-xs: 0.6875rem; /* 11px */
+  --fs-small: 0.75rem; /* 12px */
+  --fs-body: 0.8125rem; /* 13px */
+  --fs-prose: 0.9375rem; /* 15px */
+  --fs-title: 1.0625rem; /* 17px */
+  --fs-display: 1.25rem; /* 20px */
+
+  /* motion: one fast step for hover and press feedback, one base step for
+     layer entrances, one shared ease-out curve; reduced-motion zeroes the
+     durations below so every transition and animation lands at once */
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+
+  /* spinner states mirror ajent's TUI glyph colors */
+  --spin-idle: var(--muted);
+  --spin-wait: var(--text);
+  --spin-stream: var(--accent);
+  --spin-tool: var(--warn);
+}
+
+/* dark is the default; index.html's head script applies the stored choice
+   before first paint, SwarmProvider on runtime change */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #101216;
+  --surface: #171a20;
+  --surface-2: #1e232b;
+  /* the open rail row recesses a step instead of highlighting, so a cleared
+     multi-selection leaves no lighter shade behind on the session still open */
+  --row-active: #0b0d11;
+  --border: #2a313c;
+  --text: #e6e9ef;
+  --muted: #98a2b3;
+  /* --accent keeps borders, washes and decorative marks; filled controls pair
+     the darker fill with a white label and accent text reads on every surface
+     at the lighter step */
+  --accent: #4f7cff;
+  --accent-fill: #3564e0;
+  --accent-fg: #5c85f0;
+  --accent-text: #ffffff;
+  --ok: #35c46f;
+  /* warning text reads through --warn-fg, borders and washes stay on --warn */
+  --warn: #e5b24a;
+  --warn-fg: var(--warn);
+  /* armed danger and the attention badge fill from here under a white label */
+  --danger: #e5534b;
+  --danger-fill: #c9443c;
+  /* keyboard ring holds off both fills in every theme */
+  --focus-ring: #ffffff;
+  /* hunk @@ markers get their own hue so a boundary reads as a separator */
+  --diff-hunk: #3fc6d9;
+
+  /* session group palette, one hue per wire index; the dot clears 3:1 against
+     bg and surface in this theme (theme.test.ts holds the floor) */
+  --group-1: #5c85f0;
+  --group-2: #2fbfa8;
+  --group-3: #a07cf0;
+  --group-4: #d96cc4;
+  --group-5: #e0708a;
+  --group-6: #d9a03f;
+  --group-7: #a3b34d;
+  --group-8: #8a9bb0;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #eff1f5;
+  /* the open rail row darkens a step in light mode, never lightens like a
+     selection highlight */
+  --row-active: #e6e8ec;
+  --border: #d8dde5;
+  --text: #1c2430;
+  --muted: #5b6675;
+  /* one accent covers borders, filled controls and text in light; dark needs
+     the darker fill and lighter fg steps */
+  --accent: #3564e0;
+  --accent-fill: var(--accent);
+  --accent-fg: var(--accent);
+  --accent-text: #ffffff;
+  --ok: #188543;
+  /* warning text darkens a step for AA, borders and washes stay on --warn */
+  --warn: #a06a00;
+  --warn-fg: #8a5a00;
+  --danger: #c33f36;
+  --danger-fill: var(--danger); /* the white label already holds AA here */
+  /* keyboard ring holds off both fills in every theme */
+  --focus-ring: #101216;
+  --diff-hunk: #0e7490;
+
+  /* session group palette, one hue per wire index; the dot clears 3:1 against
+     bg and surface in this theme (theme.test.ts holds the floor) */
+  --group-1: #3564e0;
+  --group-2: #0e7f6f;
+  --group-3: #6d3fc7;
+  --group-4: #a3368a;
+  --group-5: #b04a63;
+  --group-6: #8a5a00;
+  --group-7: #5f7020;
+  --group-8: #55637a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-body);
+  line-height: 1.5;
+}
+
+a {
+  color: var(--accent-fg);
+  text-decoration: none;
+}
+/* hovers need a cursor; a tap must not leave an underline stuck on touch */
+@media (hover: hover) {
+  a:hover {
+    text-decoration: underline;
+  }
+}
+
+code,
+pre {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+}
+
+/* keyboard focus reads on every interactive control: --focus-ring stays off
+   both the accent and danger fills, so the ring survives on primary buttons,
+   active segments and armed danger, and :focus-visible keeps ordinary pointer
+   activation ring-free. The inset offset stays inside row borders so clipping
+   parents never cut it */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+/* --- scroll ports ---
+   Classic scrollbars shrink to a thin bar over the border color, so one
+   appearing inside a long menu or the transcript never shifts content.
+   scrollbar-width and -color inherit, so .bottom-sheet covers whatever body
+   the sheet hosts. Only tall panes reserve a gutter; short menus would show
+   an empty strip for a bar that never scrolls */
+.transcript-scroll,
+.menu,
+.tile-menu,
+.rewind-list,
+.table-scroll,
+.transcript-preview,
+.bottom-sheet {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+.transcript-scroll,
+.rewind-list,
+.transcript-preview {
+  scrollbar-gutter: stable;
+}
+
+/* engines without the standard properties draw the same bar; WebKit
+   pseudo-elements do not inherit, so every real scroll port is listed here,
+   never a parent like .bottom-sheet whose children own the scrolling */
+:is(
+  .transcript-scroll,
+  .menu,
+  .tile-menu,
+  .rewind-list,
+  .table-scroll,
+  .transcript-preview
+)::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+:is(
+  .transcript-scroll,
+  .menu,
+  .tile-menu,
+  .rewind-list,
+  .table-scroll,
+  .transcript-preview
+)::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 4px;
+}
+:is(
+  .transcript-scroll,
+  .menu,
+  .tile-menu,
+  .rewind-list,
+  .table-scroll,
+  .transcript-preview
+)::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* --- layout chrome --- */
+
+/* definite height so inner regions own their scrolling: the workspace rail
+   and transcript never share a scrollbar with each other or the page. dvh
+   rides collapsing browser toolbars instead of clipping behind them */
+.app-shell {
+  height: 100vh; /* static fallback for engines without dynamic units */
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 3);
+  padding: calc(var(--unit) * 2) calc(var(--unit) * 4);
+  /* env() is zero without a notch; standalone PWA keeps chrome below the
+     status bar while the surface still paints behind it */
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--unit) * 2);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.topbar nav {
+  display: flex;
+  gap: calc(var(--unit) * 3);
+}
+.topbar nav a {
+  color: var(--muted);
+  padding: calc(var(--unit) * 1) calc(var(--unit) * 2);
+  border-radius: var(--radius);
+}
+.topbar nav a.active {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.topbar .spacer {
+  flex: 1;
+}
+
+.banner {
+  padding: calc(var(--unit) * 2) calc(var(--unit) * 4);
+  font-size: var(--fs-small);
+  border-bottom: 1px solid var(--border);
+}
+.banner.warn {
+  background: color-mix(in srgb, var(--warn) 18%, var(--bg));
+  color: var(--text);
+}
+.banner.info {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+}
+
+main.content {
+  flex: 1;
+  padding: calc(var(--unit) * 4);
+  max-width: 1200px;
+  width: 100%;
+  margin: 0 auto;
+  overflow-y: auto; /* pages scroll inside the shell, never the window */
+}
+
+/* --- shared widgets --- */
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: calc(var(--unit) * 3);
+}
+
+/* heading scale: one shared class per role, so titles size through tokens
+   instead of per-screen inline resets */
+.page-title {
+  margin: 0;
+  font-size: var(--fs-title);
+}
+.modal-title {
+  margin: 0 0 calc(var(--unit) * 3);
+  font-size: var(--fs-title);
+}
+.section-title {
+  margin: calc(var(--unit) * 3) 0 calc(var(--unit) * 1);
+  font-size: var(--fs-small);
+  color: var(--muted);
+  /* case and spacing set sections apart, never color alone */
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.grid {
+  display: grid;
+  gap: calc(var(--unit) * 3);
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+.badge {
+  display: inline-block;
+  font-size: var(--fs-small);
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 2);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  margin-right: calc(var(--unit) * 1);
+  /* one-line chip: wrapping text collides with the pill's rounded ends */
+  white-space: nowrap;
+}
+.badge.ok {
+  color: var(--ok);
+}
+.badge.warn {
+  color: var(--warn-fg);
+}
+.badge.danger {
+  color: var(--danger);
+}
+.badge.accent {
+  color: var(--accent-fg);
+}
+/* the one-shot marker: a bolt glyph in an accent chip beside the session name,
+   the glyph alone rides the tight rows (rail meta, switcher rows) */
+.badge.oneshot {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--unit) * 1);
+  color: var(--accent-fg);
+}
+.badge.oneshot svg {
+  flex: none;
+}
+.badge.oneshot.compact {
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 1);
+}
+/* the tile tab carries the bare glyph, no chip fits the narrow strip */
+.tab-oneshot {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent-fg);
+}
+
+button,
+.btn {
+  font: inherit;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: var(--radius);
+  padding: calc(var(--unit) * 1.5) calc(var(--unit) * 3);
+  cursor: pointer;
+}
+button.primary,
+.btn.primary {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--accent-text);
+}
+
+/* state feedback rides the motion tokens on every control; layout properties
+   stay out of the list so nothing shifts while it eases */
+button,
+.btn,
+a,
+.badge,
+.tile-tab,
+.rail-row,
+.switch-row,
+.run-row,
+.run-card,
+input,
+select,
+textarea {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+/* hovers need a cursor, so touch taps never stick one on; :active stays
+   outside the gate for pressed feedback on every pointer */
+@media (hover: hover) {
+  button:not(:disabled):hover,
+  .btn:hover {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+  /* the primary fill darkens a step instead of taking the ink wash */
+  button.primary:not(:disabled):hover,
+  .btn.primary:hover {
+    background: color-mix(in srgb, #000 12%, var(--accent-fill));
+  }
+}
+button:not(:disabled):active,
+.btn:active {
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+  transform: scale(0.98);
+}
+button.primary:not(:disabled):active,
+.btn.primary:active {
+  background: color-mix(in srgb, #000 20%, var(--accent-fill));
+}
+
+/* a:hover underline at (0,1,1) beats bare .btn, so re-suppress it here */
+.btn:hover {
+  text-decoration: none;
+}
+/* destructive intent reads through weight: danger border and text, a quiet red
+   fill only on hover, so the button invites reading rather than mashing */
+button.danger {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+@media (hover: hover) {
+  button.danger:hover {
+    background: color-mix(in srgb, var(--danger) 15%, var(--surface-2));
+  }
+}
+/* the armed confirm step is the one loud moment */
+button.danger.armed {
+  background: var(--danger-fill);
+  color: #fff;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+/* the touch empty-draft submit: the disabled look over a live press, so the
+   button still takes the tap that dismisses the keyboard */
+button.keyboard-dismiss {
+  opacity: 0.55;
+  cursor: default;
+}
+/* hovered or pressed it keeps reading disabled, never taking the wash or the
+   press transform */
+button.keyboard-dismiss:hover,
+button.keyboard-dismiss:active {
+  background: var(--surface-2);
+  transform: none;
+}
+button.primary.keyboard-dismiss:hover,
+button.primary.keyboard-dismiss:active {
+  background: var(--accent-fill);
+}
+
+/* icon-only buttons: one chrome box for every SVG glyph so hit areas and
+   color states come from shared rules, never per-icon copies. Icons inherit
+   the muted rest color, hover wash rides the generic button rule, and
+   padding grows the target past the visual while the negative margin hands
+   the space back to the row */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: calc(var(--unit) * 2); /* a 16px glyph lands in a 28px square */
+  margin: calc(var(--unit) * -2);
+}
+/* the touch floor rides the shared class, so every icon control meets it on
+   coarse pointers while desktop panes keep their density */
+@media (pointer: coarse) {
+  .icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  /* fields read at body size even nested in a small label, the job editor's
+     prompt was the casualty of label inheritance */
+  font-size: var(--fs-body);
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: calc(var(--unit) * 1.5) calc(var(--unit) * 2);
+}
+/* focus tints the control's own border, keeping pointer treatment quiet; the
+   shared :focus-visible ring above covers keyboard focus on text fields */
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--accent);
+}
+
+/* native checkboxes and radios tint from the theme instead of browser chrome */
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--accent);
+}
+/* hints stay readable on --bg and --surface in both themes; Firefox dims
+   placeholders by default */
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+/* touch keyboards auto-zoom any focused control under 16px, so coarse
+   pointers get a readable floor while desktop keeps its compact density */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: max(var(--fs-body), 16px);
+  }
+}
+
+/* phones read a step up the scale; desktop keeps its compact density, and
+   --fs-body here also lifts the control floor above to 16px */
+@media (pointer: coarse) {
+  :root {
+    --fs-body: 0.9375rem; /* 15px */
+    --fs-prose: 1rem; /* 16px */
+  }
+}
+
+label {
+  display: block;
+  margin-bottom: calc(var(--unit) * 2);
+  color: var(--muted);
+  font-size: var(--fs-small);
+}
+
+.error-text {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+.muted {
+  color: var(--muted);
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+}
+/* equal-width digits so timestamps and counts align down a table column */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}

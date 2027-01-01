@@ -1,4 +1,6 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
+
+import { useLatest } from '../hooks/primitives/useLatest'
 
 // stampKey marks the history entries this module pushes or adopts, so one
 // layer's close never consumes an entry pushed for another and every consume
@@ -85,14 +87,12 @@ const onPop = () => {
 // landing reads as a real navigation, and a consume dies with the next push
 // or foreign landing (browsers cancel superseded traversals), so it can
 // never swallow a later genuine back.
-export function useOverlayBack(onClose: () => void): void {
+export function useOverlayBack(onClose: () => void, enabled = true): void {
   // latest onClose, so the close paths never resubscribe
-  const closeRef = useRef(onClose)
-  useEffect(() => {
-    closeRef.current = onClose
-  })
+  const closeRef = useLatest(onClose)
 
   useEffect(() => {
+    if (!enabled) return
     if (!bound) {
       bound = true
       window.addEventListener('popstate', onPop)
@@ -123,5 +123,13 @@ export function useOverlayBack(onClose: () => void): void {
       layers = layers.filter((l) => l !== layer)
       consumeHere()
     }
-  }, [])
+  }, [enabled, closeRef])
+}
+
+// HistoryShield ties one dialog to browser history for as long as it mounts:
+// platform back and the browser back button call `onClose` instead of
+// unmounting whatever hosts the dialog. It renders nothing itself.
+export function HistoryShield({ onClose }: { onClose: () => void }): null {
+  useOverlayBack(onClose)
+  return null
 }

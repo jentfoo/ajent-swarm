@@ -726,7 +726,7 @@ describe('JobEditor', () => {
     const form = document.querySelector('form')!
     const scroll = form.querySelector('.editor-scroll')
     const actions = form.querySelector('.editor-actions')
-    // theme.css keys the mobile bounds on this class pair
+    // the section files key the mobile bounds on this class pair
     expect(form.closest('.modal.job-editor')).not.toBeNull()
     expect(scroll).not.toBeNull()
     expect(actions!.parentElement).toBe(form)

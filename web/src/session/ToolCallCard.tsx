@@ -1,33 +1,17 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import type { ActivityRow } from '../api/types'
-import type { ImageView, ToolResultView } from '../state/derive'
-import { isRenderableImage } from '../state/derive'
-import type { ToolProgressView } from '../state/eventApplier'
+import type { ImageView, ToolCallView } from '../state/eventApplier'
+import { isRenderableImage, toolSettled } from '../state/eventApplier'
+
+import { oneLine, splitRows } from '../lib/text'
 
 import { CopyButton } from './CopyButton'
-import { EditOpDiff, splitRows } from './DiffCard'
-import { parseEditInput } from './editInput'
+import { EditOpDiff } from './DiffCard'
 import { progressText } from './progressText'
 import { agentJobStatusClass, cardSubAgentRow, formatElapsed, stoppableJob } from './subAgents'
-import { prettyInput, unquoteJSON } from './toolInput'
+import { toolInputView, toolOutputText, unquoteJSON } from './toolInput'
+import { useAgentJobsListing } from './useAgentJobs'
 import type { AgentJobs } from './useAgentJobs'
-
-// ToolCardView is what a card renders: a committed call's info or the live
-// shape with its streamed outputs. Live output appends while running, once
-// deltas painted the body, result.output adds nothing.
-interface ToolCardView {
-  id: string
-  name?: string
-  label?: string // header text overriding the tool name ('! cmd' on shell cards)
-  shell?: boolean // a staged user `!`/`!!` run, body open while streaming
-  excluded?: boolean // the `!!` kind: its output never reaches the model
-  input?: unknown
-  outputs?: string[]
-  progress?: ToolProgressView
-  result?: ToolResultView
-  verdict?: string // permit outcome riding the card, e.g. 'auto allowed'
-  closed?: boolean // the turn ended before a result arrived
-}
 
 // Bodies past this many lines collapse behind the header's line count instead
 // of a first-line preview
@@ -49,36 +33,36 @@ const summaryKeys = new Map<string, readonly string[]>([
   ['glob', ['pattern']],
 ])
 
-export function ToolCallCard({
+// memo'd on the applier's identity-preserving call object plus the agents
+// rows, so a streaming sibling's repaint never re-renders a settled card.
+export const ToolCallCard = memo(function ToolCallCard({
   call,
   agents,
-  agentJobs,
   gated = false,
 }: {
-  call: ToolCardView
+  call: ToolCallView
   // Live sub-agent rows (sub-N keys): an agent_poll card renders the one job
   // it waits on until its result lands, every other call renders none.
   agents?: ActivityRow[]
-  // The pull listing behind the job surfaces: per-job status and elapsed
-  // plus the stop control on the poll card's own row. Absent (committed
-  // history, unwired sessions) renders the row text alone.
-  agentJobs?: AgentJobs
   // An open dialog gates this call: the full-file diff rides above the dialog,
   // so the edit preview stands down instead of repeating it fragment-numbered
   gated?: boolean
 }) {
+  // The pull listing behind the job surfaces arrives by context; committed
+  // cards under EntryBlock read undefined and render the row text alone.
+  const agentJobs = useAgentJobsListing()
   const ownJob = cardSubAgentRow(call, agents ?? [])
-  const streamed = (call.outputs ?? []).join('')
+  const streamed = call.outputs.join('')
   // Deltas already painted the body when present, the committed result only
   // fills a card whose stream nobody rendered. A failed card prefers the
   // upstream fault-location notice over its bare output prefix.
   const images = call.result?.images ?? []
   const failedCard = call.result?.isError === true
   const fault = failedCard ? call.result?.fault : undefined
-  let body = streamed !== '' ? streamed : (call.result?.text ?? '')
+  let body = streamed !== '' ? streamed : toolOutputText(call.result)
   if (failedCard && fault !== undefined) body = fault
   const closed = call.closed === true && call.result === undefined
-  const done = call.result !== undefined || closed
+  const done = toolSettled(call)
   // a staged run paints whole while streaming and collapses once done, until
   // the user owns the toggle, other cards stay manual-only
   const streaming = call.shell === true && !done
@@ -89,15 +73,16 @@ export function ToolCallCard({
   // While the model is still composing this call's arguments (before tool.start
   // delivers full input) the header carries its streamed size, matching
   // upstream's TUI activity row. The done frame or the start takes over from here.
-  const compose = !done && call.input === undefined ? progressText(call.progress ?? {}) : ''
+  const compose =
+    !toolSettled(call) && call.input === undefined ? progressText(call.progress ?? {}) : ''
   const label = call.label || call.name || call.progress?.path || call.id
   // a shell card's label already is its command
   const summary = shellCard ? undefined : toolSummary(call.name, call.input)
-  const bodyLines = body === '' ? 0 : splitRows(body).length
   // Only a body nobody watched stream collapses behind a count: a streamed
   // body keeps its live first-line preview, and a fault keeps its head since
-  // it names what went wrong
-  const counted = streamed === '' && !failedCard && bodyLines > longBodyLines
+  // it names what went wrong. The count walks the rows only for that card.
+  const bodyLines = streamed === '' && !failedCard && body !== '' ? splitRows(body).length : 0
+  const counted = bodyLines > longBodyLines
 
   return (
     <div
@@ -158,7 +143,7 @@ export function ToolCallCard({
       {ownJob !== undefined && <SubAgentState rows={[ownJob]} jobs={agentJobs} />}
     </div>
   )
-}
+})
 
 // ToolInputView renders a call's arguments: edit calls as one unnumbered diff
 // per op (nothing on the wire says where an op sat in the file), every other
@@ -177,8 +162,9 @@ function ToolInputView({
 }) {
   // Memoized on the input's identity, which the applier preserves across
   // events, so live streaming never rediffs a settled call per frame.
-  const edit = useMemo(() => (name === 'edit' ? parseEditInput(input) : undefined), [name, input])
-  if (edit !== undefined) {
+  const view = useMemo(() => toolInputView(name, input), [name, input])
+  if (view.kind === 'edit') {
+    const edit = view.edit
     return (
       <div className="edit-input">
         <div className="diff-path mono">
@@ -189,7 +175,7 @@ function ToolInputView({
       </div>
     )
   }
-  return <pre className="mono muted">{prettyInput(input)}</pre>
+  return <pre className="mono muted">{view.text}</pre>
 }
 
 // SubAgentState lists each sub-agent job's own state line, so queued work is
@@ -320,9 +306,4 @@ function toolSummary(name: string | undefined, input: unknown): string | undefin
 function summaryText(value: string): string | undefined {
   const line = oneLine(value)
   return line === '' ? undefined : line
-}
-
-function oneLine(text: string): string {
-  const first = text.trimStart().split('\n')[0]
-  return first.length > 80 ? first.slice(0, 79) + '…' : first
 }

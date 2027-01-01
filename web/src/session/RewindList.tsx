@@ -4,7 +4,12 @@ import type { ReactElement } from 'react'
 import { describeError } from '../api/errors'
 import { sessions as sessionAPI } from '../api/endpoints'
 import type { RewindCandidate } from '../api/types'
-import { absoluteTime, kindClass, kindLabel, relativeTime } from './rewind'
+import { useInFlight } from '../hooks/primitives/useInFlight'
+import { useLatest } from '../hooks/primitives/useLatest'
+import { absoluteTime, relativeTime } from '../lib/format'
+import { kindClass, kindLabel } from './rewind'
+import { useGlobalKey } from '../ui/useGlobalKey'
+import { useToastFn } from '../ui/toastContext'
 
 // RewindList is the one rewind picker body behind both chromes: the desktop
 // dialog's modal and the phone's bottom sheet. Candidates load per mount,
@@ -21,19 +26,18 @@ export function RewindList({
   keyboard = false,
   onClose,
   onPrefill,
-  onToast,
 }: {
   sessionId: string
   keyboard?: boolean
   onClose: () => void
   onPrefill: (text: string) => void
-  onToast: (text: string, level?: 'info' | 'error') => void
 }): ReactElement {
+  const onToast = useToastFn()
   const [candidates, setCandidates] = useState<RewindCandidate[] | null>(null)
   const [loadError, setLoadError] = useState('')
   const [busyId, setBusyId] = useState('')
-  // synchronous pick guard: a repeat lands before busyId commits
-  const pendingRef = useRef(false)
+  // pick guard: a repeat lands before busyId commits
+  const flight = useInFlight()
   const [cursorId, setCursorId] = useState('')
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -65,8 +69,7 @@ export function RewindList({
   const cursor = pickable[cursorIndex]?.id ?? ''
 
   const pick = async (c: RewindCandidate) => {
-    if (pendingRef.current || c.isHead) return
-    pendingRef.current = true
+    if (c.isHead || !flight.enter()) return
     setBusyId(c.id)
     try {
       await sessionAPI.rewind(sessionId, c.id)
@@ -81,46 +84,52 @@ export function RewindList({
     } catch (err) {
       onToast(describeError(err, 'Rewind refused.'), 'error')
     } finally {
-      pendingRef.current = false
+      flight.leave()
       setBusyId('')
     }
   }
 
-  // rebinds per render so the handler always reads the live cursor
-  useEffect(() => {
-    if (!keyboard) return
-    const move = (index: number) => {
-      const id = pickable[Math.max(0, Math.min(index, pickable.length - 1))]?.id ?? ''
-      setCursorId(id)
-      // arrows move DOM focus with the cursor, so Enter and Space activate
-      // through the row's own native behavior
-      if (id !== '') {
-        listRef.current?.querySelector<HTMLElement>(`[data-testid="rewind-${id}"]`)?.focus()
+  // the list's keys read the live cursor through the latest-options mirror,
+  // one window binding for the picker's lifetime
+  const keysRef = useLatest({ pickable, cursorIndex, pick })
+  useGlobalKey({
+    enabled: keyboard,
+    // the picker lives inside its own modal shell, whose layer must not
+    // silence the list's own keys
+    ignoreOverlays: true,
+    ignoreEditable: true,
+    match: (ev) => ['ArrowDown', 'ArrowUp', 'j', 'k', 'Enter'].includes(ev.key),
+    claim: false,
+    onFire: (ev) => {
+      const { pickable: rows, cursorIndex: at, pick: pickRow } = keysRef.current
+      const move = (index: number) => {
+        const id = rows[Math.max(0, Math.min(index, rows.length - 1))]?.id ?? ''
+        setCursorId(id)
+        // arrows move DOM focus with the cursor, so Enter and Space activate
+        // through the row's own native behavior
+        if (id !== '') {
+          listRef.current?.querySelector<HTMLElement>(`[data-testid="rewind-${id}"]`)?.focus()
+        }
       }
-    }
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return
       if (ev.key === 'ArrowDown' || ev.key === 'j') {
         ev.preventDefault()
-        move(cursorIndex + 1)
+        move(at + 1)
       } else if (ev.key === 'ArrowUp' || ev.key === 'k') {
         ev.preventDefault()
-        move(cursorIndex - 1)
+        move(at - 1)
       } else if (ev.key === 'Enter') {
         // a focused control answers its own Enter -- rows natively, the footer
         // button closes -- so one press never rewinds twice
         const owns =
           ev.target instanceof HTMLElement &&
           ['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA'].includes(ev.target.tagName)
-        const row = pickable[cursorIndex]
+        const row = rows[at]
         if (!owns && row !== undefined) {
           ev.preventDefault()
-          void pick(row)
+          void pickRow(row)
         }
       }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    },
   })
 
   // keep the keyboard cursor visible while it moves, like the focus rail

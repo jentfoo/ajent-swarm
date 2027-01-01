@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback } from 'react'
+
+import { useInFlight } from '../hooks/primitives/useInFlight'
+import { useLatest } from '../hooks/primitives/useLatest'
 
 import { describeError } from '../api/errors'
 import { sessions as sessionAPI } from '../api/endpoints'
-import { overlayOpen } from '../ui/overlayStack'
+import { useGlobalKey } from '../ui/useGlobalKey'
+import { useToastFn } from '../ui/toastContext'
 
 export interface UseInterruptStreamOptions {
   sessionId: string
   busy: boolean // a turn is streaming; Escape only acts while one is
-  onToast: (text: string, level?: 'info' | 'error') => void
   // enabled marks the surface the viewer is on: background tile panes and
   // overlays covering the session leave Escape alone
   enabled?: boolean
@@ -22,49 +25,46 @@ export interface UseInterruptStreamOptions {
 export function useInterruptStream({
   sessionId,
   busy,
-  onToast,
   enabled = true,
 }: UseInterruptStreamOptions): { interrupt: () => void; inFlight: boolean } {
-  const [inFlight, setInFlight] = useState(false)
+  const onToast = useToastFn()
+  // the synchronous flag inside drops repeat presses that land before the
+  // state update commits
+  const flight = useInFlight()
   // the key listener binds once, every decision below reads this mirror
-  const ref = useRef({ sessionId, busy, onToast })
-  useEffect(() => {
-    ref.current = { sessionId, busy, onToast }
-  })
-  // synchronous in-flight flag: repeat presses can land before the state
-  // update above commits
-  const pendingRef = useRef(false)
+  const ref = useLatest({ sessionId, busy, onToast, enabled })
 
-  const interrupt = useCallback(() => {
+  // fire posts the interrupt, the flight is already claimed
+  const fire = useCallback(() => {
     const cur = ref.current
-    if (!cur.busy || pendingRef.current) return
-    pendingRef.current = true
-    setInFlight(true)
     void sessionAPI
       .interrupt(cur.sessionId)
       .catch((err: unknown) => {
         cur.onToast(describeError(err, 'Interrupt failed.'), 'error')
       })
       .finally(() => {
-        pendingRef.current = false
-        setInFlight(false)
+        flight.leave()
       })
-  }, [])
+  }, [flight, ref])
 
-  useEffect(() => {
-    if (!enabled) return
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape' || ev.ctrlKey || ev.metaKey || ev.altKey) return
-      if (ev.isComposing || ev.defaultPrevented) return // a claim already made wins
-      if (overlayOpen()) return // the open layer keeps Escape
-      const cur = ref.current
-      if (!cur.busy || pendingRef.current) return
+  const interrupt = useCallback(() => {
+    if (!ref.current.busy || !flight.enter()) return
+    fire()
+  }, [flight, fire, ref])
+
+  useGlobalKey({
+    ignoreEditable: true,
+    enabled,
+    match: (ev) => ev.key === 'Escape' && ref.current.busy,
+    // the flight claims synchronously, before the press: a swallowed repeat
+    // press never reads as claimed
+    claim: false,
+    onFire: (ev) => {
+      if (!flight.enter()) return
       ev.preventDefault() // claims the press: the workspace's Escape stands down
-      interrupt()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [enabled, interrupt])
+      fire()
+    },
+  })
 
-  return { interrupt, inFlight }
+  return { interrupt, inFlight: flight.busy }
 }

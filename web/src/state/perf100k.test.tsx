@@ -98,12 +98,7 @@ describe('applier at 100k entries', () => {
 
     render(
       <div style={{ height: 600, overflow: 'auto' }}>
-        <TranscriptView
-          sessionId={head}
-          state={state}
-          loadOlder={async () => ({ kind: 'dry' })}
-          onThinkingToggle={() => {}}
-        />
+        <TranscriptView state={state} loadOlder={async () => ({ kind: 'dry' })} />
       </div>,
     )
 

@@ -7,7 +7,7 @@ import { DraftSurfaces } from '../DraftSurfaces'
 import { stubPhoneLayout } from '../test/matchMedia'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
-import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
+import { WorkspaceProvider, useDrafts } from '../providers/workspace'
 import type { SessionStatus } from '../api/types'
 
 // The sheet is the phone chrome over the shared group body: one draft state
@@ -76,7 +76,7 @@ describe('GroupSheet', () => {
   // DraftProbe publishes the workspace setter so a test opens the sheet like
   // every mobile entry point does.
   function DraftProbe({ sessionId }: { sessionId: string }) {
-    const { setGroupDraft } = useWorkspace()
+    const { setGroupDraft } = useDrafts()
     return <button data-testid="open-draft" onClick={() => setGroupDraft({ sessionId })} />
   }
 

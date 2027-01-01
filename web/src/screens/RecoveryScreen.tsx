@@ -6,12 +6,13 @@ import { fleet } from '../api/endpoints'
 import type { RecoveryEntry, RecoveryReply } from '../api/types'
 import { useArmedConfirm } from '../hooks/useArmedConfirm'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
-import { useMediaQuery, mobileLayout } from '../hooks/useMediaQuery'
+import { useMediaQuery, mobileLayout } from '../ui/useMediaQuery'
 import { useNow } from '../hooks/useNow'
+import { useLatestRequest } from '../hooks/primitives/useLatestRequest'
 import { usePoll } from '../hooks/usePoll'
 import { useAuth } from '../providers/auth'
-import { displayName, tildePath } from '../session/names'
-import { relativeTime } from '../session/rewind'
+import { displayName, tildePath } from '../lib/format'
+import { relativeTime } from '../lib/format'
 import { groupSwatchStyle } from '../ui/groups'
 import {
   buildRecoveryTree,
@@ -21,7 +22,7 @@ import {
   toggleRecoverySelection,
   type RecoveryNode,
   type RecoveryTree,
-} from '../workspace/recoveryTree'
+} from '../state/recoveryTree'
 
 // pollMs is the progress cadence while a resume runs.
 const pollMs = 1000
@@ -45,19 +46,18 @@ export default function RecoveryScreen(): ReactElement {
   const [busy, setBusy] = useState(false)
   const settled = reply?.state === 'resumed' || reply?.state === 'skipped'
 
-  // Replies commit in request order: polls take the next seq and drop when
-  // superseded, an action bumps the seq and holds polls off until its reply
-  // lands, so a delayed read never repaints a stale record.
-  const pollSeq = useRef(0)
+  // Replies commit in request order: each read retires its predecessor and an
+  // action invalidates the slot and holds polls off until its reply lands, so
+  // a delayed read never repaints a stale record.
   const actionInFlight = useRef(false)
+  const latest = useLatestRequest()
 
   const load = useCallback(async () => {
     // settled waits for Continue, an action in flight owns the record
     if (settled || actionInFlight.current) return
-    const seq = ++pollSeq.current
     try {
-      const next = await fleet.recovery()
-      if (seq !== pollSeq.current) return // a newer request superseded this reply
+      const next = await latest.run(() => fleet.recovery())
+      if (next === null) return // a newer request superseded this reply
       setReply(next)
       setError('')
       if (!selectionSeeded) {
@@ -65,10 +65,9 @@ export default function RecoveryScreen(): ReactElement {
         setSelectionSeeded(true)
       }
     } catch (err) {
-      if (seq !== pollSeq.current) return
       setError(describeError(err, 'Reading the recovery record failed.'))
     }
-  }, [selectionSeeded, settled])
+  }, [latest, selectionSeeded, settled])
   usePoll(() => void load(), pollMs)
 
   const tree = useMemo<RecoveryTree | null>(
@@ -87,7 +86,7 @@ export default function RecoveryScreen(): ReactElement {
   // commits unconditionally.
   const runAction = async (post: () => Promise<RecoveryReply>, failText: string) => {
     actionInFlight.current = true
-    pollSeq.current++
+    latest.invalidate()
     setBusy(true)
     setError('')
     try {

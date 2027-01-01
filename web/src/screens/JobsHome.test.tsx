@@ -233,7 +233,7 @@ describe('JobsHome', () => {
 
     const title = screen.getByRole('heading', { level: 1, name: 'Scheduled jobs' })
     expect(title).toHaveClass('page-title')
-    // theme.css owns the scale; the old body-size inline reset is gone
+    // the stylesheet owns the scale; the old body-size inline reset is gone
     expect(title).not.toHaveAttribute('style')
   })
 

@@ -12,18 +12,16 @@ export function RewindSheet({
   open,
   onClose,
   onPrefill,
-  onToast,
 }: {
   sessionId: string
   open: boolean
   onClose: () => void
   onPrefill: (text: string) => void
-  onToast: (text: string, level?: 'info' | 'error') => void
 }): ReactElement | null {
   if (!open) return null
   return (
     <BottomSheet open onClose={onClose} label="Rewind">
-      <RewindList sessionId={sessionId} onClose={onClose} onPrefill={onPrefill} onToast={onToast} />
+      <RewindList sessionId={sessionId} onClose={onClose} onPrefill={onPrefill} />
     </BottomSheet>
   )
 }

@@ -1,52 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { MouseEvent } from 'react'
 import { useSearchParams } from 'react-router'
 
 import { useSwarm } from '../providers/swarm'
-import { useAuth } from '../providers/auth'
-import { useWorkspace } from '../providers/workspace'
-import { useNow } from '../hooks/useNow'
+import { useAttention } from '../providers/workspace'
+import { useLayoutProfile } from '../state/layoutProfile'
 import { useListSelection } from '../hooks/useListSelection'
-import SessionView from '../screens/SessionView'
-import { RenameControl } from '../session/RenameControl'
-import { tildePath } from '../session/names'
-import { relativeTime } from '../session/rewind'
-import { useSessionNamer } from '../session/useSessionLabel'
-import { sessionDrag, useSessionDrag } from '../ui/dndContext'
-import { overlayOpen } from '../ui/overlayStack'
-import { CheckIcon } from '../ui/icons'
-import { GroupDot } from '../ui/GroupDot'
-import { groupColorStyle, groupMemberCounts, inGroup } from '../ui/groups'
+import { useRovingCursor } from '../hooks/useRovingCursor'
+import SessionView from '../session/SessionView'
+import { useSessionNamer } from '../hooks/useSessionLabel'
+import { useGroupDropTarget, useSessionDrag } from '../ui/dndContext'
+import { groupMemberCounts, inGroup } from '../ui/groups'
 import type { GroupFilter } from '../ui/groups'
-import { Toasts } from '../hooks/Toasts'
+import { Toasts } from '../ui/Toasts'
 import { useGroupWrites } from '../hooks/useGroupWrites'
 import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMenu'
 import { AutoGroupToggle } from '../ui/AutoGroupToggle'
 import { useWorkspaceKeys } from './keys'
 import { ShortcutOverlay } from './ShortcutOverlay'
 import { GroupFilterBar } from './GroupFilterBar'
-import { StatusBadge } from '../session/StatusBadge'
-import { OneshotBadge } from '../session/OneshotBadge'
+import { RailRow } from './RailRow'
 import {
   attentionSectionTitles,
-  chainNoticeOf,
   instanceKey,
-  isActionable,
+  keysToSessionIds,
+  liveGroupFilter,
   groupPositions,
-  sessionBadgeOf,
-} from './attention'
-import type { AttentionItem, GroupStackPos } from './attention'
-
-// innerControl reports whether a press landed on one of the row's own controls,
-// which keep their native gesture under every modifier
-function innerControl(ev: MouseEvent): boolean {
-  const el = ev.target as Element | null
-  // a portal (the rename editor) bubbles through the React tree but not the
-  // DOM, so its presses never count as row-body gestures
-  if (el === null || !ev.currentTarget.contains(el)) return true
-  const control = el.closest('a, button, input, select, textarea, label, [role="button"]')
-  return control !== null && control !== ev.currentTarget
-}
+  splitPinned,
+} from '../state/attention'
+import type { AttentionItem } from '../state/attention'
 
 // FocusedWorkspace answers "what needs me right now": a ranked rail split
 // in three queues (states wanting a human answer above, idle agents
@@ -63,17 +44,9 @@ function innerControl(ev: MouseEvent): boolean {
 // store, so swapping rows is instant.
 export default function FocusedWorkspace() {
   const { sessions, sessionsLoaded } = useSwarm()
-  const auth = useAuth()
-  const {
-    needs,
-    waiting,
-    working,
-    acknowledgeItem,
-    profile,
-    selectFocusedSession,
-    pinnedSessionIds,
-    setGroupDraft,
-  } = useWorkspace()
+  const { needs, waiting, working, acknowledgeItem } = useAttention()
+  const { profile, selectFocusedSession } = useLayoutProfile()
+  const pinnedSessionIds = profile.focused.pinnedSessionIds
   const { dragging } = useSessionDrag()
 
   const [searchParams, setSearchParams] = useSearchParams()
@@ -96,13 +69,7 @@ export default function FocusedWorkspace() {
   // a filter whose last row left reads as no filter, so the rail never holds
   // an empty view over nothing. It narrows every queue alike before the pinned
   // split, so a filtered rail keeps its sections and pin order
-  const filter = useMemo(
-    () =>
-      groupFilter !== null && roster.some((item) => inGroup(item, groupFilter))
-        ? groupFilter
-        : null,
-    [roster, groupFilter],
-  )
+  const filter = useMemo(() => liveGroupFilter(roster, groupFilter), [roster, groupFilter])
   const queues = useMemo(() => {
     if (filter === null) return { needs, waiting, working }
     const keep = (list: AttentionItem[]) => list.filter((item) => inGroup(item, filter))
@@ -110,22 +77,24 @@ export default function FocusedWorkspace() {
   }, [needs, waiting, working, filter])
 
   // Pinned sessions lead the rail in pin order whatever their live state;
-  // the queues below keep only the unpinned rest.
-  const pinnedRows = useMemo(() => {
-    const live = [...queues.needs, ...queues.waiting, ...queues.working].filter((item) =>
-      pinnedSessionIds.includes(item.sessionId),
-    )
-    return live.sort(
-      (a, b) => pinnedSessionIds.indexOf(a.sessionId) - pinnedSessionIds.indexOf(b.sessionId),
-    )
-  }, [queues, pinnedSessionIds])
-  const unpinned = useMemo(() => {
-    const keep = (rows: AttentionItem[]) =>
-      rows.filter((item) => !pinnedSessionIds.includes(item.sessionId))
+  // the queues below keep only the unpinned rest. Twin rows follow their
+  // session id, so both leave their queue and both come back in pin order.
+  const { pinnedRows, unpinned } = useMemo(() => {
+    const splits = [
+      splitPinned(queues.needs, pinnedSessionIds),
+      splitPinned(queues.waiting, pinnedSessionIds),
+      splitPinned(queues.working, pinnedSessionIds),
+    ]
+    const pinned = splits
+      .flatMap((s) => s.pinned)
+      .sort((a, b) => pinnedSessionIds.indexOf(a.sessionId) - pinnedSessionIds.indexOf(b.sessionId))
     return {
-      needs: keep(queues.needs),
-      waiting: keep(queues.waiting),
-      working: keep(queues.working),
+      pinnedRows: pinned,
+      unpinned: {
+        needs: splits[0]!.rest,
+        waiting: splits[1]!.rest,
+        working: splits[2]!.rest,
+      },
     }
   }, [queues, pinnedSessionIds])
   const nameFor = useSessionNamer()
@@ -151,45 +120,37 @@ export default function FocusedWorkspace() {
   const selection = useListSelection(rowKeys, rosterKeys, { dismissSelector: '[data-session-id]' })
   // the selection's session ids, twins collapsed: a context menu opened over
   // a picked row acts on every picked session, filtered-out rows included
-  const selectedSessionIds = useMemo(() => {
-    const idsOf = new Map(
-      roster.map((item) => [instanceKey(item.sessionId, item.pid), item.sessionId]),
-    )
-    return [
-      ...new Set(
-        selection.selectedKeys
-          .map((key) => idsOf.get(key))
-          .filter((id): id is string => id !== undefined),
-      ),
-    ]
-  }, [roster, selection.selectedKeys])
+  const selectedSessionIds = useMemo(
+    () => keysToSessionIds(selection.selectedKeys, roster),
+    [roster, selection.selectedKeys],
+  )
   // the keyboard cursor names one exact instance: twin rows share a session
   // id, so the pid keeps j/k advancing through them one row at a time. While
   // it has not moved it rests on the selected session's row, so a reload
   // re-lands it on the viewed session once the roster commits.
-  const [cursorKey, setCursorKey] = useState<string | null>(null)
-  const activeKey =
-    cursorKey ?? rowKeys[rows.findIndex((item) => item.sessionId === selected)] ?? null
-  // the cursor outline is a keyboard affordance: a pointer click moves the
-  // cursor without leaving an accent outline that reads like a selection
-  const [cursorByKeyboard, setCursorByKeyboard] = useState(true)
-
-  // The cursor follows reality through the rows: a row no longer listed
-  // (acked, exited) snaps the cursor to the first one, and the selected
-  // session stays selected -- the open view never navigates or clears.
-  const cursorIndex = activeKey === null ? 0 : Math.max(0, rowKeys.indexOf(activeKey))
-  const cursor = rowKeys[cursorIndex] ?? null
+  const selectedKey = rowKeys[rows.findIndex((item) => item.sessionId === selected)] ?? null
+  const cursorState = useRovingCursor(rowKeys, selectedKey)
+  const { cursorIndex, cursor, byKeyboard: cursorByKeyboard, aim, move, markKeyboard } = cursorState
 
   const railRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLDivElement>(null)
   const [showShortcuts, setShowShortcuts] = useState(false)
-  const [groupOver, setGroupOver] = useState<string | null>(null)
   // the open view takes a foreign drop like a rail row: the viewed session is
   // the anchor, so grouping never needs a second stop in the rail
-  const [mainOver, setMainOver] = useState(false)
   const mainDroppable = dragging !== null && selected !== undefined && dragging.lead !== selected
+  const {
+    over: mainOver,
+    dragOverProps: mainDragOverProps,
+    dragLeaveProps: mainDragLeaveProps,
+    dropProps: mainDropProps,
+    reset: resetMainOver,
+  } = useGroupDropTarget(selected, {
+    enabled: mainDroppable,
+    // the viewed session anchors; a carried selection moves whole into its
+    // group, every named session leaving its former group behind
+    onDropped: (anchor, ids) => groupWrite(anchor, [...ids]),
+  })
   const { menu, openSessionMenu, closeSessionMenu } = useSessionMenu()
-  const now = useNow(15_000)
   // grouping writes report through their own stack
   const { group: groupWrite, toasts } = useGroupWrites()
 
@@ -245,8 +206,7 @@ export default function FocusedWorkspace() {
   const open = useCallback(
     (item: AttentionItem, keyboard = false) => {
       selectFocusedSession(item.sessionId)
-      setCursorKey(instanceKey(item.sessionId, item.pid))
-      setCursorByKeyboard(keyboard)
+      aim(instanceKey(item.sessionId, item.pid), keyboard)
       if (!keyboard) {
         pendingFocusRef.current = null // pointer selection never moves focus
         return
@@ -256,18 +216,12 @@ export default function FocusedWorkspace() {
       // above owns each attempt
       setHandoffTick((t) => t + 1)
     },
-    [selectFocusedSession],
+    [selectFocusedSession, aim],
   )
 
   useWorkspaceKeys({
-    onNext: () => {
-      setCursorByKeyboard(true)
-      setCursorKey(rowKeys[Math.min(cursorIndex + 1, rows.length - 1)] ?? null)
-    },
-    onPrevious: () => {
-      setCursorByKeyboard(true)
-      setCursorKey(rowKeys[Math.max(cursorIndex - 1, 0)] ?? null)
-    },
+    onNext: () => move(Math.min(cursorIndex + 1, rows.length - 1)),
+    onPrevious: () => move(Math.max(cursorIndex - 1, 0)),
     // the workspace Enter is keyboard activation: it hands focus over too
     onOpen: () => {
       const item = rows[cursorIndex]
@@ -276,13 +230,12 @@ export default function FocusedWorkspace() {
       open(item, true)
     },
     onReview: () => {
-      setCursorByKeyboard(true)
+      markKeyboard()
       const item = rows[cursorIndex]
       if (item) acknowledgeItem(item)
     },
     onDigit: (position) => {
-      setCursorByKeyboard(true)
-      setCursorKey(rowKeys[position - 1] ?? cursor)
+      cursorState.aim(rowKeys[position - 1] ?? cursor, true)
     },
     // Escape reaches here only when the viewed session claimed nothing: an
     // interrupt wins first, otherwise the rail row takes the caret
@@ -316,169 +269,6 @@ export default function FocusedWorkspace() {
       { id: 'working', title: attentionSectionTitles.working, rows: unpinned.working },
     ] as const
   ).filter((section) => section.rows.length > 0)
-
-  const renderRow = (item: AttentionItem, pos: GroupStackPos | undefined) => {
-    const key = instanceKey(item.sessionId, item.pid)
-    // the cursor rides the instance key, so twin rows never share one outline
-    const isCursor = key === cursor
-    const isSelected = item.sessionId === selected
-    const picked = selection.isSelected(key)
-    // the stored swarm title leads, its workspace path sits below in small
-    // muted text so long titles keep the whole line
-    const row = sessions.find((s) => s.sessionId === item.sessionId)
-    const label = nameFor(item.sessionId)
-    // a drag never marks its own row as the target: self-drops cannot happen
-    const droppable = dragging !== null && dragging.lead !== item.sessionId
-    return (
-      <div
-        key={`${item.sessionId}:${item.pid}`}
-        role="button"
-        tabIndex={0}
-        className={`rail-row kind-${item.kind} ${isSelected ? 'selected' : ''} ${
-          picked ? 'picked' : ''
-        } ${item.groupId !== undefined ? 'grouped' : ''} ${
-          groupOver === item.sessionId ? 'group-target' : ''
-        }`}
-        aria-pressed={picked}
-        style={groupColorStyle(item.groupId, item.groupColor)}
-        data-group-pos={pos}
-        data-cursor={isCursor || undefined}
-        data-cursor-keyboard={isCursor && cursorByKeyboard ? true : undefined}
-        data-session-id={item.sessionId}
-        draggable
-        onDragStart={(ev) => {
-          // inner controls own their gestures: a rename or check-off press
-          // never starts a row drag
-          if (ev.target !== ev.currentTarget) return
-          ev.dataTransfer.setData('text/plain', item.sessionId) // Firefox drags need data
-          ev.dataTransfer.effectAllowed = 'link'
-          // a grab on a picked row carries the whole selection with it
-          sessionDrag.begin(item.sessionId, picked ? selectedSessionIds : undefined)
-        }}
-        onDragEnd={() => {
-          setGroupOver(null)
-          setMainOver(false)
-          sessionDrag.end()
-        }}
-        onDragOver={(ev) => {
-          // rail drops only group, they never reorder, so every foreign row
-          // highlights as a target while a drag flies
-          if (!droppable) return
-          ev.preventDefault()
-          ev.dataTransfer.dropEffect = 'link'
-          setGroupOver(item.sessionId)
-        }}
-        onDragLeave={(ev) => {
-          // leaving for a child control is not leaving the row, the highlight
-          // holds while the pointer crosses inner buttons
-          if (ev.currentTarget.contains(ev.relatedTarget as Node)) return
-          if (groupOver === item.sessionId) setGroupOver(null)
-        }}
-        onDrop={(ev) => {
-          if (!droppable || dragging === null) return
-          ev.preventDefault()
-          // the dropped-on row anchors; a carried selection moves whole into
-          // its group, every named session leaving its former group behind.
-          // The anchor itself is already there as the path's session
-          groupWrite(
-            item.sessionId,
-            dragging.ids.filter((id) => id !== item.sessionId),
-          )
-          setGroupOver(null)
-          sessionDrag.end()
-        }}
-        onMouseDown={(ev) => {
-          // a modifier press never text-selects the row; inner controls keep
-          // their own gesture
-          if ((ev.shiftKey || ev.ctrlKey || ev.metaKey) && !innerControl(ev)) ev.preventDefault()
-        }}
-        onClick={(ev) => {
-          if (!ev.currentTarget.contains(ev.target as Node)) return
-          // shift ranges from the anchor, ctrl/cmd toggles the row alone; a
-          // plain click picks the row alone and opens the session, so the
-          // next shift or ctrl gesture starts from it
-          if (selection.modifierClick(key, ev)) {
-            ev.preventDefault()
-            return
-          }
-          selection.pick(key)
-          open(item)
-        }}
-        onContextMenu={(ev) => {
-          if (!ev.currentTarget.contains(ev.target as Node)) return
-          // a press on an unpicked row makes it the whole selection, so the
-          // menu speaks for that row alone; a picked row keeps every pick
-          const ids = picked ? selectedSessionIds : [item.sessionId]
-          if (!picked) selection.pick(key)
-          openSessionMenu(ev, item.sessionId, ids)
-        }}
-        onKeyDown={(ev) => {
-          // a tabbable row activates itself like the native button it imitates
-          // preventDefault stands the global Enter binding down, inner controls
-          // keep their own activation; keyboard activation hands focus over.
-          // Rows are page content: an open overlay layer owns the keys, the
-          // same stand-down the global bindings take
-          if (overlayOpen()) return
-          if (ev.target !== ev.currentTarget) return
-          if (ev.key !== 'Enter' && ev.key !== ' ') return
-          ev.preventDefault()
-          selection.pick(key)
-          open(item, true)
-        }}
-      >
-        <span className="rail-top">
-          {item.groupId !== undefined && (
-            <GroupDot
-              name={item.groupName}
-              members={groupCounts.get(item.groupId) ?? 1}
-              onOpen={() => setGroupDraft({ sessionId: item.sessionId })}
-            />
-          )}
-          <span className="rail-name">{label}</span>
-          <RenameControl sessionId={item.sessionId} label={label} />
-          <span className="rail-meta">
-            {/* the shared badge derivation: a chained wait outranks plain
-                waiting, so queued follow-up sessions never read as idle */}
-            <StatusBadge status={sessionBadgeOf(item.running, item)} />
-            {/* the glyph alone fits the rail row */}
-            {item.oneshot === true && <OneshotBadge compact />}
-            {/* since=0 is a row without a wait stamp */}
-            {item.since > 0 && (
-              <span className="muted rail-wait">
-                {relativeTime(item.since, now, { bare: true })}
-              </span>
-            )}
-          </span>
-        </span>
-        {row?.workspace && (
-          <span className="rail-path muted" title={row.workspace}>
-            {tildePath(row.workspace, auth.home)}
-          </span>
-        )}
-        {/* the check-off mirrors mobile's switcher: one shared ack path,
-            settled on every device */}
-        <span className="rail-bottom">
-          <span className="rail-reason">
-            {(chainNoticeOf(item, nameFor) ?? item.reason) ||
-              (item.kind === 'working' ? 'working…' : '')}
-          </span>
-          {isActionable(item.kind) && (
-            <button
-              type="button"
-              className="rail-check icon-btn"
-              aria-label={`Mark ${label} reviewed`}
-              onClick={(ev) => {
-                ev.stopPropagation()
-                acknowledgeItem(item)
-              }}
-            >
-              <CheckIcon />
-            </button>
-          )}
-        </span>
-      </div>
-    )
-  }
 
   return (
     <div className="workspace focused-workspace">
@@ -518,9 +308,32 @@ export default function FocusedWorkspace() {
                   <div className="rail-section-title">
                     {section.title} <span className="muted">({section.rows.length})</span>
                   </div>
-                  {section.rows.map((item) =>
-                    renderRow(item, positions.get(instanceKey(item.sessionId, item.pid))),
-                  )}
+                  {section.rows.map((item) => {
+                    const key = instanceKey(item.sessionId, item.pid)
+                    const picked = selection.isSelected(key)
+                    return (
+                      <RailRow
+                        key={key}
+                        item={item}
+                        row={sessions.find((s) => s.sessionId === item.sessionId)}
+                        label={nameFor(item.sessionId)}
+                        isCursor={key === cursor}
+                        cursorByKeyboard={cursorByKeyboard}
+                        isSelected={item.sessionId === selected}
+                        picked={picked}
+                        pos={positions.get(key)}
+                        groupCounts={groupCounts}
+                        droppable={dragging !== null && dragging.lead !== item.sessionId}
+                        bulkIds={picked ? selectedSessionIds : undefined}
+                        onOpen={open}
+                        onPick={selection.pick}
+                        onModifierClick={selection.modifierClick}
+                        onOpenMenu={openSessionMenu}
+                        onGroup={groupWrite}
+                        onDragEnd={resetMainOver}
+                      />
+                    )
+                  })}
                 </div>
               )
             })
@@ -544,27 +357,9 @@ export default function FocusedWorkspace() {
       <div
         className={`workspace-main ${mainOver ? 'group-target' : ''}`}
         ref={mainRef}
-        onDragOver={(ev) => {
-          if (!mainDroppable) return
-          ev.preventDefault()
-          ev.dataTransfer.dropEffect = 'link'
-          setMainOver(true)
-        }}
-        onDragLeave={(ev) => {
-          if (mainOver && !ev.currentTarget.contains(ev.relatedTarget as Node)) setMainOver(false)
-        }}
-        onDrop={(ev) => {
-          if (!mainDroppable || dragging === null || selected === undefined) return
-          ev.preventDefault()
-          // the viewed session anchors; a carried selection moves whole into
-          // its group, every named session leaving its former group behind
-          groupWrite(
-            selected,
-            dragging.ids.filter((id) => id !== selected),
-          )
-          setMainOver(false)
-          sessionDrag.end()
-        }}
+        {...mainDragOverProps}
+        {...mainDragLeaveProps}
+        {...mainDropProps}
       >
         {selected ? (
           <SessionView sessionId={selected} />

@@ -1,9 +1,10 @@
+import { toolWaiting } from '../state/eventApplier'
 import type { LiveTurn } from '../state/eventApplier'
 
 // BarrierHold is the live stream's split while a dialog holds the turn: the
 // cards that paint, how many calls wait behind the answer, and the id of the
 // call the open dialog gates (undefined when nothing is gated).
-export interface BarrierHold {
+interface BarrierHold {
   shown: LiveTurn['tools']
   held: number
   gatedId?: string
@@ -22,7 +23,7 @@ export function barrierHold(tools: LiveTurn['tools'], dialogOpen: boolean): Barr
   for (let i = 0; i < tools.length; i++) {
     const t = tools[i]
     if (t.shell === true) continue
-    if (t.result === undefined && t.closed !== true) {
+    if (toolWaiting(t)) {
       cut = i
       break
     }

@@ -6,6 +6,7 @@ import { auth, fleet } from '../api/endpoints'
 import { childEnded } from '../api/types'
 import type { AttentionRow, SessionStatus } from '../api/types'
 import { usePoll } from '../hooks/usePoll'
+import { readStoredText, writeStoredText } from '../lib/storage'
 import { SessionStore } from '../stream/sessionStore'
 import { SwarmStream } from '../stream/swarmStream'
 import type { SocketState } from '../stream/swarmStream'
@@ -49,18 +50,41 @@ const SwarmContext = createContext<SwarmContextValue | null>(null)
 
 // Poll refresher with a staleness guard: overlapping replies can resolve out
 // of order, so only the newest one commits and a superseded latecomer drops.
-function useNewestPoll<T>(load: () => Promise<T[]>, commit: (rows: T[]) => void) {
+// A `same` predicate keeps the previous array identity when the fresh rows are
+// equal, so cadence ticks that changed nothing never re-render the tree.
+function useNewestPoll<T>(
+  load: () => Promise<T[]>,
+  commit: (rows: T[]) => void,
+  same?: (prev: T[], rows: T[]) => boolean,
+) {
   const pollSeq = useRef(0)
+  const prevRef = useRef<T[] | null>(null)
   return useCallback(async () => {
     const seq = ++pollSeq.current
     try {
       const rows = await load()
       if (seq !== pollSeq.current) return // a newer poll superseded this reply
+      if (same !== undefined && prevRef.current !== null && same(prevRef.current, rows)) return
+      prevRef.current = rows
       commit(rows)
     } catch {
       // Poll failures surface through the connection banner and next tick.
     }
-  }, [load, commit])
+  }, [load, commit, same])
+}
+
+// sameRows compares two wire listings shallowly, row by row and key by key:
+// the polls' rows are flat objects, so Object.is over each own key decides.
+function sameRows<T extends object>(prev: readonly T[], rows: readonly T[]): boolean {
+  if (prev.length !== rows.length) return false
+  return rows.every((row, i) => {
+    const old = prev[i]
+    if (old === undefined) return false
+    const oldKeys = Object.keys(old)
+    const keys = Object.keys(row)
+    if (oldKeys.length !== keys.length) return false
+    return keys.every((k) => Object.is(old[k as keyof T], row[k as keyof T]))
+  })
 }
 
 // SwarmProvider owns app-wide state: the one multiplexed stream connection
@@ -119,8 +143,10 @@ export function SwarmProvider({ children }: { children: ReactNode }) {
     setSessions(rows)
     setSessionsLoaded(true)
   }, [])
-  const refreshSessions = useNewestPoll(fleet.sessions, onSessions)
-  const refreshAttention = useNewestPoll(fleet.attention, setAttention)
+  // an unchanged listing keeps its array identity, so useSwarm() consumers
+  // skip the re-render (see sameRows)
+  const refreshSessions = useNewestPoll(fleet.sessions, onSessions, sameRows)
+  const refreshAttention = useNewestPoll(fleet.attention, setAttention, sameRows)
 
   usePoll(() => void refreshSessions(), pollSessionsMs, pollBackgroundMs)
   // The digest keeps a slow background cadence so hidden tabs still raise
@@ -160,14 +186,11 @@ export function SwarmProvider({ children }: { children: ReactNode }) {
 
   // theme degrades to the preferred scheme when storage is unreadable. The
   // key predates the versioned naming and stays unversioned: index.html's
-  // pre-paint script reads it too, a rename must change both.
+  // pre-paint script reads it too, a rename must change both. The raw string
+  // helpers keep the value unquoted for that script.
   const [theme, setThemeState] = useState<Theme>(() => {
-    try {
-      const raw = localStorage.getItem('swarm.theme')
-      if (raw === 'dark' || raw === 'light') return raw
-    } catch {
-      // Storage may be unavailable, the default applies.
-    }
+    const stored = readStoredText('swarm.theme')
+    if (stored === 'dark' || stored === 'light') return stored
     return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
   })
 
@@ -175,11 +198,7 @@ export function SwarmProvider({ children }: { children: ReactNode }) {
   // effect owns runtime changes, persistence and installed-chrome color.
   useEffect(() => {
     document.documentElement.dataset.theme = theme
-    try {
-      localStorage.setItem('swarm.theme', theme)
-    } catch {
-      // Persisting preferences is best effort.
-    }
+    writeStoredText('swarm.theme', theme) // persisting preferences is best effort
     // installed web app chrome follows the in-app setting, not just prefers-
     // color-scheme, so add-to-home-screen keeps one consistent surface
     const meta = document.querySelector('meta[data-theme-color]')

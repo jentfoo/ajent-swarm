@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactElement, ReactNode } from 'react'
 
+import { useLatest } from '../hooks/primitives/useLatest'
 import type { DialogOutcome } from '../state/eventApplier'
 import { useSubmitPress } from './submitPress'
 
@@ -22,14 +23,11 @@ export function ResolvedChip({
   onDismiss: (dialogId: number) => void
   inlineDetail?: boolean
 }): ReactElement {
-  const dismissRef = useRef(onDismiss)
-  useEffect(() => {
-    dismissRef.current = onDismiss
-  }, [onDismiss])
+  const dismissRef = useLatest(onDismiss)
   useEffect(() => {
     const timer = setTimeout(() => dismissRef.current(outcome.id), outcomeChipTtlMs)
     return () => clearTimeout(timer)
-  }, [outcome.id])
+  }, [outcome.id, dismissRef])
 
   // precedence: cancelled, multi-pick, single pick, plain answer, close
   let detail = 'closed'
@@ -52,6 +50,85 @@ export function ResolvedChip({
   )
 }
 
+// AnswerForm is the one free-text answer body behind every text surface: the
+// input (masked for secrets), the optional show toggle, the chat toggle when
+// the dialog offers one, and the send button. onSend reports whether the
+// resolve landed: false keeps the typed text for another try, true clears it
+// only if typing has not reshaped it meanwhile, void answers (secrets) clear
+// at once. autoFocus stays opt-in so only a chrome whose focus policy allows
+// the caret passes it.
+export function AnswerForm({
+  masked = false,
+  showToggle = false,
+  chat = false,
+  autoFocus = false,
+  busy,
+  trim = false,
+  ariaLabel = 'Dialog answer',
+  onSend,
+}: {
+  masked?: boolean
+  showToggle?: boolean
+  chat?: boolean
+  autoFocus?: boolean
+  busy: boolean
+  trim?: boolean
+  ariaLabel?: string
+  onSend: (text: string) => void | boolean | Promise<boolean>
+}): ReactElement {
+  const [text, setText] = useState('')
+  const [asChat, setAsChat] = useState(false)
+  const [show, setShow] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const empty = trim ? text.trim() === '' : text === ''
+  const press = useSubmitPress(inputRef, empty, busy)
+  const submit = async (ev: FormEvent) => {
+    ev.preventDefault()
+    // the disabled button blocks clicks, Enter still submits while busy
+    if (busy || empty) return
+    const sent = text
+    const landed = await onSend(sent)
+    setText((cur) => {
+      if (landed === false) return cur // a refusal keeps its draft
+      if (landed === true && cur !== sent) return cur // typing reshaped it
+      return ''
+    })
+  }
+  return (
+    <form onSubmit={submit} className="dialog-text">
+      <div className={showToggle ? 'secret-row' : undefined}>
+        <input
+          ref={inputRef}
+          type={masked && !show ? 'password' : 'text'}
+          value={text}
+          autoFocus={autoFocus}
+          aria-label={ariaLabel}
+          onChange={(ev) => setText(ev.target.value)}
+        />
+        {showToggle && (
+          <button type="button" onClick={() => setShow(!show)} aria-pressed={show}>
+            {show ? 'Hide' : 'Show'}
+          </button>
+        )}
+      </div>
+      {chat && (
+        <label className="chat-toggle">
+          <input type="checkbox" checked={asChat} onChange={(ev) => setAsChat(ev.target.checked)} />
+          reply in my own words
+        </label>
+      )}
+      <button
+        type="submit"
+        className={press.className()}
+        disabled={press.disabled}
+        {...press.handlers}
+      >
+        Answer{chat && asChat ? ' (chat)' : ''}
+      </button>
+    </form>
+  )
+}
+
 // TextAnswer is the free-text answer body: the input, the chat toggle when the
 // dialog offers one, and the send button. onSend reports whether the resolve
 // landed: a refusal keeps the typed text for another try, secrets never retain
@@ -68,46 +145,7 @@ export function TextAnswer({
   autoFocus?: boolean
   onSend: (text: string) => Promise<boolean>
 }): ReactElement {
-  const [text, setText] = useState('')
-  const [asChat, setAsChat] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
-  const empty = text.trim() === ''
-  const press = useSubmitPress(inputRef, empty, busy)
-  const submit = async (ev: FormEvent) => {
-    ev.preventDefault()
-    // the disabled button blocks clicks, Enter still submits while busy
-    if (busy || empty) return
-    const sent = text
-    // a refusal keeps its draft for another try; a landed answer clears only
-    // if typing has not reshaped it meanwhile
-    const landed = await onSend(sent).catch(() => false)
-    setText((cur) => (landed && cur === sent ? '' : cur))
-  }
-  return (
-    <form onSubmit={submit} className="dialog-text">
-      <input
-        ref={inputRef}
-        value={text}
-        autoFocus={autoFocus}
-        aria-label="Dialog answer"
-        onChange={(ev) => setText(ev.target.value)}
-      />
-      {chat && (
-        <label className="chat-toggle">
-          <input type="checkbox" checked={asChat} onChange={(ev) => setAsChat(ev.target.checked)} />
-          reply in my own words
-        </label>
-      )}
-      <button
-        type="submit"
-        className={press.keyboardDismiss ? 'keyboard-dismiss' : undefined}
-        disabled={press.disabled}
-        {...press.handlers}
-      >
-        Answer{chat && asChat ? ' (chat)' : ''}
-      </button>
-    </form>
-  )
+  return <AnswerForm busy={busy} chat={chat} autoFocus={autoFocus} trim onSend={onSend} />
 }
 
 // useMultiPick owns one multi dialog's checked set, so both chromes share the

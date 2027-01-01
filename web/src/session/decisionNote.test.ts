@@ -1,7 +1,17 @@
-import { describe, expect, it } from 'vitest'
+import { renderHook, act } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
-import { isPermitDialog, permitChoices, pickPermitOption, reasonAskDeny } from './decisionNote'
+import {
+  isPermitDialog,
+  permitChoices,
+  pickPermitOption,
+  usePermitNoteAutoAnswer,
+} from './decisionNote'
 import type { InteractionPending } from '../api/types'
+
+vi.mock('../api/endpoints', () => ({
+  sessions: { resolve: vi.fn(async () => ({})) },
+}))
 
 // Matching keys on the barrier's rendered labels, not the kind hint, and
 // tolerates wording drift case-insensitively (decisionNote.ts).
@@ -47,20 +57,44 @@ describe('isPermitDialog', () => {
   }
 })
 
-describe('reasonAskDeny', () => {
-  const cases: { name: string; prompt: string; want: boolean | undefined }[] = [
-    { name: 'deny reason ask reads deny', prompt: 'reason for denying', want: true },
-    { name: 'allow note ask reads allow', prompt: 'note for allowing', want: false },
-    { name: 'matches case and padding drift', prompt: 'Add a Reason For Denying:', want: true },
-    { name: 'rejects unrelated prompts', prompt: 'Pick a branch to restore', want: undefined },
-    { name: 'rejects empty prompt', prompt: '', want: undefined },
-  ]
+describe('usePermitNoteAutoAnswer', () => {
+  // the auto-answer keys the follow-up ask by prompt, so the matching rule
+  // rides the hook's public path
+  const noteAsk = (prompt: string): InteractionPending => ({
+    id: 7,
+    kind: 'decision',
+    prompt,
+    text: true,
+  })
 
-  for (const tc of cases) {
-    it(tc.name, () => {
-      expect(reasonAskDeny(tc.prompt)).toBe(tc.want)
-    })
-  }
+  it('answers a deny reason ask from the recorded intent', async () => {
+    const endpoints = await import('../api/endpoints')
+    const resolve = vi.mocked(endpoints.sessions.resolve)
+    const answered = vi.fn()
+    const dialogs = [noteAsk('Add a Reason For Denying:')]
+    const { result, rerender } = renderHook(
+      ({ list }: { list: InteractionPending[] }) =>
+        usePermitNoteAutoAnswer('s1', list, answered, vi.fn()),
+      { initialProps: { list: dialogs } },
+    )
+    act(() => result.current.recordIntent(7, 'because', true))
+    // a fresh stream frame re-runs the scan with the intent recorded
+    rerender({ list: [...dialogs] })
+
+    // the ask is suppressed while its answer posts
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalled())
+    expect(resolve).toHaveBeenCalledWith('s1', { dialogId: 7, text: 'because' })
+    expect(answered).toHaveBeenCalledWith(7)
+  })
+
+  it('leaves unrelated prompts for hand answering', () => {
+    const answered = vi.fn()
+    const { result } = renderHook(() =>
+      usePermitNoteAutoAnswer('s1', [noteAsk('Pick a branch to restore')], answered, vi.fn()),
+    )
+    act(() => result.current.recordIntent(7, 'because', true))
+    expect(result.current.suppressed.has(7)).toBe(false)
+  })
 })
 
 const plainPermit = ['Allow', 'Allow with note', 'Deny']

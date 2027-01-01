@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 
-import type { SessionBadge } from '../workspace/attention'
+import type { SessionBadge } from '../state/attention'
 
 // The copy and class per badge state. 'ended' widens the vocabulary for the
 // switcher's exited tail, the headers stop at the live states.

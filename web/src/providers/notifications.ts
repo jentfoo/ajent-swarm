@@ -7,8 +7,8 @@
 // everything anyway: the workspace is the single source. raiseOnce extends the
 // same one-shot guard to keyed notices beyond the digest rows, the chain
 // failure notice today.
-import { instanceKey } from '../workspace/attention'
-import type { AttentionItem } from '../workspace/attention'
+import { instanceKey } from '../state/attention'
+import type { AttentionItem } from '../state/attention'
 
 export type NotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported'
 
@@ -29,12 +29,12 @@ export interface NotificationRequest {
 
 // What the host resolves at raise time: display names through the shared
 // namer, and the click-through that focuses the app on that session.
-export interface BridgeHost {
+interface BridgeHost {
   nameFor: (sessionId: string) => string
   openSession: (sessionId: string) => void
 }
 
-export interface NotificationBridge {
+interface NotificationBridge {
   // permission reports the current grant without prompting.
   permission(): NotificationPermission
   // ensurePermission asks the user from a click, false means refused or

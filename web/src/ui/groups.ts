@@ -66,7 +66,7 @@ export interface GroupedRow {
 
 // GroupEntry is one group present in a row set: the name and hue its first
 // member carries, and how many of those rows sit in it.
-export interface GroupEntry {
+interface GroupEntry {
   groupId: string
   name?: string
   color?: number

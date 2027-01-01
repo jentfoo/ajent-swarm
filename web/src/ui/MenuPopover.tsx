@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+
+import { useLatest } from '../hooks/primitives/useLatest'
+import { caretInInput } from '../lib/keys'
 import type { CSSProperties, HTMLAttributes, ReactNode, RefObject } from 'react'
 import { createPortal } from 'react-dom'
 
+import { pressIsUnclaimed } from './keys'
 import { overlayEnter, overlayLeave, overlayTopmost } from './overlayStack'
 
 // Space between the trigger's box and the menu.
@@ -277,10 +281,7 @@ export function MenuPopover({
   }, [measure])
 
   // latest onClose, so the document listeners below never resubscribe
-  const closeRef = useRef(onClose)
-  useEffect(() => {
-    closeRef.current = onClose
-  })
+  const closeRef = useLatest(onClose)
 
   const isMenu = role === 'menu'
 
@@ -308,15 +309,12 @@ export function MenuPopover({
     overlayEnter(menu)
     const onKey = (ev: KeyboardEvent) => {
       // only the topmost layer answers, and never a press claimed elsewhere
-      if (!overlayTopmost(menu) || ev.defaultPrevented) return
-      if (ev.isComposing) return // an IME mid-composition keeps its keys
-      // chords like Ctrl+Escape belong to the platform, never to a layer
-      const plain = !ev.ctrlKey && !ev.metaKey && !ev.altKey
-      if (plain && ev.key === 'Escape') {
+      if (!overlayTopmost(menu) || !pressIsUnclaimed(ev)) return
+      if (ev.key === 'Escape') {
         closeRef.current()
         return
       }
-      if (!isMenu || !plain) return
+      if (!isMenu) return
       onMenuKey(ev, menu, anchorRef.current, () => closeRef.current())
     }
     const onPointerDown = (ev: PointerEvent) => {
@@ -337,7 +335,7 @@ export function MenuPopover({
       document.removeEventListener('pointerdown', onPointerDown)
       if (restoreTarget !== null && restoreTarget.isConnected) restoreTarget.focus()
     }
-  }, [anchorRef, isMenu, restoreTarget])
+  }, [anchorRef, isMenu, restoreTarget, closeRef])
 
   // hidden until the first measure, so an unplaced layer never flashes at (0,0)
   // the viewport width custom property lets the stylesheet's minimum yield
@@ -388,13 +386,11 @@ function onMenuKey(
   close: () => void,
 ): void {
   const target = ev.target
-  const editable =
-    target instanceof HTMLElement &&
-    (target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')
+  const editable = caretInInput(target)
   if (ev.key === 'Tab') {
     if (editable) {
       // a stranger's caret keeps its native walk
-      if (!menu.contains(target)) return
+      if (!(target instanceof HTMLElement) || !menu.contains(target)) return
       // the layer's filter walks onto enabled results natively. A miss, or
       // the backward walk, would strand outside the open menu, so it dismisses
       if (!ev.shiftKey && enabledItems(menu).length > 0) return

@@ -1,5 +1,5 @@
 import { ModalShell } from '../ui/ModalShell'
-import type { WorkspaceMode } from './layoutProfile'
+import type { WorkspaceMode } from '../state/layoutProfile'
 
 const focusBindings: [string, string][] = [
   ['j / k', 'move through the queue'],

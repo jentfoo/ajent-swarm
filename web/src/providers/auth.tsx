@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+
+import { useLatest } from '../hooks/primitives/useLatest'
 import type { ReactNode } from 'react'
 
 import { ApiError, bumpAuthEpoch, bumpCredentialEnd, onUnauthorized } from '../api/client'
@@ -59,10 +61,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loggingOutRef = useRef(false)
   // mirrors status for the unauthorized listener, which fires from network
   // events outside the render flow
-  const statusRef = useRef(status)
-  useEffect(() => {
-    statusRef.current = status
-  }, [status])
+  const statusRef = useLatest(status)
 
   // checkAuth resolves the gate from one credential probe: a valid cookie
   // commits the principal and turns authed, the no-password answer moves to
@@ -123,7 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setStatus((prev) => (prev === 'authed' ? 'anon' : prev))
       }),
-    [],
+    [statusRef],
   )
 
   const login = useCallback(async (username: string, password: string) => {

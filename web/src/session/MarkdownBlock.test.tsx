@@ -11,7 +11,7 @@ import { MarkdownBlock } from './MarkdownBlock'
 const theme = (await import('node:fs')) as {
   readFileSync(path: string, encoding: string): string
 }
-const css = theme.readFileSync('src/styles/theme.css', 'utf8').replace(/\s+/g, ' ')
+const css = theme.readFileSync('src/styles/session.css', 'utf8').replace(/\s+/g, ' ')
 
 describe('MarkdownBlock prose measure', () => {
   it('renders message text through the shared prose wrapper', () => {

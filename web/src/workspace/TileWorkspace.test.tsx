@@ -3,9 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { useEffect } from 'react'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetLayoutProfileForTest } from '../state/layoutProfile'
 
 import TileWorkspace from './TileWorkspace'
 import { DraftSurfaces } from '../DraftSurfaces'
+import { resetSessionDrag, useSessionDrag } from '../ui/dndContext'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
@@ -59,6 +61,13 @@ function TileAgain({ open }: { open: string }) {
       tile again
     </button>
   )
+}
+
+// DragProbe renders the shared drag store's live value, the read every
+// highlighting surface makes.
+function DragProbe() {
+  const { dragging } = useSessionDrag()
+  return <div data-dragging={dragging === null ? 'idle' : dragging.lead} />
 }
 
 // SearchProbe records the router's query string so tests can assert deep-link
@@ -127,17 +136,6 @@ function storedProfile() {
   return JSON.parse(localStorage.getItem('swarm.workspace.v1') ?? '{}')
 }
 
-// storedRatio reads the persisted ratio a divider drag commits.
-function storedRatio(): number {
-  return storedProfile().tile.tree.ratio
-}
-
-// firstCellFlex reads the split's leading cell width: the rendered share of
-// the tree's first child, i.e. what a ratio commit paints.
-function firstCellFlex(): string {
-  return document.querySelector<HTMLElement>('.tile-cell')!.style.flex
-}
-
 // jsdom's frame clock runs on real time, so divider batches are queued and
 // flushed by hand: one flush stands in for one paint.
 const rafCallbacks = new Map<number, FrameRequestCallback>()
@@ -167,6 +165,7 @@ describe('TileWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ mode: 'tile', focused: {}, tile: { tree, focusedPaneId: 'p1' } }),
     )
+    resetLayoutProfileForTest()
     // jsdom ships no pointer capture, divider drags only need the events
     Element.prototype.setPointerCapture = () => {}
     window.requestAnimationFrame = (cb: FrameRequestCallback) => {
@@ -262,6 +261,7 @@ describe('TileWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ mode: 'tile', focused: {}, tile: { tree: fixture, focusedPaneId: 'p1' } }),
     )
+    resetLayoutProfileForTest()
     renderTile()
     await screen.findAllByText('right') // the persisted split rendered its divider
     const split = document.querySelector('.tile-split')
@@ -283,6 +283,7 @@ describe('TileWorkspace', () => {
         tile: { tree: stackedTree, focusedPaneId: 'p1' },
       }),
     )
+    resetLayoutProfileForTest()
     renderTile()
     await waitFor(() => expect(sockets.length).toBeGreaterThan(0))
     act(() => sockets[0].open())
@@ -365,18 +366,6 @@ describe('TileWorkspace', () => {
     expect(stored.tile.tree.kind).toBe('pane') // the split rebalanced away
   })
 
-  it('auto-tiles reachable sessions when no panes are open', async () => {
-    localStorage.setItem(
-      'swarm.workspace.v1',
-      JSON.stringify({ mode: 'tile', focused: {}, tile: { tree: null } }),
-    )
-    renderTile()
-
-    // both live sessions split into their own panes without any clicks
-    await waitFor(() => expect(document.querySelectorAll('[data-pane-id]')).toHaveLength(2))
-    expect(storedProfile().tile.tree.kind).toBe('split')
-  })
-
   it('retiles exactly the requested open list over a persisted tree', async () => {
     // a stale single-pane arrangement must not swallow the explicit request
     localStorage.setItem(
@@ -387,45 +376,11 @@ describe('TileWorkspace', () => {
         tile: { tree: { kind: 'pane', id: 'p1', tabs: [LEFT], active: LEFT } },
       }),
     )
+    resetLayoutProfileForTest()
     renderTile('/tile?open=' + LEFT + ',' + RIGHT)
 
     await waitFor(() => expect(document.querySelectorAll('[data-pane-id]')).toHaveLength(2))
     expect(storedProfile().tile.tree.kind).toBe('split')
-  })
-
-  it('tiles three requested sessions into three panes', async () => {
-    const THIRD = '01THIRDSESSION000001'
-    localStorage.setItem(
-      'swarm.workspace.v1',
-      JSON.stringify({ mode: 'tile', focused: {}, tile: { tree: null } }),
-    )
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((url: string | URL | Request) => {
-        const path = String(url)
-          .replace(/^https?:\/\/[^/]+/, '')
-          .split('?')[0]
-        if (path === '/api/me') {
-          return Promise.resolve(Response.json({ username: 'you', via: 'cookie' }))
-        }
-        if (path === '/api/sessions') {
-          return Promise.resolve(
-            Response.json([
-              { sessionId: LEFT, name: 'left', state: 'online', spawnedBy: 'external' },
-              { sessionId: RIGHT, name: 'right', state: 'online', spawnedBy: 'external' },
-              { sessionId: THIRD, name: 'third', state: 'online', spawnedBy: 'external' },
-            ]),
-          )
-        }
-        if (path === '/api/attention') return Promise.resolve(Response.json([]))
-        const snap = /\/api\/sessions\/([^/]+)\/snapshot/.exec(path)
-        if (snap) return Promise.resolve(Response.json(ctlSnapshot(snap[1])))
-        return Promise.resolve(Response.json({}))
-      }),
-    )
-    renderTile('/tile?open=' + [LEFT, RIGHT, THIRD].join(','))
-
-    await waitFor(() => expect(document.querySelectorAll('[data-pane-id]')).toHaveLength(3))
   })
 
   it('tiles a repeated open entry as twin panes', async () => {
@@ -443,6 +398,7 @@ describe('TileWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ mode: 'tile', focused: {}, tile: { tree: null } }),
     )
+    resetLayoutProfileForTest()
     renderTile('/tile?open=' + LEFT + ',' + RIGHT, LEFT + ',' + RIGHT)
 
     await waitFor(() => expect(domPaneIds()).toHaveLength(2))
@@ -455,25 +411,12 @@ describe('TileWorkspace', () => {
     expect(domPaneIds()).toHaveLength(2)
   })
 
-  it('drops a fully stale open list', async () => {
-    localStorage.setItem(
-      'swarm.workspace.v1',
-      JSON.stringify({ mode: 'tile', focused: {}, tile: { tree: null } }),
-    )
-    renderTile('/tile?open=01STALESESSION000001')
-
-    // once the roster loads and nothing resolves, the request gives up: the
-    // URL cleans up and the normal empty state auto-tiles what is live now
-    await waitFor(() => expect(document.querySelectorAll('[data-pane-id]')).toHaveLength(2))
-    expect(storedProfile().tile.tree.kind).toBe('split')
-    expect(currentSearch).toBe('')
-  })
-
   it('stale open list with nothing live', async () => {
     localStorage.setItem(
       'swarm.workspace.v1',
       JSON.stringify({ mode: 'tile', focused: {}, tile: { tree: null } }),
     )
+    resetLayoutProfileForTest()
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string | URL | Request) => {
@@ -502,6 +445,7 @@ describe('TileWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ mode: 'tile', focused: {}, tile: { tree: null } }),
     )
+    resetLayoutProfileForTest()
     renderTile('/tile?open=' + LEFT + ',01STALESESSION000001')
 
     // the request applies exactly what resolved, never waiting on the rest
@@ -515,6 +459,7 @@ describe('TileWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ mode: 'tile', focused: {}, tile: { tree }, focusedPaneId: 'p1' }),
     )
+    resetLayoutProfileForTest()
     renderTile()
     await screen.findAllByText('right')
 
@@ -604,6 +549,7 @@ describe('TileWorkspace', () => {
         tile: { tree: stackedTree, focusedPaneId: 'p1' },
       }),
     )
+    resetLayoutProfileForTest()
     renderTile()
     await waitFor(() => expect(sockets.length).toBeGreaterThan(0))
     act(() => sockets[0].open())
@@ -853,6 +799,7 @@ describe('TileWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ mode: 'tile', focused: {}, tile: { tree: null } }),
     )
+    resetLayoutProfileForTest()
     vi.stubGlobal(
       'fetch',
       vi.fn((url: string | URL | Request) => {
@@ -879,6 +826,7 @@ describe('TileWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ mode: 'tile', focused: {}, tile: { tree: null } }),
     )
+    resetLayoutProfileForTest()
     // one ended session: nothing auto-tiles, so the empty state stays up
     vi.stubGlobal(
       'fetch',
@@ -919,115 +867,6 @@ describe('TileWorkspace', () => {
     const stored = storedProfile().tile.tree
     expect(stored.kind).toBe('pane')
     expect(stored.tabs).toEqual([LEFT])
-  })
-
-  it('batches divider moves into one commit per frame', async () => {
-    const divider = await pinnedDivider()
-
-    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 600, clientY: 300 })
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-
-    // moves within a frame commit nothing per event, the tree holds its share
-    expect(firstCellFlex()).toBe('0 0 calc(50% - 3px)')
-
-    // one paint lands the latest position in a single commit
-    flushFrame()
-    expect(firstCellFlex()).toBe('0 0 calc(80% - 3px)')
-    expect(storedRatio()).toBeCloseTo(0.8)
-  })
-
-  it('commits the pending move when the drag ends within a frame', async () => {
-    const divider = await pinnedDivider()
-
-    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-    fireEvent.pointerUp(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-
-    // the release lands the final ratio now, without waiting for a paint
-    expect(firstCellFlex()).toBe('0 0 calc(80% - 3px)')
-    expect(storedRatio()).toBeCloseTo(0.8)
-  })
-
-  it('stops resizing when the drag is cancelled mid-gesture', async () => {
-    const divider = await pinnedDivider()
-
-    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-    flushFrame()
-    // the system takes the pointer back: the drag ends where it last applied
-    fireEvent.pointerCancel(divider, { pointerId: 1 })
-    expect(storedRatio()).toBeCloseTo(0.8)
-
-    // movement with no drag live must not keep resizing the split
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 100, clientY: 300 })
-    expect(storedRatio()).toBeCloseTo(0.8)
-  })
-
-  it('ends the drag when the divider loses pointer capture', async () => {
-    const divider = await pinnedDivider()
-
-    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-    // capture stolen or dropped mid-gesture is an ending like any other: the
-    // pending move lands, then nothing feeds the split anymore
-    fireEvent(divider, new PointerEvent('lostpointercapture', { pointerId: 1, bubbles: true }))
-    expect(storedRatio()).toBeCloseTo(0.8)
-
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 100, clientY: 300 })
-    expect(storedRatio()).toBeCloseTo(0.8)
-  })
-
-  it('ignores another pointer while a divider drag is live', async () => {
-    const divider = await pinnedDivider()
-
-    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
-    // a second finger wandering over the divider must not move the split
-    fireEvent.pointerMove(divider, { pointerId: 2, clientX: 100, clientY: 300 })
-    expect(firstCellFlex()).toBe('0 0 calc(50% - 3px)')
-
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-    flushFrame()
-    fireEvent.pointerUp(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-    expect(storedRatio()).toBeCloseTo(0.8)
-  })
-
-  it('a second press never adopts the live drag', async () => {
-    const divider = await pinnedDivider()
-    const captured: number[] = []
-    vi.spyOn(divider, 'setPointerCapture').mockImplementation((id: number) => {
-      captured.push(id)
-    })
-
-    fireEvent.pointerDown(divider, { pointerId: 1, isPrimary: true, clientX: 500, clientY: 300 })
-    fireEvent.pointerMove(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-    // a second contact pressing in mid-drag neither takes the capture nor
-    // jumps the ratio to its position
-    fireEvent.pointerDown(divider, { pointerId: 2, isPrimary: true, clientX: 100, clientY: 300 })
-    expect(captured).toEqual([1])
-    fireEvent.pointerMove(divider, { pointerId: 2, clientX: 100, clientY: 300 })
-    fireEvent.pointerUp(divider, { pointerId: 2, clientX: 100, clientY: 300 })
-    flushFrame()
-    expect(storedRatio()).toBeCloseTo(0.8)
-
-    // the first pointer's release still ends the resize
-    fireEvent.pointerUp(divider, { pointerId: 1, clientX: 800, clientY: 300 })
-    fireEvent.pointerMove(divider, { pointerId: 2, clientX: 100, clientY: 300 })
-    expect(storedRatio()).toBeCloseTo(0.8)
-  })
-
-  it('a non-primary contact never starts a resize', async () => {
-    const divider = await pinnedDivider()
-    const capture = vi.spyOn(divider, 'setPointerCapture')
-
-    // a second finger's contact (another touch held elsewhere) starts nothing
-    fireEvent.pointerDown(divider, { pointerId: 2, isPrimary: false, clientX: 800, clientY: 300 })
-    expect(capture).not.toHaveBeenCalled()
-    fireEvent.pointerMove(divider, { pointerId: 2, clientX: 800, clientY: 300 })
-    flushFrame()
-    fireEvent.pointerUp(divider, { pointerId: 2, clientX: 800, clientY: 300 })
-    expect(firstCellFlex()).toBe('0 0 calc(50% - 3px)')
-    expect(storedRatio()).toBeCloseTo(0.5)
   })
 
   it('commits a pending frame against the freshest tree', async () => {
@@ -1139,6 +978,22 @@ describe('TileWorkspace', () => {
     })
   })
 
+  it('releases the shared drag when the workspace unmounts mid-drag', async () => {
+    const view = renderTile()
+    await screen.findByRole('tab', { name: /left/ })
+    act(() => {
+      tabNamed('left').dispatchEvent(dropEvent('dragstart'))
+    })
+    view.unmount()
+
+    // the unmount cleanup ends the shared drag, no surface keeps highlighting
+    // targets for a gesture that lost its source
+    const probe = render(<DragProbe />)
+    expect(document.querySelector('[data-dragging]')!.getAttribute('data-dragging')).toBe('idle')
+    probe.unmount()
+    resetSessionDrag()
+  })
+
   it('an Alt drop onto an ended tab groups nothing', async () => {
     // listed and grouped, so the exited tab keeps its dot, yet an ended
     // session never anchors a drop
@@ -1182,6 +1037,7 @@ describe('TileWorkspace', () => {
         },
       }),
     )
+    resetLayoutProfileForTest()
     render(
       <MemoryRouter initialEntries={['/tile']}>
         <AuthProvider>

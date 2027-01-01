@@ -1,3 +1,4 @@
+import { trimZero } from '../lib/text'
 import type { ToolProgressView } from '../state/eventApplier'
 
 // Compose progress mirrors upstream's TUI activity row for a call the model is
@@ -23,8 +24,4 @@ function humanSize(n: number): string {
   if (n >= mb || n / kb >= kb - 0.05) return trimZero((n / mb).toFixed(1)) + 'mb'
   if (n >= kb) return trimZero((n / kb).toFixed(1)) + 'kb'
   return `${n}b`
-}
-
-function trimZero(s: string): string {
-  return s.endsWith('.0') ? s.slice(0, -2) : s
 }

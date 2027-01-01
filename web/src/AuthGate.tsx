@@ -2,7 +2,7 @@ import { Navigate, Route, Routes, useLocation, useSearchParams } from 'react-rou
 import type { ReactElement } from 'react'
 
 import { useAuth } from './providers/auth'
-import { mobileLayout, useMediaQuery } from './hooks/useMediaQuery'
+import { mobileLayout, useMediaQuery } from './ui/useMediaQuery'
 import AppShell from './shell/AppShell'
 import MobileShell from './mobile/MobileShell'
 import MobileHome from './mobile/MobileHome'
@@ -10,15 +10,16 @@ import MobileSessionScreen from './mobile/MobileSessionScreen'
 import MobileSettings from './mobile/MobileSettings'
 import EndedSessionScreen from './mobile/EndedSessionScreen'
 import { WorkspaceDeepLink } from './mobile/WorkspaceDeepLink'
+import { settingsRoute } from './mobile/switcher'
 import BootstrapScreen from './screens/BootstrapScreen'
 import JobsHome from './screens/JobsHome'
 import LoginScreen, { fromLocation } from './screens/LoginScreen'
 import RecoveryScreen from './screens/RecoveryScreen'
 import RunsHistory from './screens/RunsHistory'
-import SessionView from './screens/SessionView'
+import SessionView from './session/SessionView'
 import SessionsHome from './screens/SessionsHome'
 import WorkspaceRoute from './screens/WorkspaceRoute'
-import { workspaceRoutes } from './workspace/routes'
+import { workspaceRoutes } from './state/routes'
 
 // AuthGate owns every route, signed in or not. The pre-auth states stand
 // alone: bootstrap before any password exists, the login form at /login while
@@ -82,7 +83,7 @@ export default function AuthGate(): ReactElement {
           <Route path="/" element={<MobileHome />} />
           <Route path="/s/:sessionId" element={<MobileSessionScreen />} />
           <Route path="/m/read/:sessionId" element={<EndedSessionScreen />} />
-          <Route path="/m/settings" element={<MobileSettings />} />
+          <Route path={settingsRoute} element={<MobileSettings />} />
           <Route path="/jobs" element={<JobsHome />} />
           <Route path="/jobs/runs" element={<RunsHistory />} />
           <Route path="/jobs/:jobId" element={<JobsHome />} />

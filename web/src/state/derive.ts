@@ -13,46 +13,21 @@
 // the handoff that keeps streamed content painting once while it runs.
 import type { Entry } from '../api/types'
 import {
+  messageOf,
   toolCallId,
   userRanPrefix,
   type ContentBlockView,
-  type MessageEntryData,
+  type ImageView,
+  type ToolCallView,
+  type ToolResultView,
 } from './eventApplier'
 
-export interface ImageView {
-  mediaType: string
-  data?: string // base64 body; absent when the server deferred it
-}
+// The result and image views live beside the live tool buffer that builds
+// them; derivation folds committed results into the same shapes.
+export type { ImageView, ToolResultView } from './eventApplier'
+export { isRenderableImage } from './eventApplier'
 
-// imageMediaTypes allowlists the raster types an <img> may render from a
-// transcript block, so no other declared type ever builds a data: URL.
-const imageMediaTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
-
-// isRenderableImage reports whether a block's media type passes the allowlist.
-// Types are case-insensitive and may carry parameters, both normalized here so
-// a transcript cannot smuggle one past the check.
-export function isRenderableImage(mediaType: string): boolean {
-  return imageMediaTypes.has(mediaType.split(';')[0].trim().toLowerCase())
-}
-
-export interface ToolResultView {
-  callId: string
-  toolName?: string
-  text: string // display text when set, else the joined content bodies
-  images: ImageView[]
-  isError: boolean
-  fault?: string // upstream error notice carrying the panic's fault location
-}
-
-export interface ToolCallInfo {
-  id: string
-  name: string
-  input?: unknown
-  result?: ToolResultView
-  verdict?: string // permit outcome chip captured from the live stream
-}
-
-export type AssistantPart = { kind: 'text'; text: string } | { kind: 'call'; call: ToolCallInfo }
+type AssistantPart = { kind: 'text'; text: string } | { kind: 'call'; call: ToolCallView }
 
 export type DerivedBlock =
   | { kind: 'user'; id: string; text: string; images: ImageView[] }
@@ -89,12 +64,6 @@ export type DerivedBlock =
 export const chainLineHeader = 'Prior session last message:'
 const chainLineSep = '\n\n----\n\n'
 
-// composeChainedLine builds one chained line exactly as the server composes
-// it, the single template shared by the pump's wire format and the tests.
-export function composeChainedLine(body: string, prompt: string): string {
-  return `${chainLineHeader}\n${body}${chainLineSep}${prompt}`
-}
-
 // splitChained parses one chained user message: the header line names the
 // prior session's last message, the child prompt follows the rule separator.
 // The last separator wins, a quoted rule inside the answer cannot split the
@@ -121,7 +90,7 @@ export function deriveBlocks(
   hideLiveToolIds: ReadonlySet<string> = new Set(),
   verdicts?: ReadonlyMap<string, string>, // tool call id -> permit chip label
 ): DerivedBlock[] {
-  const pendingCalls = new Map<string, ToolCallInfo>()
+  const pendingCalls = new Map<string, ToolCallView>()
   const blocks: DerivedBlock[] = []
   for (const id of chainIds) {
     const entry = entries.get(id)
@@ -245,9 +214,9 @@ function isSystemType(type: string): boolean {
   }
 }
 
-// systemLabel composes a system entry's chip text. Exported for the transcript
-// search, which matches the same visible labels.
-export function systemLabel(type: string, d: Record<string, unknown>): string {
+// systemLabel composes a system entry's chip text, the search matches the
+// same visible labels through block.label.
+function systemLabel(type: string, d: Record<string, unknown>): string {
   switch (type) {
     case 'session':
       return `session · cwd ${str(d.cwd)}${d.model ? ` · model ${str(d.model)}` : ''}`
@@ -269,13 +238,11 @@ export function systemLabel(type: string, d: Record<string, unknown>): string {
 // already shows on those cards.
 function deriveMessage(
   entry: Entry,
-  pendingCalls: Map<string, ToolCallInfo>,
+  pendingCalls: Map<string, ToolCallView>,
   hideLiveToolIds: ReadonlySet<string>,
   verdicts?: ReadonlyMap<string, string>,
 ): DerivedBlock | undefined {
-  const d = (entry.data ?? {}) as MessageEntryData
-  const role = d.message?.role
-  const blocks = Array.isArray(d.message?.content) ? (d.message!.content as ContentBlockView[]) : []
+  const { role, blocks, data: d } = messageOf(entry)
 
   if (role === 'assistant') {
     return deriveAssistant(entry.id, blocks, pendingCalls, hideLiveToolIds, verdicts, d.stop)
@@ -328,7 +295,7 @@ function splitInject(text: string): { label: string; body: string } | undefined 
 function deriveAssistant(
   id: string,
   blocks: ContentBlockView[],
-  pendingCalls: Map<string, ToolCallInfo>,
+  pendingCalls: Map<string, ToolCallView>,
   hideLiveToolIds: ReadonlySet<string>,
   verdicts: ReadonlyMap<string, string> | undefined,
   stop?: string,
@@ -348,10 +315,11 @@ function deriveAssistant(
         if (callId === '') break
         // The pending map and any rendered part share one info object, so a
         // folded result shows on the card and a hidden call still receives it.
-        const info: ToolCallInfo = {
+        const info: ToolCallView = {
           id: callId,
           name: str(block.data?.name),
           input: block.data?.input,
+          outputs: [],
         }
         const verdict = verdicts?.get(callId)
         if (verdict !== undefined) info.verdict = verdict
@@ -370,7 +338,7 @@ function deriveAssistant(
 // without a call render standalone, replay's one tool-result fallback.
 function foldResults(
   blocks: ContentBlockView[],
-  pendingCalls: Map<string, ToolCallInfo>,
+  pendingCalls: Map<string, ToolCallView>,
 ): ToolResultView[] {
   const orphan: ToolResultView[] = []
   for (const block of blocks) {

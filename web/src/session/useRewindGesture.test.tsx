@@ -7,6 +7,7 @@ import { useRewindGesture } from './useRewindGesture'
 import type { UseRewindGestureOptions } from './useRewindGesture'
 import { MenuPopover } from '../ui/MenuPopover'
 import { ModalShell } from '../ui/ModalShell'
+import { overlayEnter, overlayLeave } from '../ui/overlayStack'
 
 // The key binding lives at window level and every guard reads a mirror of the
 // latest options, so each case mounts one config and dispatches Escape
@@ -152,6 +153,27 @@ describe('useRewindGesture', () => {
     clock += 10
     expect(escape()).toBe(false)
     expect(onRewind).not.toHaveBeenCalled()
+  })
+
+  it('an escape behind an open overlay disarms the pair', () => {
+    mount()
+
+    expect(escape()).toBe(false) // arms
+
+    // an overlay opens, its Escape belongs to the layer and must not leave a
+    // half-armed pair behind for after it closes
+    const layer = document.createElement('div')
+    document.body.appendChild(layer)
+    overlayEnter(layer)
+    expect(escape()).toBe(false)
+    overlayLeave(layer)
+    layer.remove()
+
+    clock += 10
+    expect(escape()).toBe(false) // a lone press, never the gesture
+    clock += rewindWindowMs - 1
+    expect(escape()).toBe(true) // a fresh pair does fire
+    expect(onRewind).toHaveBeenCalledOnce()
   })
 
   it('drops the arm when the session stops being idle', () => {

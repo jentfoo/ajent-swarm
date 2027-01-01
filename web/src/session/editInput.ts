@@ -4,7 +4,17 @@
 // would reject parses to undefined, so the caller falls back to pretty-printing
 // the raw input rather than rendering a half-read diff.
 
-import { unquoteJSON } from './toolInput'
+// unquoteJSON unwraps a JSON string that itself holds JSON, how a model
+// double-encodes an argument it should have sent as an object or array. Any
+// other string comes back as is.
+export function unquoteJSON(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  try {
+    return JSON.parse(value) as unknown
+  } catch {
+    return value
+  }
+}
 
 export interface EditOp {
   oldText: string

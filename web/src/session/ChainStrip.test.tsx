@@ -7,7 +7,7 @@ import { ChainStrip } from './ChainStrip'
 import type { AttentionRow, Chain } from '../api/types'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
-import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
+import { WorkspaceProvider, useDrafts } from '../providers/workspace'
 
 // The strip's contract: each link cancels through its own chain id, edit
 // prefills the record the workspace fetched, and a fresh failure renders its
@@ -86,7 +86,7 @@ describe('ChainStrip', () => {
 
   // DraftProbe publishes the workspace draft so a test reads what edit opened
   function DraftProbe() {
-    const { chainDraft } = useWorkspace()
+    const { chainDraft } = useDrafts()
     return (
       <div data-testid="draft">
         {chainDraft === null ? 'none' : (chainDraft.chain?.id ?? 'new')}

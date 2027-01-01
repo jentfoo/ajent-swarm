@@ -1,8 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ToolRows } from './ToolRows'
+import { renderWithToasts } from '../test/renderWithToasts'
 import type { CtlState, ToolState } from '../api/types'
 
 // The shared tool rows both surfaces render: one checkbox row per streamed
@@ -67,15 +68,14 @@ afterEach(() => {
 // a checkbox row's accessible name spans its label text, so queries go by
 // position like the surface suites do
 function renderRows(snap: CtlState, lockTooltips = false) {
-  const onToast = vi.fn()
   const rows = (next: CtlState, tooltips: boolean) => (
     <div className="tool-rows">
-      <ToolRows sessionId="01S" snap={next} onToast={onToast} lockTooltips={tooltips} />
+      <ToolRows sessionId="01S" snap={next} lockTooltips={tooltips} />
     </div>
   )
-  const view = render(rows(snap, lockTooltips))
+  const view = renderWithToasts(rows(snap, lockTooltips))
   return {
-    onToast,
+    onToast: view.pushToast,
     rerenderWith: (next: CtlState, tooltips = lockTooltips) => view.rerender(rows(next, tooltips)),
   }
 }

@@ -10,7 +10,7 @@ import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
 import { MockWebSocket } from '../test/mockWebSocket'
-import { mobileLayout } from '../hooks/useMediaQuery'
+import { mobileLayout } from '../ui/useMediaQuery'
 
 // The shell rides the real provider stack over fetch and WebSocket mocks, so
 // the switcher gating reads exactly what production renders. The route table

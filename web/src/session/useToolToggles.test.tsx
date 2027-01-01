@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useToolToggles } from './useToolToggles'
+import { ToastProvider } from '../ui/toastContext'
 import type { ToolState } from '../api/types'
 
 // The intent machine every tools surface shares: flips land as intent keyed by
@@ -32,8 +33,9 @@ function sentNames(spy: ReturnType<typeof stubFetch>): string[][] {
 
 function mount(rows: ToolState[]) {
   const onToast = vi.fn()
-  const view = renderHook(({ rows: current }) => useToolToggles('01S', current, onToast), {
+  const view = renderHook(({ rows: current }) => useToolToggles('01S', current), {
     initialProps: { rows },
+    wrapper: ({ children }) => <ToastProvider push={onToast}>{children}</ToastProvider>,
   })
   return { ...view, onToast }
 }

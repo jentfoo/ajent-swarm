@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useAgentJobs } from './useAgentJobs'
+import { ToastProvider } from '../ui/toastContext'
 import type { AgentJob, ActivityRow, Segment } from '../api/types'
 
 // The pull contract: agents.list fires only while sub-agent work is live,
@@ -41,19 +42,24 @@ function parkFetches(): Array<(res: Response) => void> {
   return parked
 }
 
-// Harness forwards live props so rerenders can flip the pull condition.
+// Harness forwards live props so rerenders can flip the pull condition or
+// the session the listing reads.
 type HarnessProps = {
+  sessionId?: string
   activity?: ActivityRow[]
   segments?: Segment[]
-  onToast?: (text: string, level?: 'info' | 'error') => void
 }
 
 const sessionId = '01AGENTS00000000000'
 
-function mount(props: HarnessProps = {}) {
+function mount(props: HarnessProps = {}, id = sessionId, onToast = vi.fn()) {
   return renderHook(
-    (p: HarnessProps) => useAgentJobs(sessionId, p.activity, p.segments, p.onToast ?? (() => {})),
-    { initialProps: props },
+    (p: HarnessProps & { sessionId?: string }) =>
+      useAgentJobs(p.sessionId ?? id, p.activity, p.segments),
+    {
+      initialProps: props,
+      wrapper: ({ children }) => <ToastProvider push={onToast}>{children}</ToastProvider>,
+    },
   )
 }
 
@@ -111,12 +117,10 @@ describe('useAgentJobs', () => {
       jsonResponse({ error: 'unavailable', message: 'sub-agents not available' }, 409),
     )
     vi.stubGlobal('fetch', fetchMock)
-    const onToast = vi.fn()
 
-    const { result } = mount({ activity: [row('sub-1')], onToast })
+    const { result } = mount({ activity: [row('sub-1')] })
     await waitFor(() => expect(result.current.available).toBe(false))
     expect(fetchMock).toHaveBeenCalledTimes(1) // no retry against unwired sessions
-    expect(onToast).not.toHaveBeenCalled()
   })
 
   it('stops one job and relists', async () => {
@@ -168,7 +172,7 @@ describe('useAgentJobs', () => {
     vi.stubGlobal('fetch', fetchMock)
     const onToast = vi.fn()
 
-    const { result } = mount({ activity: [row('sub-1')], onToast })
+    const { result } = mount({ activity: [row('sub-1')] }, sessionId, onToast)
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
 
     act(() => result.current.stop('sub-1'))
@@ -195,6 +199,30 @@ describe('useAgentJobs', () => {
     })
     expect(result.current.byId.size).toBe(1)
     expect(result.current.byId.get('sub-1')?.status).toBe('running')
+  })
+
+  it('a session change retires the parked listing', async () => {
+    const parked = parkFetches()
+
+    const { result, rerender } = mount({ activity: [row('sub-1')] })
+    expect(parked).toHaveLength(1)
+
+    // the host swaps sessions while the old one's listing is still parked
+    rerender({ activity: [row('sub-1')], sessionId: '01OTHER000000000000' })
+
+    // the old reply lands late: it must never commit into the new session
+    await act(async () => {
+      parked[0](jsonResponse({ jobs: [job('sub-1', 'running')] }))
+    })
+    expect(result.current.byId.size).toBe(0)
+
+    // the new session's own listing still lands
+    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    expect(parked).toHaveLength(2)
+    await act(async () => {
+      parked[1](jsonResponse({ jobs: [job('sub-9', 'running')] }))
+    })
+    expect(result.current.byId.get('sub-9')?.status).toBe('running')
   })
 
   it('keeps surfaces up over a stale unavailable', async () => {

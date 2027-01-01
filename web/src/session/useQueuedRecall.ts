@@ -1,7 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 
-import { overlayOpen } from '../ui/overlayStack'
-import { caretInInput } from './dialogKeys'
+import { useLatest } from '../hooks/primitives/useLatest'
+
+import { caretInInput } from '../lib/keys'
+import { pressIsUnclaimed } from '../ui/keys'
 
 export interface UseQueuedRecallOptions {
   // onRecall pops the newest queued prompt into the composer, the same guarded
@@ -28,10 +30,7 @@ export function useQueuedRecall({
   enabled = true,
 }: UseQueuedRecallOptions): void {
   // the listener binds once, reading a mirror of the latest options
-  const ref = useRef({ onRecall, canRecall })
-  useEffect(() => {
-    ref.current = { onRecall, canRecall }
-  })
+  const ref = useLatest({ onRecall, canRecall })
 
   useEffect(() => {
     if (!enabled) return
@@ -39,10 +38,11 @@ export function useQueuedRecall({
     if (window.matchMedia('(pointer: coarse)').matches) return
 
     const onKey = (ev: KeyboardEvent) => {
+      // the chord family is the binding itself, so it rides past the plain
+      // chord gate and its claims and compositions refuse here
+      if (!pressIsUnclaimed(ev, { overlays: true, allowChords: true })) return
       if (ev.key !== 'ArrowUp' || !ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
-      if (ev.isComposing || ev.defaultPrevented) return // a claim already made wins
       if (!caretInInput(ev.target)) return // outside the editor, tile resize keeps Alt+Arrows
-      if (overlayOpen()) return // the open layer keeps every key
       const cur = ref.current
       if (!cur.canRecall) return
       ev.preventDefault() // claims the press: workspace bindings stand down
@@ -50,5 +50,5 @@ export function useQueuedRecall({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [enabled])
+  }, [enabled, ref])
 }

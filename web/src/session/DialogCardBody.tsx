@@ -1,13 +1,12 @@
-import { useRef, useState } from 'react'
-import type { FormEvent, ReactElement } from 'react'
+import { useState } from 'react'
+import type { ReactElement } from 'react'
 
 import type { InteractionPending } from '../api/types'
-import { MultiPickList, TextAnswer, useMultiPick } from './DialogBodies'
+import { AnswerForm, MultiPickList, TextAnswer, useMultiPick } from './DialogBodies'
 import { answerDigitCount, useDialogAnswerKeys } from './dialogKeys'
 import { useDialogResolve } from './dialogResolve'
 import type { DialogAnswerOutcome } from './dialogResolve'
 import { isPermitDialog, permitNoteLabel, pickPermitOption, permitChoices } from './decisionNote'
-import { useSubmitPress } from './submitPress'
 
 // DialogCardLayout picks a card's control arrangement: compact one-row answers
 // for the desktop dock, stacked full-width controls for touch.
@@ -78,6 +77,63 @@ export function DialogCardBody({
   )
 }
 
+// DialogCardHead is the ask every card opens with: the subject line when the
+// dialog carries one, and the prompt (or the kind placeholder when upstream
+// sent neither text nor options).
+function DialogCardHead({ dialog }: { dialog: InteractionPending }): ReactElement {
+  return (
+    <>
+      {dialog.subject && <p className="muted mono">{dialog.subject}</p>}
+      <p className="dialog-prompt">{dialog.prompt || `[${dialog.kind}]`}</p>
+    </>
+  )
+}
+
+// PermitNoteInput is the allow-with-note field permit cards offer; a focused
+// note would keep a head card's digit keys for typing instead (dialogKeys.ts).
+function PermitNoteInput({
+  note,
+  onChange,
+}: {
+  note: string
+  onChange: (note: string) => void
+}): ReactElement {
+  return (
+    <input
+      className="dialog-note"
+      placeholder={permitNoteLabel}
+      aria-label={permitNoteLabel}
+      value={note}
+      onChange={(ev) => onChange(ev.target.value)}
+    />
+  )
+}
+
+// DialogCancelButton is the trailing cancel beside its refusal text.
+function DialogCancelButton({
+  busy,
+  error,
+  onCancel,
+}: {
+  busy: boolean
+  error: string
+  onCancel: () => void
+}): ReactElement {
+  return (
+    <div className="dialog-cancel">
+      <button type="button" disabled={busy} onClick={onCancel}>
+        Cancel
+      </button>
+      {error && (
+        <span className="error-text" role="alert">
+          {' '}
+          {error}
+        </span>
+      )}
+    </div>
+  )
+}
+
 // EndedDialogBody renders one dialog an ended run left pending: the ask and
 // the choices it offered stay visible as context, no answer control exists
 // because no resolve can land on a dead run. Layout collapses: with nothing to
@@ -85,8 +141,7 @@ export function DialogCardBody({
 function EndedDialogBody({ dialog }: { dialog: InteractionPending }): ReactElement {
   return (
     <div className="card dialog-card ended" data-dialog-id={dialog.id}>
-      {dialog.subject && <p className="muted mono">{dialog.subject}</p>}
-      <p className="dialog-prompt">{dialog.prompt || `[${dialog.kind}]`}</p>
+      <DialogCardHead dialog={dialog} />
       {dialog.options !== undefined && (
         <ul className="dialog-options-ended">
           {dialog.options.map((label, i) => (
@@ -150,8 +205,7 @@ function StandardDialogBody({
   if (layout === 'compact') {
     return (
       <div className="card dialog-card" data-dialog-id={dialog.id}>
-        {dialog.subject && <p className="muted mono">{dialog.subject}</p>}
-        <p className="dialog-prompt">{dialog.prompt || `[${dialog.kind}]`}</p>
+        <DialogCardHead dialog={dialog} />
         {dialog.text === true && !dialog.secret && (
           <TextAnswer
             busy={busy}
@@ -171,13 +225,7 @@ function StandardDialogBody({
         {permit && (
           // no autofocus: a head card's digit keys answer its options, and a
           // focused note would keep them for typing instead (dialogKeys.ts)
-          <input
-            className="dialog-note"
-            placeholder={permitNoteLabel}
-            aria-label={permitNoteLabel}
-            value={note}
-            onChange={(ev) => setNote(ev.target.value)}
-          />
+          <PermitNoteInput note={note} onChange={setNote} />
         )}
         {/* one compact row for the whole barrier: answers plus cancel together */}
         <div className="dialog-actions">
@@ -209,17 +257,11 @@ function StandardDialogBody({
               )
             })
           ) : null}
-          <div className="dialog-cancel">
-            <button type="button" disabled={busy} onClick={() => void resolve({ cancel: true })}>
-              Cancel
-            </button>
-            {error && (
-              <span className="error-text" role="alert">
-                {' '}
-                {error}
-              </span>
-            )}
-          </div>
+          <DialogCancelButton
+            busy={busy}
+            error={error}
+            onCancel={() => void resolve({ cancel: true })}
+          />
         </div>
       </div>
     )
@@ -232,17 +274,8 @@ function StandardDialogBody({
     // ever answer the desktop head card (dialogKeys.ts), so naming them here
     // would lie
     <div className="card dialog-card touch" data-dialog-id={dialog.id}>
-      {dialog.subject && <p className="muted mono">{dialog.subject}</p>}
-      <p className="dialog-prompt">{dialog.prompt || `[${dialog.kind}]`}</p>
-      {permit && (
-        <input
-          className="dialog-note"
-          placeholder={permitNoteLabel}
-          aria-label={permitNoteLabel}
-          value={note}
-          onChange={(ev) => setNote(ev.target.value)}
-        />
-      )}
+      <DialogCardHead dialog={dialog} />
+      {permit && <PermitNoteInput note={note} onChange={setNote} />}
       {multi ? (
         <MultiPickList options={dialog.options!} picked={picked} onToggle={toggle}>
           <button
@@ -276,17 +309,11 @@ function StandardDialogBody({
           onSend={(text) => resolve({ text, chat: dialog.chat })}
         />
       )}
-      <div className="dialog-cancel">
-        <button type="button" disabled={busy} onClick={() => void resolve({ cancel: true })}>
-          Cancel
-        </button>
-        {error && (
-          <span className="error-text" role="alert">
-            {' '}
-            {error}
-          </span>
-        )}
-      </div>
+      <DialogCancelButton
+        busy={busy}
+        error={error}
+        onCancel={() => void resolve({ cancel: true })}
+      />
     </div>
   )
 }
@@ -301,36 +328,14 @@ function SecretAnswer({
   autoFocus: boolean
   onSend: (text: string) => void
 }) {
-  const [text, setText] = useState('')
-  const inputRef = useRef<HTMLInputElement>(null)
-  const empty = text === ''
-  const press = useSubmitPress(inputRef, empty, busy)
-  const submit = (ev: FormEvent) => {
-    ev.preventDefault()
-    // the disabled button blocks clicks, Enter still submits while busy
-    if (busy || empty) return
-    onSend(text)
-    setText('')
-  }
   return (
-    <form onSubmit={submit} className="dialog-text">
-      <input
-        ref={inputRef}
-        type="password"
-        value={text}
-        autoFocus={autoFocus}
-        aria-label="Secret answer"
-        onChange={(ev) => setText(ev.target.value)}
-      />
-      <button
-        className={press.keyboardDismiss ? 'primary keyboard-dismiss' : 'primary'}
-        type="submit"
-        disabled={press.disabled}
-        {...press.handlers}
-      >
-        Answer
-      </button>
-    </form>
+    <AnswerForm
+      masked
+      busy={busy}
+      autoFocus={autoFocus}
+      ariaLabel="Secret answer"
+      onSend={onSend}
+    />
   )
 }
 
@@ -353,67 +358,40 @@ function SecretDialogScreen({
   // the autofocus decision pins at card mount: a grant gained later never
   // moves the caret, matching the standard body
   const [mayFocus] = useState(head)
-  const [text, setText] = useState('')
-  const [show, setShow] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
   const { busy, error, resolve } = useDialogResolve(
     sessionId,
     dialog.id,
     onAnsweredLocally,
     onAnswerOutcome,
   )
-  const empty = text === ''
-  const press = useSubmitPress(inputRef, empty, busy)
-
-  const submit = (ev: FormEvent) => {
-    ev.preventDefault()
-    if (busy || empty) return
-    // the answer's text never echoes anywhere, clearing at once keeps a wrong
-    // tap from resubmitting a stale value
-    const answer = text
-    setText('')
-    void resolve({ text: answer })
-  }
 
   return (
-    <form
-      className="card dialog-card touch secret-screen"
-      data-dialog-id={dialog.id}
-      onSubmit={submit}
-    >
-      {dialog.subject && <p className="muted mono">{dialog.subject}</p>}
-      <p className="dialog-prompt">{dialog.prompt || `[${dialog.kind}]`}</p>
-      <div className="secret-row">
-        <input
-          ref={inputRef}
-          type={show ? 'text' : 'password'}
-          value={text}
-          onChange={(ev) => setText(ev.target.value)}
-          aria-label="Secret answer"
-          autoFocus={mayFocus}
-        />
-        <button type="button" onClick={() => setShow(!show)} aria-pressed={show}>
-          {show ? 'Hide' : 'Show'}
-        </button>
-      </div>
+    <div className="card dialog-card touch secret-screen" data-dialog-id={dialog.id}>
+      <DialogCardHead dialog={dialog} />
+      <AnswerForm
+        masked
+        showToggle
+        autoFocus={mayFocus}
+        busy={busy}
+        ariaLabel="Secret answer"
+        onSend={(answer) => {
+          // the answer's text never echoes anywhere, the form's clear keeps a
+          // wrong tap from resubmitting a stale value
+          void resolve({ text: answer })
+        }}
+      />
       {error && (
         <p className="error-text" role="alert">
           {error}
         </p>
       )}
+      {/* not DialogCancelButton: its .dialog-cancel wrapper has no touch-floor
+          rule, this .dialog-actions row keeps the 44px Cancel on phones */}
       <div className="dialog-actions">
-        <button
-          className={press.keyboardDismiss ? 'primary keyboard-dismiss' : 'primary'}
-          type="submit"
-          disabled={press.disabled}
-          {...press.handlers}
-        >
-          Answer
-        </button>
         <button type="button" disabled={busy} onClick={() => void resolve({ cancel: true })}>
           Cancel
         </button>
       </div>
-    </form>
+    </div>
   )
 }

@@ -1,14 +1,18 @@
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useParams } from 'react-router'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SwitcherRows } from './SwitcherRows'
 import { DraftSurfaces } from '../DraftSurfaces'
+import { useSessionDrag } from '../ui/dndContext'
 import { stubPhoneLayout } from '../test/matchMedia'
 import { pointAt } from '../test/elementFromPoint'
 import type { UnderAnswer } from '../test/elementFromPoint'
 import type { SwitcherRow } from './switcher'
+import { switcherRow } from '../test/switcherRow'
+import type { SwitcherRowOverrides } from '../test/switcherRow'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
@@ -23,23 +27,19 @@ import { WorkspaceProvider } from '../providers/workspace'
 // digest. Stopping sits on the row: live rows carry an armed inline Stop, a
 // refusal reports on the row. Ended rows keep Resume inline instead.
 
-function row(overrides: Partial<SwitcherRow> = {}): SwitcherRow {
-  return {
-    sessionId: '01A',
-    label: 'project',
-    status: 'idle',
-    section: 'working',
-    reason: '',
-    queued: 0,
-    checkOff: false,
-    ...overrides,
-  }
+function row(overrides: SwitcherRowOverrides = {}): SwitcherRow {
+  return switcherRow(overrides)
 }
 
 const noOpen = () => {}
 
-const endedRow = (overrides: Partial<SwitcherRow> = {}): SwitcherRow =>
-  row({ status: 'ended', section: 'ended', workspace: '/home/you/old', ...overrides })
+const endedRow = (overrides: SwitcherRowOverrides = {}): SwitcherRow =>
+  row({
+    status: 'ended',
+    section: 'ended',
+    listing: { workspace: '/home/you/old' },
+    ...overrides,
+  })
 
 // SessionProbe renders the id it landed on, so navigation assertions read the
 // route instead of guessing what a bare MemoryRouter did.
@@ -82,6 +82,13 @@ function stubGroupWrites(sessions: unknown[], members: string[]) {
     }),
   )
   return groups
+}
+
+// DragProbe renders the shared drag store's live value, the same read the
+// session composer's file-drop gate makes.
+function DragProbe() {
+  const { dragging } = useSessionDrag()
+  return <div data-dragging={dragging === null ? 'idle' : dragging.lead} />
 }
 
 // needsInputDialog is one attention digest row with an open dialog, the same
@@ -167,7 +174,7 @@ describe('SwitcherRows', () => {
 
   // tree mounts the rows under the providers plus the live-session route, so
   // resume navigation reads the URL it landed on like MobileHome's own tests.
-  function tree(rows: SwitcherRow[], onOpen = noOpen) {
+  function tree(rows: SwitcherRow[], onOpen = noOpen, probe?: ReactNode) {
     return (
       <MemoryRouter initialEntries={['/']}>
         <AuthProvider>
@@ -178,6 +185,7 @@ describe('SwitcherRows', () => {
                 <Route path="/s/:sessionId" element={<SessionProbe />} />
               </Routes>
               <DraftSurfaces />
+              {probe}
             </WorkspaceProvider>
           </SwarmProvider>
         </AuthProvider>
@@ -185,11 +193,11 @@ describe('SwitcherRows', () => {
     )
   }
 
-  function renderRows(rows: SwitcherRow[], onOpen = noOpen) {
+  function renderRows(rows: SwitcherRow[], onOpen = noOpen, probe?: ReactNode) {
     // the drafts render their phone shells here, so the shared breakpoint
     // must match
     stubPhoneLayout()
-    return render(tree(rows, onOpen))
+    return render(tree(rows, onOpen, probe))
   }
 
   // sectionOfRow reads the rendered order: headings and rows are siblings, so
@@ -649,9 +657,9 @@ describe('SwitcherRows', () => {
   it('marks one-shot rows with the glyph, alive and ended alike', async () => {
     stubFacts()
     const { container } = renderRows([
-      row({ sessionId: '01A', oneshot: true }),
+      row({ sessionId: '01A', listing: { oneshot: true } }),
       row({ sessionId: '01B', label: 'other' }),
-      endedRow({ sessionId: '01C', label: 'old', oneshot: true }),
+      endedRow({ sessionId: '01C', label: 'old', listing: { oneshot: true } }),
     ])
     await screen.findByText('project')
 
@@ -667,7 +675,7 @@ describe('SwitcherRows', () => {
   it('offers a live one-shot row the armed stop without settings', async () => {
     stubFacts()
     renderRows([
-      row({ sessionId: '01A', oneshot: true }),
+      row({ sessionId: '01A', listing: { oneshot: true } }),
       row({ sessionId: '01B', label: 'other' }),
     ])
     await screen.findByText('project')
@@ -719,8 +727,14 @@ describe('SwitcherRows', () => {
   it('badges a held seat and swarm-spawned rows', async () => {
     stubFacts()
     const { container } = renderRows([
-      row({ seatHeld: true, seatHolder: 'swarm', seatOurs: false, spawnedBy: 'swarm' }),
-      row({ sessionId: '01B', label: 'other', seatHeld: true, seatHolder: '', seatOurs: true }),
+      row({
+        listing: { seatHeld: true, seatHolder: 'swarm', seatOurs: false, spawnedBy: 'swarm' },
+      }),
+      row({
+        sessionId: '01B',
+        label: 'other',
+        listing: { seatHeld: true, seatHolder: '', seatOurs: true },
+      }),
       row({ sessionId: '01C', label: 'plain' }),
     ])
     await screen.findByText('project')
@@ -739,6 +753,28 @@ describe('SwitcherRows', () => {
       (el) => el.textContent === 'swarm',
     )
     expect(swarm).toHaveLength(1)
+  })
+
+  it('stacks grouped rows in a section', async () => {
+    stubFacts()
+    const { container } = renderRows([
+      row({ sessionId: '01A', listing: { groupId: 'grp_1' } }),
+      row({ sessionId: '01B', label: 'other', listing: { groupId: 'grp_1' } }),
+      row({ sessionId: '01C', label: 'loose' }),
+    ])
+    await screen.findByText('project')
+
+    // the projection onto the shared adjacency rule reads the listing's group
+    // fact, the same one the grouped class and the dot render from
+    expect(container.querySelector('[data-session-id="01A"]')!.getAttribute('data-group-pos')).toBe(
+      'first',
+    )
+    expect(container.querySelector('[data-session-id="01B"]')!.getAttribute('data-group-pos')).toBe(
+      'last',
+    )
+    expect(
+      container.querySelector('[data-session-id="01C"]')!.getAttribute('data-group-pos'),
+    ).toBeNull()
   })
 
   it('heads each non-empty section with its count', async () => {
@@ -866,7 +902,7 @@ describe('SwitcherRows', () => {
   it('shows the workspace path like the desktop rail', async () => {
     stubFacts()
     const { container } = renderRows([
-      row({ workspace: '/home/you/proj' }),
+      row({ listing: { workspace: '/home/you/proj' } }),
       row({ sessionId: '01B', label: 'bare' }),
     ])
     await screen.findByText('project')
@@ -883,7 +919,7 @@ describe('SwitcherRows', () => {
     const { container } = renderRows([
       row(),
       endedRow({ sessionId: '01C', label: 'old' }),
-      endedRow({ sessionId: '01D', label: 'lost', workspace: undefined }),
+      endedRow({ sessionId: '01D', label: 'lost', listing: { workspace: undefined } }),
     ])
     await screen.findByText('project')
 
@@ -1089,6 +1125,31 @@ describe('SwitcherRows', () => {
     })
     expect(target).not.toHaveClass('group-target')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('ends the shared drag after a held-drag drop', async () => {
+    stubGroupWrites(
+      [
+        { sessionId: '01A', name: 'project', state: 'online' },
+        { sessionId: '01B', name: 'other', state: 'online' },
+      ],
+      ['01A', '01B'],
+    )
+    renderRows([row(), row({ sessionId: '01B', label: 'other' })], noOpen, <DragProbe />)
+    await screen.findByText('project')
+
+    const source = document.querySelector('[data-session-id="01A"]')!
+    const target = document.querySelector('[data-session-id="01B"]')!
+    const probe = () => document.querySelector('[data-dragging]')!.getAttribute('data-dragging')
+    await holdDrag(source, target)
+    expect(probe()).not.toBe('idle')
+    lift(source)
+
+    // the drop clears the shared store, the composer's file-drop gate and
+    // every other reader see an idle drag again
+    await vi.waitFor(() => {
+      expect(probe()).toBe('idle')
+    })
   })
 
   it('anchors the group write at the release row', async () => {

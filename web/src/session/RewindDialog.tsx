@@ -11,12 +11,10 @@ import { RewindList } from './RewindList'
 export function RewindDialog({
   sessionId,
   onClose,
-  onToast,
   onPrefill,
 }: {
   sessionId: string
   onClose: () => void
-  onToast: (text: string, level?: 'info' | 'error') => void
   onPrefill: (text: string) => void
 }): ReactElement {
   return (
@@ -27,13 +25,7 @@ export function RewindDialog({
       onClose={onClose}
     >
       <h2 className="modal-title">Rewind</h2>
-      <RewindList
-        keyboard
-        sessionId={sessionId}
-        onClose={onClose}
-        onToast={onToast}
-        onPrefill={onPrefill}
-      />
+      <RewindList keyboard sessionId={sessionId} onClose={onClose} onPrefill={onPrefill} />
       <div className="rewind-foot">
         <span className="rewind-hint muted">↑↓ or j/k move · Enter rewinds · Esc closes</span>
         <button type="button" onClick={onClose}>

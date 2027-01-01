@@ -1,55 +1,18 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
-import type { DragEvent, FormEvent } from 'react'
+import type { FormEvent } from 'react'
 
 import { describeError } from '../api/errors'
 import { sessions as sessionAPI } from '../api/endpoints'
-import { AttachIcon, CheckIcon, CircleXIcon, CloseIcon, SearchIcon } from '../ui/icons'
+import { AttachIcon, SearchIcon } from '../ui/icons'
 import { useSessionDrag } from '../ui/dndContext'
 import { PromptEditor, type PromptEditorHandle, type PromptRecall } from '../ui/PromptEditor'
 import { touchKeyboard } from '../ui/touchKeyboard'
+import { AttachmentChips } from './AttachmentChips'
 import { classifyLine, submittedLine } from './lineKind'
 import { pasteImageFiles } from './pasteImages'
 import { useSubmitPress } from './submitPress'
-import { Spinner } from './Spinner'
-
-// inlineFileCapBytes bounds a text attachment's inlined body, anything
-// larger uploads as an @path reference instead.
-const inlineFileCapBytes = 64 << 10
-
-// attachConcurrency caps the uploads in flight at once: a local service takes
-// a few parallel posts, dozens at once would burst.
-const attachConcurrency = 3
-
-// textExts are the extensions that read as text whatever MIME the browser
-// reports for them: source files often arrive with an empty file.type.
-const textExts = [
-  'cfg',
-  'conf',
-  'css',
-  'go',
-  'html',
-  'js',
-  'json',
-  'jsx',
-  'log',
-  'md',
-  'py',
-  'rs',
-  'sh',
-  'sql',
-  'toml',
-  'ts',
-  'tsx',
-  'txt',
-  'yaml',
-  'yml',
-]
-
-// textAccept lists the file picker's types: images ride the @path flow, text
-// files inline into the draft as fenced blocks.
-const textAccept = `image/*,text/*,${textExts.map((ext) => `.${ext}`).join(',')}`
-
-const textExtRe = new RegExp(`\\.(${textExts.join('|')})$`, 'i')
+import { textAccept, useAttachments } from './useAttachments'
+import { useFileDrop } from './useFileDrop'
 
 // SubmitVerb names the composer's two submit verbs, each guarding its own
 // in-flight set: a sent copy and a parked one are distinct actions.
@@ -72,46 +35,6 @@ export const excludedHint = 'Shell run — display only, never reaches the model
 // mirror. The alias keeps the composer's props reading its own contract.
 export type ComposerRecall = PromptRecall
 
-// isTextFile reports whether a picked file should inline as text rather than
-// upload. Extension covers servers that skip the type check.
-function isTextFile(file: File): boolean {
-  if (file.type.startsWith('text/') || file.type === 'application/json') return true
-  return textExtRe.test(file.name)
-}
-
-// UploadStatus is one attachment's lifecycle: queued behind the concurrency
-// limit, on the wire, landed, or refused.
-type UploadStatus = 'pending' | 'uploading' | 'done' | 'failed'
-
-// UploadItem is one attachment chip: the file's name, its state and the @path
-// an upload landed at, absent for a file inlined into the draft.
-interface UploadItem {
-  id: string
-  name: string
-  status: UploadStatus
-  reference?: string
-}
-
-// UploadJob is one file in the attach pool: the file and the chip tracking it.
-interface UploadJob {
-  file: File
-  id: string
-}
-
-// UploadOutcome settles one file: the reference it landed, the copy of its
-// refusal, or neither when its chip was dropped before the turn came.
-type UploadOutcome =
-  { name: string; reference: string } | { name: string; error: string } | { name: string }
-
-// uploadWords names each chip's state for sighted readers, never a progress
-// percentage: the endpoint reports none.
-const uploadWords: Record<UploadStatus, string> = {
-  pending: 'Queued',
-  uploading: 'Uploading',
-  done: 'Attached',
-  failed: 'Failed',
-}
-
 // ComposerProps keeps the submit flow beside SessionView: it mints the
 // pendingId, applies optimistic rows, and clears the draft only once the wire
 // accepts a line, a refused one keeps its text (composer-draft-policy.md).
@@ -121,12 +44,9 @@ export interface ComposerProps {
   onChange: (text: string) => void
   disabled: boolean // a dialog holds input or the stream is not live
   disabledReason: string
-  onSubmit: (line: string, pendingId: string) => void // paints the optimistic row
+  // onSubmitted paints the optimistic row, parked marking a queued copy
+  onSubmitted: (line: string, pendingId: string, parked: { parked: boolean }) => void
   onSubmitFailed: (pendingId: string) => void // a refused submit never queued
-  // onQueue parks the line for the session's next idle point, painting the
-  // same optimistic row in its parked state
-  onQueue: (line: string, pendingId: string) => void
-  onQueueFailed: (pendingId: string) => void
   // stop rides beside Send, the surface decides when a streaming turn shows it
   stop?: { onClick: () => void; busy: boolean }
   // steering marks a one-shot run: no Queue, Send steers the running turn
@@ -157,60 +77,18 @@ export function Composer({
   onChange,
   disabled,
   disabledReason,
-  onSubmit,
+  onSubmitted,
   onSubmitFailed,
-  onQueue,
-  onQueueFailed,
   stop,
   steering = false,
   recall,
 }: ComposerProps) {
-  // submitError and attachError stay apart: a refused submit marks the prompt
-  // invalid and describes the field, a failed attach names its files and
-  // leaves the prompt alone.
+  // submitError stays apart from the attach error: a refused submit marks the
+  // prompt invalid and describes the field, a failed attach names its files
+  // and leaves the prompt alone.
   const [submitError, setSubmitError] = useState('')
-  const [attachError, setAttachError] = useState('')
-  // uploads tracks the running batch's chips, a mid-batch join appends to
-  // them, the next batch replaces them
-  const [uploads, setUploads] = useState<UploadItem[]>([])
-  // attaching flags a batch on the wire for the paperclip and stands Send
-  // and Queue down, so a prompt never leaves before its references land;
-  // attachingRef is the synchronous flag: the picker, a paste and a drop all
-  // reach attach before the state could re-render, a mid-batch call joins the queue
-  const [attaching, setAttaching] = useState(false)
-  const attachingRef = useRef(false)
-  // removedUploads drops a queued chip before its turn: the pool reads it when
-  // that file would start
-  const removedUploads = useRef(new Set<string>())
-  // uploadQueue feeds the pump: the run's jobs wait here group by group, a
-  // mid-batch paste joins the tail with its chip showing instead of dropping
-  // the payload
-  const uploadQueue = useRef<UploadJob[]>([])
   const submitErrorId = useId()
   const attachErrorId = useId()
-  // clearErrors drops both messages with the edit that answers them
-  const clearErrors = useCallback(() => {
-    setSubmitError('')
-    setAttachError('')
-  }, [])
-
-  const setUpload = useCallback((id: string, status: UploadStatus, reference?: string) => {
-    setUploads((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, status, reference: reference ?? item.reference } : item,
-      ),
-    )
-  }, [])
-
-  const fileRef = useRef<HTMLInputElement>(null)
-  // areaRef is the shared editor's textarea, read here for the touch submit
-  // press policy; boxRef anchors every popup layer the editor portals
-  const areaRef = useRef<HTMLTextAreaElement>(null)
-  const boxRef = useRef<HTMLDivElement>(null)
-  const editorRef = useRef<PromptEditorHandle>(null)
-  // searchOpen mirrors the shared editor's history search, so the drop target
-  // stands down while the overlay holds the composer's keys
-  const [searchOpen, setSearchOpen] = useState(false)
 
   // valueRef mirrors the controlled prop so the submit continuation compares
   // against what the composer holds now, not at send time. The layout effect
@@ -222,6 +100,41 @@ export function Composer({
   useLayoutEffect(() => {
     valueRef.current = value
   })
+
+  // each landed group appends its references to the live draft (valueRef
+  // current, not the selection-time value), so typing and prefills during an
+  // upload survive
+  const onLanded = useCallback(
+    (refs: string[]) => {
+      const draft = valueRef.current
+      onChange(draft === '' ? refs.join('\n\n') : `${draft}\n\n${refs.join('\n\n')}`)
+    },
+    [onChange],
+  )
+  const {
+    uploads,
+    attaching,
+    error: attachError,
+    setError: setAttachError,
+    attach,
+    removeUpload,
+    reset: resetUploads,
+    fileRef,
+    isAttaching,
+  } = useAttachments(sessionId, { disabled, onLanded })
+
+  // clearErrors drops both messages with the edit that answers them
+  const clearErrors = useCallback(() => {
+    setSubmitError('')
+    setAttachError('')
+  }, [setAttachError])
+
+  // areaRef is the shared editor's textarea, read here for the touch submit
+  // press policy; boxRef anchors every popup layer the editor portals
+  const areaRef = useRef<HTMLTextAreaElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const editorRef = useRef<PromptEditorHandle>(null)
+
   // editDraft is the editor's change path: every user edit counts as typed
   // and answers the field's error text, unlike the programmatic draft writes
   // attachments land through onChange directly.
@@ -255,29 +168,25 @@ export function Composer({
   // commit as-is. The draft stays put until the reply: a refusal keeps its
   // text, acceptance clears it solely when typing has not already reshaped it.
   const submitLine = useCallback(
-    async (
-      draft: string,
-      verb: SubmitVerb,
-      optimistic: (line: string, pendingId: string) => void,
-      onFailed: (pendingId: string) => void,
-      failureText: string,
-    ) => {
+    async (draft: string, verb: SubmitVerb, failureText: string) => {
       const line = submittedLine(draft)
-      if (line === '' || disabled || attachingRef.current) return
+      if (line === '' || disabled || isAttaching()) return
       if (inFlight.current[verb].has(line)) return
       // Shell runs and slash commands commit no message entry, so only
       // prompts paint an optimistic row, classification matches ajent's
       // dispatch, so an escaped or pasted `/`-opening prompt still paints.
       const isPrompt = classifyLine(line) === 'prompt'
       const pendingId = isPrompt ? newPendingID() : undefined
-      if (pendingId !== undefined) optimistic(line, pendingId)
+      if (pendingId !== undefined) {
+        onSubmitted(line, pendingId, { parked: verb === 'queue' })
+      }
       inFlight.current[verb].add(line)
       typedSinceSend.current = false
       clearErrors()
       try {
         await submitWire[verb](sessionId, line, pendingId)
       } catch (err) {
-        if (pendingId !== undefined) onFailed(pendingId)
+        if (pendingId !== undefined) onSubmitFailed(pendingId)
         setSubmitError(describeError(err, failureText))
         return // the refused text stays right where it is
       } finally {
@@ -285,23 +194,32 @@ export function Composer({
       }
       if (!typedSinceSend.current && valueRef.current === draft) {
         onChange('')
-        setUploads([]) // the sent prompt takes its chips with it
+        resetUploads() // the sent prompt takes its chips with it
       }
     },
-    [disabled, sessionId, onChange, clearErrors],
+    [
+      disabled,
+      sessionId,
+      onChange,
+      clearErrors,
+      onSubmitted,
+      onSubmitFailed,
+      resetUploads,
+      isAttaching,
+    ],
   )
 
   // send submits one draft line exactly as typed in the editor.
   const send = useCallback(
-    (draft: string) => submitLine(draft, 'send', onSubmit, onSubmitFailed, 'Submit failed.'),
-    [submitLine, onSubmit, onSubmitFailed],
+    (draft: string) => submitLine(draft, 'send', 'Submit failed.'),
+    [submitLine],
   )
 
   // queue parks one draft line for the session's next idle point: the same
   // optimistic row and draft rules as send, only the endpoint differs.
   const queue = useCallback(
-    (draft: string) => submitLine(draft, 'queue', onQueue, onQueueFailed, 'Queue failed.'),
-    [submitLine, onQueue, onQueueFailed],
+    (draft: string) => submitLine(draft, 'queue', 'Queue failed.'),
+    [submitLine],
   )
 
   const onFormSubmit = (ev: FormEvent) => {
@@ -309,155 +227,28 @@ export function Composer({
     void send(value)
   }
 
-  // uploadOne carries one file to settlement, moving its chip along: an
-  // inline-able text file lands as a fenced block, everything else posts to
-  // the attach endpoint, a removed chip settles without its turn. Refusals
-  // answer as an outcome, never a rejection, so one bad file cannot sink the
-  // rest of its group.
-  const uploadOne = useCallback(
-    async ({ file, id }: UploadJob): Promise<UploadOutcome> => {
-      if (removedUploads.current.has(id)) return { name: file.name }
-      setUpload(id, 'uploading')
-      try {
-        const inlined =
-          isTextFile(file) && file.size <= inlineFileCapBytes ? await readInline(file) : null
-        if (inlined !== null) {
-          setUpload(id, 'done')
-          return { name: file.name, reference: inlined }
-        }
-        const res = await sessionAPI.attach(sessionId, file)
-        const reference = `@${res.path}`
-        setUpload(id, 'done', reference)
-        return { name: file.name, reference }
-      } catch (err) {
-        setUpload(id, 'failed')
-        return { name: file.name, error: describeError(err, 'Attach failed.') }
-      }
-    },
-    [sessionId, setUpload],
-  )
-
-  // Attachments ride the workaround: images upload under swarm's state dir
-  // and the draft gains an @<abs path> reference for vision models to inject.
-  // Small text files inline as fenced blocks instead, so context sees them
-  // without a round trip, oversize or unreadable ones fall back to uploading.
-  // Up to attachConcurrency files ride the wire at once, each chip tracking
-  // its own state, and each settled group appends its landed references to
-  // the live draft (valueRef.current, not the selection-time value), so
-  // typing and prefills during an upload survive. A partial failure keeps
-  // the references that landed and names every file the run refused. A call
-  // arriving mid-batch queues behind the running group with its chip
-  // showing instead of dropping the payload: a paste is the one attach path
-  // with no gate to refuse it. Paste, picker and drop share this one upload
-  // path.
-  const attach = useCallback(
-    async (files: FileList | File[] | null) => {
-      if (!files || files.length === 0 || disabled) return
-      const jobs: UploadJob[] = Array.from(files, (file) => ({ file, id: newID('u') }))
-      const chips: UploadItem[] = jobs.map(({ file, id }) => ({
-        id,
-        name: file.name,
-        status: 'pending',
-      }))
-      if (attachingRef.current) {
-        // mid-batch join: chips show at once, the pump runs the jobs once the
-        // group on the wire settles
-        setUploads((prev) => [...prev, ...chips])
-        uploadQueue.current.push(...jobs)
-        return
-      }
-      attachingRef.current = true
-      removedUploads.current.clear()
-      setAttaching(true)
-      setAttachError('')
-      setUploads(chips)
-      uploadQueue.current.push(...jobs)
-      const failures: { name: string; error: string }[] = []
-      try {
-        while (uploadQueue.current.length > 0) {
-          const batch = uploadQueue.current.splice(0)
-          const outcomes = await mapLimit(batch, attachConcurrency, uploadOne)
-          const refs = outcomes.flatMap((outcome) =>
-            'reference' in outcome ? [outcome.reference] : [],
-          )
-          if (refs.length > 0) {
-            const draft = valueRef.current
-            onChange(draft === '' ? refs.join('\n\n') : `${draft}\n\n${refs.join('\n\n')}`)
-          }
-          failures.push(
-            ...outcomes.flatMap((outcome) =>
-              'error' in outcome ? [{ name: outcome.name, error: outcome.error }] : [],
-            ),
-          )
-          if (failures.length > 0) {
-            // one refusal carries its reason, several name their files and
-            // stay one readable line
-            const names = failures.map((item) => item.name).join(', ')
-            setAttachError(
-              failures.length === 1
-                ? `Could not attach ${names}: ${failures[0]!.error}`
-                : `Could not attach ${names}.`,
-            )
-          }
-        }
-      } finally {
-        attachingRef.current = false
-        setAttaching(false)
-        if (fileRef.current) fileRef.current.value = ''
-      }
-    },
-    [disabled, onChange, uploadOne],
-  )
-
-  // removeUpload drops a queued chip before its turn. An in-flight upload keeps
-  // running because the endpoint takes no abort signal, and a landed reference
-  // is draft text now, so both stay read-only.
-  const removeUpload = (id: string) => {
-    removedUploads.current.add(id)
-    setUploads((prev) => prev.filter((item) => item.id !== id))
-  }
-
-  // File drops ride the picker's attach path. Only a payload carrying files
-  // claims a drop: a session drag belongs to its session surface's group drop,
-  // a text drag keeps the textarea's own insertion. A file drop is always
-  // cancelled whatever the composer's state, or the browser would open the
-  // file in the tab, and only attaches while dropReady holds.
-  const { dragging } = useSessionDrag()
-  // dragDepth counts enter and leave pairs, so moving over a child element
-  // never flickers the drop target off
-  const [dragDepth, setDragDepth] = useState(0)
-  const dropReady = !disabled && !attaching && dragging === null && !searchOpen
-  const fileDragging = dragDepth > 0 && dropReady
-
-  const onDragEnter = (ev: DragEvent<HTMLFormElement>) => {
-    if (carriesFiles(ev)) setDragDepth((depth) => depth + 1)
-  }
-
-  const onDragOver = (ev: DragEvent<HTMLFormElement>) => {
-    if (!carriesFiles(ev)) return
-    ev.preventDefault() // an uncancelled dragover never delivers the drop
-    ev.dataTransfer.dropEffect = 'copy'
-  }
-
-  const onDragLeave = (ev: DragEvent<HTMLFormElement>) => {
-    if (carriesFiles(ev)) setDragDepth((depth) => Math.max(0, depth - 1))
-  }
-
-  const onDrop = (ev: DragEvent<HTMLFormElement>) => {
-    if (!carriesFiles(ev)) return
-    ev.preventDefault()
-    setDragDepth(0)
-    if (dropReady) void attach(ev.dataTransfer.files)
-  }
+  // File drops ride the picker's attach path. Readiness is event-time: the
+  // editor answers whether its history search holds the field right now, a
+  // value render cannot see.
+  const { dragging: sessionDragging } = useSessionDrag()
+  const drop = useFileDrop({
+    enabled: () =>
+      !disabled &&
+      !attaching &&
+      sessionDragging === null &&
+      !(editorRef.current?.searchOpen() ?? false),
+    onDrop: (files) => void attach(files),
+  })
+  const fileDragging = drop.dragging && !disabled && !attaching && sessionDragging === null
 
   return (
     <form
       className={fileDragging ? 'composer file-drag' : 'composer'}
       onSubmit={onFormSubmit}
-      onDragEnter={onDragEnter}
-      onDragOver={onDragOver}
-      onDragLeave={onDragLeave}
-      onDrop={onDrop}
+      {...drop.dragEnterProps}
+      {...drop.dragOverProps}
+      {...drop.dragLeaveProps}
+      {...drop.dropProps}
     >
       {submitError !== '' && (
         <p className="error-text" id={submitErrorId} role="alert">
@@ -469,40 +260,7 @@ export function Composer({
           {attachError}
         </p>
       )}
-      {uploads.length > 0 && (
-        <ul className="composer-uploads" aria-label="Attachments">
-          {uploads.map((item) => (
-            <li key={item.id} className={`composer-upload ${item.status}`}>
-              {/* the working glyph and the landed marks are decoration, the
-                  status word beside them carries the state */}
-              <span className="composer-upload-icon" aria-hidden="true">
-                {item.status === 'uploading' ? (
-                  <Spinner state="wait" />
-                ) : item.status === 'done' ? (
-                  <CheckIcon size={14} />
-                ) : item.status === 'failed' ? (
-                  <CircleXIcon size={14} />
-                ) : null}
-              </span>
-              <span className="composer-upload-name" title={item.reference}>
-                {item.name}
-              </span>
-              <span className="composer-upload-word">{uploadWords[item.status]}</span>
-              {item.status === 'pending' && (
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => removeUpload(item.id)}
-                  aria-label={`Remove ${item.name}`}
-                  title="Remove"
-                >
-                  <CloseIcon size={14} />
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+      {uploads.length > 0 && <AttachmentChips uploads={uploads} onRemove={removeUpload} />}
       <div className="composer-box" ref={boxRef}>
         <PromptEditor
           ref={editorRef}
@@ -539,7 +297,6 @@ export function Composer({
             ev.preventDefault()
             void attach(images)
           }}
-          onSearchOpenChange={setSearchOpen}
           leading={
             shell ? (
               <span
@@ -595,7 +352,7 @@ export function Composer({
               </button>
             )}
             <button
-              className={sendPress.keyboardDismiss ? 'primary keyboard-dismiss' : 'primary'}
+              className={sendPress.className('primary')}
               type="submit"
               disabled={sendPress.disabled}
               {...sendPress.handlers}
@@ -622,53 +379,8 @@ export function Composer({
   )
 }
 
-// newID mints a client-side id: randomUUID where the secure context allows
-// it, else a prefixed random hex correlation, since plain HTTP over a LAN IP,
-// a supported deployment, lacks the secure-context API.
-function newID(prefix: string): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
-  return `${prefix}${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`
-}
-
 // newPendingID mints the correlation pairing an optimistic row with its reply.
-const newPendingID = (): string => newID('p')
-
-// mapLimit runs fn over items with at most limit in flight, answering in input
-// order.
-async function mapLimit<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length)
-  let next = 0
-  const worker = async (): Promise<void> => {
-    while (next < items.length) {
-      const at = next++
-      results[at] = await fn(items[at]!)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
-  return results
-}
-
-// carriesFiles reports whether a drag payload holds files: session drags and
-// text selections ride other types and keep their default handling.
-function carriesFiles(ev: DragEvent): boolean {
-  return Array.from(ev.dataTransfer.types).includes('Files')
-}
-
-// readInline renders one small text file as a fenced block with the filename
-// prefixed above, answering null when there is no inline representation:
-// binary-looking bytes or an unreadable file, so the caller uploads instead
-// of landing garbage in the draft or losing the file outright.
-async function readInline(file: File): Promise<string | null> {
-  let text: string
-  try {
-    text = await file.text()
-  } catch {
-    return null // a refused read is not a refused attach, the upload decides
-  }
-  if (text.includes('\u0000')) return null
-  return `\`${file.name}\`:\n\`\`\`\n${text.replace(/\n$/, '')}\n\`\`\``
+function newPendingID(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
+  return `p${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`
 }

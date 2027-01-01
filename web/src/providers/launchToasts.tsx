@@ -1,40 +1,15 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 
 import { describeError } from '../api/errors'
 import { announceAutoGroup } from '../hooks/reportLaunchGroup'
-import { useToasts } from '../hooks/useToasts'
-import { LaunchToasts } from '../hooks/Toasts'
+import { useLatest } from '../hooks/primitives/useLatest'
+import { installLaunchToastDrain } from '../state/launchToasts'
+import type { LaunchToastRequest } from '../state/launchToasts'
+import { useToasts } from '../ui/useToasts'
+import { LaunchToasts } from '../ui/Toasts'
 import { useAuth } from './auth'
 import { useSwarm } from './swarm'
-
-// LaunchToastResult is what one action reports back: whether the listings
-// need a refresh once it lands.
-export interface LaunchToastResult {
-  refresh?: boolean
-}
-
-export interface LaunchToastAction {
-  label: string
-  run: () => Promise<LaunchToastResult | void> | void
-}
-
-export interface LaunchToastRequest {
-  text: string
-  action?: LaunchToastAction
-}
-
-// Launch grouping announces from the launch path, which may navigate away
-// before the toast can mount. A module queue hands the request to the one
-// provider above the routes, so the toast survives the screen swap.
-let pending: LaunchToastRequest[] = []
-let drain: ((req: LaunchToastRequest) => void) | null = null
-
-// notifyLaunchToast queues one launch announcement for the provider.
-export function notifyLaunchToast(req: LaunchToastRequest): void {
-  if (drain !== null) drain(req)
-  else pending.push(req)
-}
 
 // LaunchToastProvider owns the top-center announcement stack for automatic
 // grouping. It wraps each action so a successful undo dismisses its own row,
@@ -92,19 +67,8 @@ export function LaunchToastProvider({ children }: { children: ReactNode }): Reac
 
   // the drain reads the latest push through a ref, so the effect that installs
   // it runs once and the queue empties on the first mount
-  const pushRef = useRef(push)
-  useEffect(() => {
-    pushRef.current = push
-  }, [push])
-  useEffect(() => {
-    drain = (req) => pushRef.current(req)
-    const queued = pending
-    pending = []
-    for (const req of queued) drain(req)
-    return () => {
-      drain = null
-    }
-  }, [])
+  const pushRef = useLatest(push)
+  useEffect(() => installLaunchToastDrain((req) => pushRef.current(req)), [pushRef])
 
   return (
     <>

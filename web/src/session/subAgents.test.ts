@@ -93,7 +93,11 @@ describe('cardSubAgentRow', () => {
   })
 
   it('hides the line once the result lands', () => {
-    const settled = { name: 'agent_poll', input: { id: 'sub-2' }, result: { output: 'done' } }
+    const settled = {
+      name: 'agent_poll',
+      input: { id: 'sub-2' },
+      result: { callId: '', text: 'done', images: [], isError: false },
+    }
     expect(cardSubAgentRow(settled, rows)).toBeUndefined()
   })
 

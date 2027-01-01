@@ -1,0 +1,15 @@
+/* The one stylesheet entry: every rule lives in a section file, imported in
+   theme.css's original section order so the cascade is unchanged. The shared
+   session chrome (status bar, tools, settings, barrier, chains, groups) loads
+   after mobile, its original position.
+
+   Convention (one): mobile-only components' rules live in mobile.css;
+   responsive overrides of shared components stay beside the component. */
+
+@import './base.css';
+@import './screens.css';
+@import './session.css';
+@import './workspace.css';
+@import './jobs.css';
+@import './mobile.css';
+@import './session-chrome.css';

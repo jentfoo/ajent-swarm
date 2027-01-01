@@ -41,7 +41,10 @@ describe('search extraction', () => {
         thinking: ['private musing'],
         parts: [
           { kind: 'text', text: 'all done' },
-          { kind: 'call', call: { id: 'call_1', name: 'Bash', input: { cmd: 'go test' } } },
+          {
+            kind: 'call',
+            call: { id: 'call_1', name: 'Bash', outputs: [], input: { cmd: 'go test' } },
+          },
         ],
       },
       {
@@ -93,6 +96,7 @@ describe('search extraction', () => {
             kind: 'call',
             call: {
               id: 'call_1',
+              outputs: [],
               name: 'edit',
               input: { path: 'main.go', edits: [{ oldText: 'alpha', newText: 'beta' }] },
             },
@@ -116,6 +120,7 @@ describe('search extraction', () => {
             kind: 'call',
             call: {
               id: 'call_1',
+              outputs: [],
               name: 'edit',
               input: {
                 path: 'main.go',
@@ -207,7 +212,7 @@ describe('search extraction', () => {
         kind: 'assistant',
         id: 'a1',
         thinking: [],
-        parts: [{ kind: 'call', call: { id: 'call_1', name: 'Bash' } }],
+        parts: [{ kind: 'call', call: { outputs: [], id: 'call_1', name: 'Bash' } }],
       },
     ]
     expect(textsOf(blocks)).toEqual(['Bash'])
@@ -226,6 +231,7 @@ describe('search extraction', () => {
             kind: 'call',
             call: {
               id: 'call_1',
+              outputs: [],
               name: 'edit',
               input: {
                 path: 'main.go',

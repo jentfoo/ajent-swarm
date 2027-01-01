@@ -1,10 +1,12 @@
 import { useCallback, useState } from 'react'
 
 import { describeError } from '../api/errors'
+import { useToastFn } from '../ui/toastContext'
 import { sessions as sessionAPI } from '../api/endpoints'
 import type { ModelState } from '../api/types'
+import { useInFlight } from '../hooks/primitives/useInFlight'
 
-export interface ModelMenuController {
+interface ModelMenuController {
   open: boolean
   busy: boolean
   models: ModelState[] // the listing for this session; empty until one lands
@@ -28,13 +30,10 @@ export interface ModelMenuController {
 // reopen always starts blank. Consumers render the body through
 // ui/ModelMenuItems, hosts key on sessionId, so a swap remounts and resets
 // every piece of this state.
-export function useModelMenu(
-  sessionId: string,
-  fallbackKey: string,
-  onToast: (text: string, level?: 'info' | 'error') => void,
-): ModelMenuController {
+export function useModelMenu(sessionId: string, fallbackKey: string): ModelMenuController {
+  const onToast = useToastFn()
   const [open, setOpen] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const flight = useInFlight()
   const [listing, setListing] = useState<{ models: ModelState[]; active: string } | null>(null)
   const [query, setQuery] = useState('')
 
@@ -43,7 +42,7 @@ export function useModelMenu(
       setOpen(false)
       return
     }
-    setBusy(true)
+    if (!flight.enter()) return
     setQuery('') // a fresh visit never opens narrowed by the last one
     try {
       const res = await sessionAPI.models(sessionId)
@@ -52,16 +51,15 @@ export function useModelMenu(
     } catch (err) {
       onToast(describeError(err, 'Model listing failed.'), 'error')
     } finally {
-      setBusy(false)
+      flight.leave()
     }
-  }, [open, sessionId, fallbackKey, onToast])
+  }, [open, sessionId, fallbackKey, onToast, flight])
 
   const close = useCallback(() => setOpen(false), [])
 
   const pick = useCallback(
     async (key: string) => {
-      if (busy) return
-      setBusy(true)
+      if (!flight.enter()) return
       try {
         await sessionAPI.setModel(sessionId, key)
         setOpen(false)
@@ -69,15 +67,15 @@ export function useModelMenu(
       } catch (err) {
         onToast(describeError(err, 'Model change refused.'), 'error')
       } finally {
-        setBusy(false)
+        flight.leave()
       }
     },
-    [busy, sessionId, onToast],
+    [sessionId, onToast, flight],
   )
 
   return {
     open,
-    busy,
+    busy: flight.busy,
     models: listing?.models ?? [],
     active: listing?.active ?? '',
     query,

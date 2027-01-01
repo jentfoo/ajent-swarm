@@ -1,25 +1,29 @@
 import type { ReactElement, ReactNode } from 'react'
 
 import { ChainLinkIcon } from '../ui/icons'
-import { PromptEditor, sessionSource } from '../ui/PromptEditor'
+import { PromptEditor } from '../ui/PromptEditor'
+import { sessionSource } from '../ui/promptSource'
+import { FormActions } from '../ui/FormActions'
 import type { ChainForm } from './useChainForm'
+import { HandoffFields } from './HandoffFields'
 
-// chainSubmitLabel names the submit action for both shells' footers.
-export function chainSubmitLabel(editing: boolean, saving = false): string {
+// the footer's submit label
+function chainSubmitLabel(editing: boolean, saving = false): string {
   if (saving) return editing ? 'Updating…' : 'Chaining…'
   return editing ? 'Update chain' : 'Chain sessions'
 }
 
 // ChainFields renders the shared chain editor body: the optional final
-// prompt, the child prompt and the optional pre-delivery command. Both shells
-// (the desktop modal and the mobile pushed screen) render it verbatim, each
-// passing its own footer of submit affordances.
+// prompt, the child prompt and the optional pre-delivery command, ending in
+// the one editor-actions footer both shells share. Both shells (the desktop
+// modal and the mobile pushed screen) render it verbatim, each passing its
+// own cancel affordance.
 export function ChainFields({
   form,
-  footer,
+  cancel,
 }: {
   form: ChainForm
-  footer?: ReactNode
+  cancel?: ReactNode
 }): ReactElement {
   return (
     <form
@@ -70,42 +74,25 @@ export function ChainFields({
         />
       </label>
 
-      <label className="prompt-field">
-        Pre-run command (optional)
-        <input
-          placeholder="e.g. git status --short"
-          value={form.command}
-          onChange={(ev) => form.setCommand(ev.target.value)}
-        />
-      </label>
-      {form.command.trim() !== '' && (
-        <p className="muted small-note">
-          Runs via sh -c just before the handoff, its output leading {form.childName}&rsquo;s
-          prompt.
-        </p>
-      )}
-
-      <span className="check-row">
-        <input
-          type="checkbox"
-          id="chain-stop-parent"
-          checked={form.stopParent}
-          onChange={(ev) => form.setStopParent(ev.target.checked)}
-        />
-        <label htmlFor="chain-stop-parent">Stop the parent session once the child starts</label>
-      </span>
-      {form.stopParent && (
-        <p className="muted small-note">
-          The parent stops once the handoff lands. A held seat keeps it running.
-        </p>
-      )}
+      <HandoffFields
+        command={form.command}
+        setCommand={form.setCommand}
+        stopParent={form.stopParent}
+        setStopParent={form.setStopParent}
+        outputLeadsLabel={<>{form.childName}&rsquo;s prompt</>}
+        idPrefix="chain"
+      />
 
       {form.error && (
         <p className="error-text" role="alert">
           {form.error}
         </p>
       )}
-      {footer}
+      <FormActions
+        cancel={cancel}
+        submitLabel={chainSubmitLabel(form.editing, form.saving)}
+        submitDisabled={form.saving}
+      />
     </form>
   )
 }

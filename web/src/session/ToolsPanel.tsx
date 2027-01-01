@@ -10,15 +10,7 @@ import { ToolRows } from './ToolRows'
 //
 // The trigger carries the disclosure attributes its header neighbors do,
 // advertising dialog rather than menu: checkbox rows are no menu items.
-export function ToolsPanel({
-  sessionId,
-  snap,
-  onToast,
-}: {
-  sessionId: string
-  snap: CtlState
-  onToast: (text: string, level?: 'info' | 'error') => void
-}) {
+export function ToolsPanel({ sessionId, snap }: { sessionId: string; snap: CtlState }) {
   const [open, setOpen] = useState(false)
   const chipRef = useRef<HTMLButtonElement>(null)
   const rows = snap.tools ?? []
@@ -45,7 +37,7 @@ export function ToolsPanel({
           onClose={() => setOpen(false)}
         >
           {rows.length === 0 && <span className="muted menu-empty">No toggleable tools.</span>}
-          <ToolRows sessionId={sessionId} snap={snap} onToast={onToast} lockTooltips />
+          <ToolRows sessionId={sessionId} snap={snap} lockTooltips />
         </MenuPopover>
       )}
     </div>

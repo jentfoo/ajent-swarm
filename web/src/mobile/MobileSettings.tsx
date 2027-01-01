@@ -5,9 +5,8 @@ import { useCanGoBack } from '../hooks/useCanGoBack'
 import { useAuth } from '../providers/auth'
 import type { NotificationPermission } from '../providers/notifications'
 import { useSwarm } from '../providers/swarm'
-import { useWorkspace } from '../providers/workspace'
-import { AutoGroupToggle } from '../ui/AutoGroupToggle'
-import { GlobalModelSelects } from '../shell/GlobalModelSelects'
+import { useAttention } from '../providers/workspace'
+import { GlobalSettingsFields } from '../ui/GlobalSettingsFields'
 
 // MobileSettings is the full-screen global settings entry point: theme lives
 // inside it rather than in mobile chrome, beside swarm's own settings and the
@@ -50,11 +49,7 @@ export default function MobileSettings(): ReactElement {
 
       <h3 className="section-title">Global</h3>
       <section aria-label="Global settings" className="card">
-        <AutoGroupToggle />
-        <GlobalModelSelects />
-        <p className="muted" style={{ margin: 0, fontSize: 'var(--fs-small)' }}>
-          Per-session agent settings live in each session's actions menu.
-        </p>
+        <GlobalSettingsFields />
       </section>
 
       <h3 className="section-title">Account</h3>
@@ -80,7 +75,7 @@ export default function MobileSettings(): ReactElement {
 // path beside it, independent of the contextual prompt. Denied permission can
 // only lift through the browser's own site settings.
 function NotificationRow(): ReactElement {
-  const { notificationPermission: permission, requestNotifications } = useWorkspace()
+  const { notificationPermission: permission, requestNotifications } = useAttention()
   return (
     <div className="setting-row">
       <span className="setting-label">Notifications</span>

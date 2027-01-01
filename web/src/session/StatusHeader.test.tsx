@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { StatusHeader } from './StatusHeader'
+import { ToastProvider } from '../ui/toastContext'
 import { oneshotTitle } from './OneshotBadge'
 import type { CtlState, SessionInfo, SessionStatus } from '../api/types'
 import { AuthProvider } from '../providers/auth'
@@ -65,12 +66,16 @@ function zero() {
 // swarm listing and the badge reads the workspace attention model. A router
 // wraps it because the workspace provider routes notification click-through.
 function headerTree(snap: CtlState) {
+  return <ToastProvider push={() => 0}>{headerShell(snap)}</ToastProvider>
+}
+
+function headerShell(snap: CtlState) {
   return (
     <MemoryRouter>
       <AuthProvider>
         <SwarmProvider>
           <WorkspaceProvider>
-            <StatusHeader sessionId={snap.session.id} onToast={vi.fn()} snap={snap} />
+            <StatusHeader sessionId={snap.session.id} snap={snap} />
           </WorkspaceProvider>
         </SwarmProvider>
       </AuthProvider>
@@ -114,7 +119,7 @@ describe('StatusHeader identity', () => {
   it('sizes the session title through the shared page-title class', async () => {
     renderNamed([listingRow({ title: 'nightly sweep' })])
 
-    // theme.css owns the scale; no inline body-size reset remains on titles
+    // the stylesheet owns the scale; no inline body-size reset remains on titles
     const title = await screen.findByRole('heading', { level: 1, name: /nightly sweep/ })
     expect(title).toHaveClass('page-title')
     expect(title).not.toHaveAttribute('style')

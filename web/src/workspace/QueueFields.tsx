@@ -1,27 +1,26 @@
 import type { ReactElement, ReactNode } from 'react'
 
 import { ChainLinkIcon } from '../ui/icons'
-import { PromptEditor, sessionSource, workspaceSource } from '../ui/PromptEditor'
+import { PromptEditor } from '../ui/PromptEditor'
+import { sessionSource, workspaceSource } from '../ui/promptSource'
+import { FormActions } from '../ui/FormActions'
 import { useAuth } from '../providers/auth'
 import { ModelSelect, WorkspaceSelect } from '../ui/LaunchFormFields'
 import type { QueueFollowForm } from './useQueueFollowForm'
-
-// queueSubmitLabel names the submit action for both shells' footers.
-export function queueSubmitLabel(): string {
-  return 'Chain new session'
-}
+import { HandoffFields } from './HandoffFields'
 
 // QueueFields renders the shared follow-up form body: the optional final
 // prompt, the required start prompt, the optional pre-delivery command and
-// the launch facts for the session the submit creates. Both shells (the
-// desktop modal and the mobile pushed screen) render it verbatim, each
-// passing its own footer of submit affordances.
+// the launch facts for the session the submit creates, ending in the one
+// editor-actions footer both shells share. Both shells (the desktop modal and
+// the mobile pushed screen) render it verbatim, each passing its own cancel
+// affordance.
 export function QueueFields({
   form,
-  footer,
+  cancel,
 }: {
   form: QueueFollowForm
-  footer?: ReactNode
+  cancel?: ReactNode
 }): ReactElement {
   const { home } = useAuth()
   return (
@@ -68,34 +67,14 @@ export function QueueFields({
         />
       </label>
 
-      <label className="prompt-field">
-        Pre-run command (optional)
-        <input
-          placeholder="e.g. git status --short"
-          value={form.command}
-          onChange={(ev) => form.setCommand(ev.target.value)}
-        />
-      </label>
-      {form.command.trim() !== '' && (
-        <p className="muted small-note">
-          Runs via sh -c just before the handoff, its output leading the start prompt.
-        </p>
-      )}
-
-      <span className="check-row">
-        <input
-          type="checkbox"
-          id="queue-stop-parent"
-          checked={form.stopParent}
-          onChange={(ev) => form.setStopParent(ev.target.checked)}
-        />
-        <label htmlFor="queue-stop-parent">Stop the parent session once the child starts</label>
-      </span>
-      {form.stopParent && (
-        <p className="muted small-note">
-          The parent stops once the handoff lands. A held seat keeps it running.
-        </p>
-      )}
+      <HandoffFields
+        command={form.command}
+        setCommand={form.setCommand}
+        stopParent={form.stopParent}
+        setStopParent={form.setStopParent}
+        outputLeadsLabel="the start prompt"
+        idPrefix="queue"
+      />
 
       <h3 className="section-title">Follow-up session</h3>
       <label className="prompt-field">
@@ -119,7 +98,11 @@ export function QueueFields({
           {form.error}
         </p>
       )}
-      {footer}
+      <FormActions
+        cancel={cancel}
+        submitLabel={form.saving ? 'Chaining…' : 'Chain new session'}
+        submitDisabled={form.saving || form.pending}
+      />
     </form>
   )
 }

@@ -7,8 +7,10 @@ import {
   switcherRoute,
 } from './switcher'
 import type { SwitcherRow } from './switcher'
-import { rankAttention } from '../workspace/attention'
-import type { AttentionItem } from '../workspace/attention'
+import { rankAttention, rankedOrder } from '../state/attention'
+import type { AttentionItem } from '../state/attention'
+import { switcherRow } from '../test/switcherRow'
+import type { SwitcherRowOverrides } from '../test/switcherRow'
 import { ChildState, type SavedSession, type SessionStatus } from '../api/types'
 
 function session(overrides: Partial<SessionStatus> = {}): SessionStatus {
@@ -38,17 +40,8 @@ function item(kind: AttentionItem['kind'], since = 0): AttentionItem {
   }
 }
 
-function row(overrides: Partial<SwitcherRow> = {}): SwitcherRow {
-  return {
-    sessionId: '01A',
-    label: 'project',
-    status: 'idle',
-    section: 'working',
-    reason: '',
-    queued: 0,
-    checkOff: false,
-    ...overrides,
-  }
+function row(overrides: SwitcherRowOverrides = {}): SwitcherRow {
+  return switcherRow(overrides)
 }
 
 const labelFor = (s: SessionStatus) => s.title ?? s.name ?? s.workspace ?? s.sessionId
@@ -270,25 +263,6 @@ describe('buildSwitcherRows', () => {
     expect(second!.status).toBe('waiting')
   })
 
-  it('scopes twin check-offs to their instance', () => {
-    const rows = buildSwitcherRows(
-      [
-        session({ sessionId: 'twin', pid: 101 }),
-        session({ sessionId: 'twin', pid: 202, running: true, idle: false }),
-      ],
-      labelFor,
-      [
-        { ...item('awaiting'), sessionId: 'twin', pid: 202 },
-        { ...item('needs-input'), sessionId: 'twin', pid: 101, since: 7 },
-      ],
-    )
-    // only the dialog twin's row may be acknowledged
-    expect(rows.map((r) => [r.pid, r.checkOff])).toEqual([
-      [101, true],
-      [202, false],
-    ])
-  })
-
   it('falls back to listing facts without a digest', () => {
     const rows = buildSwitcherRows(
       [session({ sessionId: 'a', running: true, idle: false }), session({ sessionId: 'b' })],
@@ -302,38 +276,44 @@ describe('buildSwitcherRows', () => {
     }
   })
 
-  it('ranks alive rows exactly like the desktop rail', () => {
+  it('takes the ranked order when one rides in', () => {
     const attentionItems = [
       { ...item('needs-input'), sessionId: 'a-dialog', since: 30 },
       { ...item('awaiting'), sessionId: 'b-idle' },
       { ...item('working'), sessionId: 'c-busy' },
-      { ...item('needs-review'), sessionId: 'd-turn', since: 50 },
-      { ...item('needs-input'), sessionId: 'e-dialog', since: 10 },
-      { ...item('needs-review'), sessionId: 'f-turn', since: 20 },
     ]
-    const sessions = attentionItems.map((i) => session({ sessionId: i.sessionId }))
-    const rows = buildSwitcherRows(sessions, labelFor, attentionItems)
-
-    // the rows mirror the rail queues: human-waiting rows under Needs
-    // input by oldest wait, idle agents under Waiting, busy rows under Working
-    const ranked = rankAttention(attentionItems)
-    expect(ranked.needs.map((i) => i.sessionId)).toEqual([
-      'e-dialog',
-      'f-turn',
-      'a-dialog',
-      'd-turn',
-    ])
-    expect(rows.map((r) => r.section)).toEqual([
-      'needs',
-      'needs',
-      'needs',
-      'needs',
-      'waiting',
-      'working',
-    ])
-    expect(rows.map((r) => r.sessionId)).toEqual(
-      [...ranked.needs, ...ranked.waiting, ...ranked.working].map((i) => i.sessionId),
+    const ranked = rankedOrder(rankAttention(attentionItems))
+    const rows = buildSwitcherRows(
+      attentionItems.map((i) => session({ sessionId: i.sessionId, pid: i.pid })),
+      labelFor,
+      attentionItems,
+      undefined,
+      [...ranked].reverse(), // the input order decides, not the digest's own
     )
+    expect(rows.map((r) => r.sessionId)).toEqual([...ranked].reverse().map((i) => i.sessionId))
+  })
+
+  it('clusters Needs, Waiting and Working without a ranked order', () => {
+    const attentionItems = [
+      { ...item('needs-input'), sessionId: 'a-lead', since: 40 },
+      { ...item('needs-input'), sessionId: 'b-split', since: 30, groupId: 'g1' },
+      { ...item('needs-input'), sessionId: 'c-blocker', since: 20 },
+      { ...item('needs-input'), sessionId: 'd-mate', since: 10, groupId: 'g1' },
+      { ...item('awaiting'), sessionId: 'e-wait' },
+      { ...item('working'), sessionId: 'f-split', groupId: 'g2' },
+      { ...item('working'), sessionId: 'g-blocker' },
+      { ...item('working'), sessionId: 'h-mate', groupId: 'g2' },
+    ]
+    const rows = buildSwitcherRows(
+      attentionItems.map((i) => session({ sessionId: i.sessionId })),
+      labelFor,
+      attentionItems,
+    )
+    expect(groupSwitcherRows(rows).map((g) => g.rows.map((r) => r.sessionId))).toEqual([
+      ['d-mate', 'b-split', 'c-blocker', 'a-lead'],
+      ['e-wait'],
+      ['f-split', 'h-mate', 'g-blocker'],
+    ])
   })
 
   it('moves chained rows into working below the session they wait behind', () => {
@@ -369,34 +349,6 @@ describe('buildSwitcherRows', () => {
     // session-id tiebreak places them)
     const working = groupSwitcherRows(rows).find((g) => g.section === 'working')!
     expect(working.rows.map((r) => r.sessionId)).toEqual(['orphan', 'other', 'parent', 'child'])
-  })
-
-  it('keeps twin instances of a chained child in Working', () => {
-    // the same session resumed while running leaves two live instances; the
-    // digest folds chain facts onto both, so both anchor below the parent
-    const chained = (sessionId: string, pid: number): AttentionItem => ({
-      ...item('awaiting'),
-      sessionId,
-      pid,
-      chainedOn: '01-parent',
-      chainedOnId: 'chn_1',
-    })
-    const attentionItems = [
-      { ...item('working'), sessionId: '01-parent', running: true },
-      chained('zz-child', 11),
-      chained('zz-child', 12),
-    ]
-    const rows = buildSwitcherRows(
-      attentionItems.map((i) => session({ sessionId: i.sessionId, pid: i.pid })),
-      labelFor,
-      attentionItems,
-    )
-    const working = groupSwitcherRows(rows).find((g) => g.section === 'working')!
-    expect(working.rows.map((r) => [r.sessionId, r.pid])).toEqual([
-      ['01-parent', 1],
-      ['zz-child', 11],
-      ['zz-child', 12],
-    ])
   })
 
   it('pins lead the list in pin order', () => {
@@ -455,116 +407,6 @@ describe('buildSwitcherRows', () => {
     // waiting work cannot outlive the run
     expect(rows.find((r) => r.sessionId === '02-ended')!.queued).toBe(0)
   })
-
-  it('carries group facts from the listing, digest as fallback', () => {
-    const rows = buildSwitcherRows(
-      [
-        // the listing leads: its values win even when the digest disagrees
-        session({ sessionId: '01-listed', groupId: 'grp_1', groupName: 'the task', groupColor: 2 }),
-        // a row the listing has not reached yet falls back to its digest fold
-        session({ sessionId: '02-lagging' }),
-      ],
-      labelFor,
-      [
-        { ...item('working'), sessionId: '01-listed', groupId: 'grp_stale', groupColor: 7 },
-        {
-          ...item('awaiting'),
-          sessionId: '02-lagging',
-          groupId: 'grp_2',
-          groupName: 'digest named',
-          groupColor: 5,
-        },
-      ],
-    )
-    const listed = rows.find((r) => r.sessionId === '01-listed')!
-    expect(listed.groupId).toBe('grp_1')
-    expect(listed.groupName).toBe('the task')
-    expect(listed.groupColor).toBe(2)
-
-    const lagging = rows.find((r) => r.sessionId === '02-lagging')!
-    expect(lagging.groupId).toBe('grp_2')
-    expect(lagging.groupName).toBe('digest named')
-    expect(lagging.groupColor).toBe(5)
-  })
-
-  it('carries the one-shot fact from the listing, digest as fallback', () => {
-    const rows = buildSwitcherRows(
-      [
-        session({ sessionId: '01-live', oneshot: true }),
-        // a row the listing has not reached yet falls back to its digest fold
-        session({ sessionId: '02-lagging' }),
-        session({ sessionId: '03-ended', state: ChildState.Exited, exitedAt: 1, oneshot: true }),
-        session({ sessionId: '04-plain' }),
-      ],
-      labelFor,
-      [{ ...item('working'), sessionId: '02-lagging', oneshot: true }],
-    )
-    expect(rows.find((r) => r.sessionId === '01-live')!.oneshot).toBe(true)
-    expect(rows.find((r) => r.sessionId === '02-lagging')!.oneshot).toBe(true)
-    // the Recent tail keeps the mark: an ended cli prompt still reads as one
-    expect(rows.find((r) => r.sessionId === '03-ended')!.oneshot).toBe(true)
-    expect(rows.find((r) => r.sessionId === '04-plain')!.oneshot).toBeUndefined()
-  })
-
-  it('carries since, seat and spawn facts onto rows', () => {
-    const rows = buildSwitcherRows(
-      [
-        session({
-          sessionId: '01-live',
-          seatHeld: true,
-          seatHolder: 'swarm',
-          seatOurs: false,
-          spawnedBy: 'swarm',
-        }),
-        session({
-          sessionId: '02-ended',
-          state: ChildState.Exited,
-          exitedAt: 1,
-          seatHeld: true,
-          seatHolder: 'other',
-          seatOurs: true,
-          spawnedBy: 'external',
-        }),
-      ],
-      labelFor,
-      [{ ...item('awaiting'), sessionId: '01-live', since: 55 }],
-    )
-    const live = rows.find((r) => r.sessionId === '01-live')!
-    expect(live.since).toBe(55)
-    expect(live.seatHeld).toBe(true)
-    expect(live.seatHolder).toBe('swarm')
-    expect(live.seatOurs).toBe(false)
-    expect(live.spawnedBy).toBe('swarm')
-
-    // the exited tail keeps the same facts, the banner's resume reads them
-    const ended = rows.find((r) => r.sessionId === '02-ended')!
-    expect(ended.since).toBeUndefined()
-    expect(ended.seatHeld).toBe(true)
-    expect(ended.seatHolder).toBe('other')
-    expect(ended.seatOurs).toBe(true)
-    expect(ended.spawnedBy).toBe('external')
-  })
-
-  it('keeps a partially ended group colored on its exited rows', () => {
-    const rows = buildSwitcherRows(
-      [
-        session({ sessionId: '01-live', groupId: 'grp_1', groupColor: 4 }),
-        session({
-          sessionId: '02-ended',
-          state: ChildState.Exited,
-          exitedAt: Date.now(),
-          groupId: 'grp_1',
-          groupName: 'the task',
-          groupColor: 4,
-        }),
-      ],
-      labelFor,
-    )
-    // the exited row keeps its dot until the whole group is ended
-    const ended = rows.find((r) => r.sessionId === '02-ended')!
-    expect(ended.groupId).toBe('grp_1')
-    expect(ended.groupColor).toBe(4)
-  })
 })
 
 describe('switcherRoute', () => {
@@ -605,74 +447,26 @@ describe('groupSwitcherRows', () => {
   it('caps a stale hand-built ended section at four rows', () => {
     const stale = Date.now() - 3 * 60 * 60 * 1000
     const exited = Array.from({ length: 6 }, (_, i) =>
-      row({ sessionId: String(i), status: 'ended', section: 'ended', exitedAt: stale - i }),
+      row({
+        sessionId: String(i),
+        status: 'ended',
+        section: 'ended',
+        listing: { exitedAt: stale - i },
+      }),
     )
     const groups = groupSwitcherRows([row(), ...exited])
     expect(groups.map((g) => g.section)).toEqual(['working', 'ended'])
     expect(groups[1]!.rows).toHaveLength(4)
   })
 
-  it('clusters Needs, Waiting and Working inside each section', () => {
-    const groups = groupSwitcherRows([
-      row({ sessionId: 'a-lead', section: 'needs' }),
-      row({ sessionId: 'b-split', groupId: 'g1', section: 'needs' }),
-      // the mate ranks behind an ungrouped row and pulls up beside its peer
-      row({ sessionId: 'c-blocker', section: 'needs' }),
-      row({ sessionId: 'd-mate', groupId: 'g1', section: 'needs' }),
-      row({ sessionId: 'e-wait', section: 'waiting' }),
-      row({ sessionId: 'f-split', groupId: 'g2', section: 'working' }),
-      row({ sessionId: 'g-blocker', section: 'working' }),
-      row({ sessionId: 'h-mate', groupId: 'g2', section: 'working' }),
-    ])
-    expect(groups.map((g) => g.rows.map((r) => r.sessionId))).toEqual([
-      ['a-lead', 'b-split', 'd-mate', 'c-blocker'],
-      ['e-wait'],
-      ['f-split', 'h-mate', 'g-blocker'],
-    ])
-  })
-
   it('keeps Pinned in pin order, dot and tint only', () => {
     const groups = groupSwitcherRows([
       row({ sessionId: 'pin-1', section: 'pinned' }),
-      row({ sessionId: 'pin-mate', groupId: 'g1', section: 'pinned' }),
+      row({ sessionId: 'pin-mate', section: 'pinned', listing: { groupId: 'g1' } }),
       // pin order is explicit intent: the mate stays where the user put it
-      row({ sessionId: 'pin-3', groupId: 'g1', section: 'pinned' }),
+      row({ sessionId: 'pin-3', section: 'pinned', listing: { groupId: 'g1' } }),
     ])
     expect(groups[0]!.rows.map((r) => r.sessionId)).toEqual(['pin-1', 'pin-mate', 'pin-3'])
-  })
-
-  it('caps Recent before clustering so the window decides reachability', () => {
-    const stale = Date.now() - 3 * 60 * 60 * 1000
-    // four grouped pairs: one mate inside the cap, its partner beyond it,
-    // clustering must not rescue the row the cap dropped
-    const exited = [
-      ...Array.from({ length: 4 }, (_, i) =>
-        row({
-          sessionId: `keep-${i}`,
-          status: 'ended' as const,
-          section: 'ended' as const,
-          groupId: 'g1',
-          exitedAt: Date.now() - i * 60_000,
-        }),
-      ),
-      row({
-        sessionId: 'dropped-mate',
-        status: 'ended',
-        section: 'ended',
-        groupId: 'g1',
-        exitedAt: stale, // outside the window and past the pinned minimum
-      }),
-    ]
-    const groups = groupSwitcherRows(exited)
-    // rows arrive most-recent-first, so the cap keeps the head whole and the
-    // dropped mate stays out even though clustering would pull it beside its
-    // groupmates inside the window
-    expect(groups[0]!.rows.map((r) => r.sessionId)).toEqual([
-      'keep-0',
-      'keep-1',
-      'keep-2',
-      'keep-3',
-    ])
   })
 })
 

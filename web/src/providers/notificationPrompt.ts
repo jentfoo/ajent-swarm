@@ -7,6 +7,7 @@
 //
 // Corrupt or unreadable storage degrades to showing the prompt again, which is
 // acceptable for an opt-in (see swarm.notifyPrompt.v1 handling).
+import { readStored, writeStored } from '../lib/storage'
 import type { NotificationPermission } from './notifications'
 
 const storageKey = 'swarm.notifyPrompt.v1'
@@ -24,25 +25,21 @@ function emptyRecord(): PromptRecord {
 }
 
 function readRecord(): PromptRecord {
-  try {
-    const raw = localStorage.getItem(storageKey)
-    if (raw === null) return emptyRecord()
-    const parsed = JSON.parse(raw) as Partial<PromptRecord>
-    return {
-      dismissedAt: typeof parsed.dismissedAt === 'number' ? parsed.dismissedAt : 0,
-      dismissals: typeof parsed.dismissals === 'number' ? parsed.dismissals : 0,
-    }
-  } catch {
-    return emptyRecord() // corrupt storage reads as fresh
-  }
+  return readStored(
+    storageKey,
+    (raw) => {
+      const parsed = raw as Partial<PromptRecord>
+      return {
+        dismissedAt: typeof parsed?.dismissedAt === 'number' ? parsed.dismissedAt : 0,
+        dismissals: typeof parsed?.dismissals === 'number' ? parsed.dismissals : 0,
+      }
+    },
+    emptyRecord(),
+  ) // corrupt storage reads as fresh
 }
 
 function writeRecord(record: PromptRecord): void {
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(record))
-  } catch {
-    // Persisting dismissals is best effort.
-  }
+  writeStored(storageKey, record) // persisting dismissals is best effort
 }
 
 // notificationsPromptDue reports whether the offer may surface now: permission

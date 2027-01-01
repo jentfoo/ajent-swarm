@@ -4,6 +4,7 @@
 // submit is accepted (composer-draft-policy.md). Reads and writes are best
 // effort: corrupt storage, quota pressure and privacy modes degrade to drafts
 // that merely live shorter.
+import { readStored, writeStored } from '../lib/storage'
 
 const storageKey = 'swarm.drafts.v1'
 
@@ -11,20 +12,17 @@ const storageKey = 'swarm.drafts.v1'
 // pressuring the localStorage quota shared with every other store.
 const maxStoredChars = 512 * 1024
 
-function readAll(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(storageKey)
-    if (raw === null) return {}
-    const parsed: unknown = JSON.parse(raw)
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    const out: Record<string, string> = {}
-    for (const [id, text] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof text === 'string') out[id] = text
-    }
-    return out
-  } catch {
-    return {} // corrupt storage reads as fresh
+function parseAll(raw: unknown): Record<string, string> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: Record<string, string> = {}
+  for (const [id, text] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof text === 'string') out[id] = text
   }
+  return out
+}
+
+function readAll(): Record<string, string> {
+  return readStored(storageKey, parseAll, {}) // corrupt storage reads as fresh
 }
 
 // One read per page load, writes keep the map current, so views can remount
@@ -40,15 +38,12 @@ reload()
 // memory-only without truncation, and a draft that grows past the cap drops
 // its stored copy instead of leaving stale text for a reload to restore.
 function persist(): void {
-  try {
-    const stored: Record<string, string> = {}
-    for (const [id, text] of drafts) {
-      if (text.length <= maxStoredChars) stored[id] = text
-    }
-    localStorage.setItem(storageKey, JSON.stringify(stored))
-  } catch {
-    // Persisting drafts is best effort.
+  const stored: Record<string, string> = {}
+  for (const [id, text] of drafts) {
+    if (text.length <= maxStoredChars) stored[id] = text
   }
+  // persisting drafts is best effort
+  writeStored(storageKey, stored)
 }
 
 export function readDraft(sessionId: string): string {

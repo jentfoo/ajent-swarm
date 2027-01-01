@@ -46,7 +46,38 @@ export interface ToolProgressView {
   lines?: number
 }
 
-interface ToolCallView {
+// ImageView is one image block riding a prompt or a tool result.
+export interface ImageView {
+  mediaType: string
+  data?: string // base64 body; absent when the server deferred it
+}
+
+// imageMediaTypes allowlists the raster types an <img> may render from a
+// transcript block, so no other declared type ever builds a data: URL.
+const imageMediaTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+
+// isRenderableImage reports whether a block's media type passes the allowlist.
+// Types are case-insensitive and may carry parameters, both normalized here so
+// a transcript cannot smuggle one past the check.
+export function isRenderableImage(mediaType: string): boolean {
+  return imageMediaTypes.has(mediaType.split(';')[0].trim().toLowerCase())
+}
+
+// ToolResultView is one tool result as both the live buffer and the committed
+// derivation render it.
+export interface ToolResultView {
+  callId: string
+  toolName?: string
+  text: string // display text when set, else the joined content bodies
+  images: ImageView[]
+  isError: boolean
+  fault?: string // upstream error notice carrying the panic's fault location
+}
+
+// ToolCallView is one tool call as every card renders it: the live buffer's
+// streaming shape and the committed derivation's folded one share the type,
+// so ToolCallCard takes one contract.
+export interface ToolCallView {
   id: string
   name: string
   label?: string // header text, kept only for user-shell cards ('! cmd')
@@ -54,10 +85,26 @@ interface ToolCallView {
   excluded?: boolean // a `!!` run: output never reaches context or the transcript
   input?: unknown
   progress?: ToolProgressView
-  outputs: string[] // streamed deltas painted so far; result.output adds nothing when set
-  result?: { output: string; error: boolean; fault?: string }
+  outputs: string[] // streamed deltas painted so far; result.text adds nothing when set
+  result?: ToolResultView
   verdict?: string // permit outcome chip, e.g. 'auto allowed'
   closed?: boolean // turn ended before a result arrived; never shows "running"
+}
+
+// SettledCall is the settle slice the waiting/settled rules read, so a
+// partial call (the sub-agent filter's Pick) answers the same rule.
+type SettledCall = Pick<ToolCallView, 'result' | 'closed'>
+
+// toolWaiting reports whether a call still runs: no result and the turn has
+// not ended under it. Shell cards included, their result is just late.
+export function toolWaiting(t: SettledCall): boolean {
+  return t.result === undefined && !t.closed
+}
+
+// toolSettled reports whether a call finished: a result landed or the turn
+// ended first.
+export function toolSettled(t: SettledCall): boolean {
+  return t.result !== undefined || t.closed === true
 }
 
 // LiveTurn buffers one in-flight turn's stream. Tolerant ordering holds:
@@ -256,7 +303,7 @@ function zeroUsage() {
 // MessageEntryData is a committed 'message' entry's data shape, decoded by
 // the reducer (queueIds) and transcript derivation (role, content, stop,
 // injected/replayed marking) alike.
-export interface MessageEntryData {
+interface MessageEntryData {
   message?: { role?: string; content?: unknown }
   stop?: string
   injected?: boolean
@@ -267,6 +314,21 @@ export interface MessageEntryData {
 function decode<T>(data: unknown): T | undefined {
   if (data === undefined || data === null || typeof data !== 'object') return undefined
   return data as T
+}
+
+// messageOf decodes one committed message entry's role and content blocks,
+// the shape every consumer above the reducer reads through instead of
+// re-casting the entry data.
+export function messageOf(entry: Entry): {
+  role?: string
+  blocks: ContentBlockView[]
+  data: MessageEntryData
+} {
+  const data = decode<MessageEntryData>(entry.data) ?? {}
+  const blocks = Array.isArray(data.message?.content)
+    ? (data.message!.content as ContentBlockView[])
+    : []
+  return { role: data.message?.role, blocks, data }
 }
 
 // --- reducer ---
@@ -741,7 +803,7 @@ function permitVerdict(text: string): string | undefined {
 function attachPermitVerdict(state: AppliedSessionState, label: string): boolean {
   const tools = state.live?.tools
   if (!tools) return false
-  const idx = tools.findLastIndex((t) => t.result === undefined)
+  const idx = tools.findLastIndex((t) => toolWaiting(t))
   if (idx < 0) return false
   state.permitVerdicts = boundedAppend(
     state.permitVerdicts,
@@ -881,15 +943,18 @@ function applyToolEvent(
       const d = decode<{ id?: string; name?: string; output?: string; error?: boolean }>(ev.data)
       if (!isValidId(d?.id)) return next
       // Result without a start still renders the header.
-      const result: NonNullable<ToolCallView['result']> = {
-        output: d.output ?? '',
-        error: d.error ?? false,
+      const result: ToolResultView = {
+        callId: d.id!,
+        toolName: d.name,
+        text: d.output ?? '',
+        images: [],
+        isError: d.error ?? false,
       }
-      if (result.error && result.output !== '') {
+      if (result.isError && result.text !== '') {
         // Upstream's recover path emits its fault-location notice immediately
         // before this result, surface it on the failed card.
         const fault = next.notices.findLast(
-          (n) => n.level === 'error' && n.text.startsWith(result.output),
+          (n) => n.level === 'error' && n.text.startsWith(result.text),
         )
         if (fault !== undefined) result.fault = fault.text
       }
@@ -1004,9 +1069,7 @@ function closeLiveTurn(live: LiveTurn | null): LiveTurn | null {
   if (live === null) return null
   // A staged shell run outlives the turn: its card neither seals nor counts
   // the buffer empty, so it keeps painting until its own result arrives.
-  const tools = live.tools.map((t) =>
-    t.result || t.closed || t.shell ? t : { ...t, closed: true },
-  )
+  const tools = live.tools.map((t) => (toolSettled(t) || t.shell ? t : { ...t, closed: true }))
   const empty =
     live.text === '' &&
     live.thinking === '' &&

@@ -553,8 +553,8 @@ describe('applierReducer live turn buffers', () => {
     )
     const tool = s.live?.tools[0]
     expect(tool?.outputs).toEqual(['contents'])
-    // A surface that already painted the deltas ignores result.output.
-    expect(tool?.result?.output).toBe('contents done')
+    // A surface that already painted the deltas ignores result.text.
+    expect(tool?.result?.text).toBe('contents done')
 
     // A result for a never-started call still renders its header.
     const s2 = apply(
@@ -562,7 +562,13 @@ describe('applierReducer live turn buffers', () => {
       ev('tool.result', 1, { id: 'callX', name: 'bash', output: '', error: true }),
     )
     expect(s2.live?.tools[0]).toMatchObject({ id: 'callX', name: 'bash' })
-    expect(s2.live?.tools[0].result).toEqual({ output: '', error: true })
+    expect(s2.live?.tools[0].result).toEqual({
+      callId: 'callX',
+      toolName: 'bash',
+      text: '',
+      images: [],
+      isError: true,
+    })
   })
 
   it('clears compose progress on the done frame', () => {
@@ -1488,7 +1494,7 @@ describe('applierReducer user shell cards', () => {
     expect(s.live?.tools[0]).toMatchObject({
       id: 'shell-1',
       outputs: ['on main'],
-      result: { output: 'on main' },
+      result: { callId: 'shell-1', toolName: 'bash', text: 'on main', images: [], isError: false },
     })
   })
 

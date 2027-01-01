@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react'
 
-import { ChainTargets, chainPickerIntro } from '../workspace/ChainPicker'
-import { ChainFields, chainSubmitLabel } from '../workspace/ChainFields'
+import { ChainTargets, chainPickerIntro } from '../session/ChainTargets'
+import { ChainFields } from '../workspace/ChainFields'
 import type { ChainForm } from '../workspace/useChainForm'
 import { PushedScreen } from './PushedScreen'
 
@@ -63,17 +63,7 @@ export function ChainEditorScreen({
       }}
     >
       <div className="settings-screen-body">
-        <ChainFields
-          form={form}
-          footer={
-            <div className="editor-actions">
-              <span className="spacer" style={{ flex: 1 }} />
-              <button className="primary" type="submit" disabled={form.saving}>
-                {chainSubmitLabel(form.editing, form.saving)}
-              </button>
-            </div>
-          }
-        />
+        <ChainFields form={form} />
       </div>
     </PushedScreen>
   )

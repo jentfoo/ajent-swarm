@@ -26,6 +26,7 @@ export function RunDetail({ run, onClose }: { run: Run; onClose: () => void }) {
       label={`Run ${run.id}`}
       className="run-detail"
       showClose
+      historyLayer // mounts as its own history entry, so platform back peels it
       cardRef={scrollRef}
       onClose={onClose}
     >

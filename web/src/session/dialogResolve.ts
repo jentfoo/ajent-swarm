@@ -5,6 +5,7 @@ import { describeError } from '../api/errors'
 import { sessions } from '../api/endpoints'
 import type { ResolveAnswer } from '../api/types'
 import type { ApplierAction } from '../state/eventApplier'
+import { useInFlight } from '../hooks/primitives/useInFlight'
 
 // DialogAnswer is one answer body without its dialog id, the resolve hook owns
 // that, so callers never repeat it per control.
@@ -14,6 +15,25 @@ type DialogAnswer = Omit<ResolveAnswer, 'dialogId'>
 // that landed or was settled benignly, false a refusal that left the dialog
 // standing, so attention settles and ownership releases ride facts only.
 export type DialogAnswerOutcome = (dialogId: number, landed: boolean) => void
+
+// postDialogResolve posts one full answer body: true when the answer landed
+// or settled benignly (another surface's answer already won), false on a
+// refusal, which it hands to `onRefusal` for surfaces that show a message.
+// No UI state changes here.
+export async function postDialogResolve(
+  sessionId: string,
+  body: ResolveAnswer,
+  onRefusal?: (err: unknown) => void,
+): Promise<boolean> {
+  try {
+    await sessions.resolve(sessionId, body)
+    return true
+  } catch (err) {
+    const landed = err instanceof ApiError && err.code === 'settled'
+    if (!landed) onRefusal?.(err)
+    return landed
+  }
+}
 
 interface DialogResolve {
   busy: boolean
@@ -38,41 +58,37 @@ export function useDialogResolve(
   onAnsweredLocally: (dialogId: number) => void,
   onAnswerOutcome: DialogAnswerOutcome,
 ): DialogResolve {
-  const [busy, setBusy] = useState(false)
+  const flight = useInFlight()
   const [error, setError] = useState('')
 
   const resolve = useCallback(
     async (body: DialogAnswer): Promise<boolean> => {
-      if (busy) return false
-      setBusy(true)
+      if (!flight.enter()) return false
       setError('')
       // ownership rides the submit, not the response: the settled frame takes
       // the stream and can land first
       onAnsweredLocally(dialogId)
       let landed: boolean
       try {
-        await sessions.resolve(sessionId, { ...body, dialogId })
-        landed = true
-      } catch (err) {
-        // settled is benign: another surface's answer already won
-        landed = err instanceof ApiError && err.code === 'settled'
-        if (!landed) setError(describeError(err, 'Resolve failed.'))
+        landed = await postDialogResolve(sessionId, { ...body, dialogId }, (err) =>
+          setError(describeError(err, 'Resolve failed.')),
+        )
       } finally {
-        setBusy(false)
+        flight.leave()
       }
       // the outcome rides the response, never the submit: a refusal must
       // release the claim it optimistically took above
       onAnswerOutcome(dialogId, landed)
       return landed
     },
-    [busy, sessionId, dialogId, onAnsweredLocally, onAnswerOutcome],
+    [flight, sessionId, dialogId, onAnsweredLocally, onAnswerOutcome],
   )
 
-  return { busy, error, resolve }
+  return { busy: flight.busy, error, resolve }
 }
 
 // DialogAnswerProps are the dock answer callbacks a session surface binds.
-export interface DialogAnswerProps {
+interface DialogAnswerProps {
   onAnsweredLocally: (dialogId: number) => void
   onAnswerOutcome: DialogAnswerOutcome
 }

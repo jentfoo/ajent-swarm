@@ -1,13 +1,14 @@
 import { useState } from 'react'
 
 import { ApiError } from '../api/client'
+import { useDraftReset } from '../hooks/useDraftReset'
 import { describeError, launchPendingCopy } from '../api/errors'
 import { fleet, sessions as sessionAPI } from '../api/endpoints'
 import { childEnded } from '../api/types'
 import { useLaunchFacts } from '../hooks/useLaunchFacts'
-import { useSessionNamer } from '../session/useSessionLabel'
+import { useSessionNamer } from '../hooks/useSessionLabel'
 import { useSwarm } from '../providers/swarm'
-import { useWorkspace } from '../providers/workspace'
+import { useDrafts } from '../providers/workspace'
 import type { Chain, ModelState } from '../api/types'
 import type { QueueDraft } from '../providers/workspace'
 
@@ -81,7 +82,7 @@ export interface QueueFollowForm {
 // parent. onDone fires after both calls land.
 export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void): QueueFollowForm {
   const { sessions, refreshSessions, refreshAttention } = useSwarm()
-  const { rememberChain } = useWorkspace()
+  const { rememberChain } = useDrafts()
   const nameFor = useSessionNamer()
   const facts = useLaunchFacts()
 
@@ -97,13 +98,8 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
   const [saving, setSaving] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  // seen starts null so a first draft already riding the mount prefills too
-  const [seenDraft, setSeenDraft] = useState<QueueDraft | null>(null)
-
-  // fields reset per draft through the render-time prop-change pattern: a
-  // shell stays mounted while sessions swap beneath it
-  if (draft !== seenDraft) {
-    setSeenDraft(draft)
+  // fields reset per draft: a shell stays mounted while sessions swap beneath it
+  useDraftReset(draft, () => {
     if (draft !== null) {
       setName('')
       setFinalPrompt('')
@@ -120,7 +116,7 @@ export function useQueueFollowForm(draft: QueueDraft | null, onDone: () => void)
     }
     setError('')
     setPending(false)
-  }
+  })
 
   const parentName = draft === null ? '' : nameFor(draft.parentId)
   const workspace = workspaceChoice === '' ? customWorkspace : workspaceChoice

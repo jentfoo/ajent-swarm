@@ -2,30 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { describeError, launchPendingCopy } from '../api/errors'
 import { fleet } from '../api/endpoints'
-import type { LaunchRequest, LaunchResult } from '../api/types'
+import type { LaunchResult } from '../api/types'
 import { useAuth } from '../providers/auth'
+import type { LaunchFormController, LaunchTarget } from '../ui/LaunchFormFields'
 import { reportLaunchGroup } from './reportLaunchGroup'
-
-// LaunchTarget is the launch body a surface owns: the mode plus its optional
-// target. Workspace and model come from the shared form state.
-export type LaunchTarget = Pick<LaunchRequest, 'mode' | 'target'>
-
-export interface LaunchFormController {
-  workspaceChoice: string // '' reveals the custom path input
-  setWorkspaceChoice: (choice: string) => void
-  customWorkspace: string
-  setCustomWorkspace: (path: string) => void
-  workspace: string // the resolved pick: the chosen option, or the custom path
-  model: string // '' rides ajent's default
-  setModel: (key: string) => void
-  busy: boolean
-  error: string
-  // launch posts one request built from the form state, it resolves the launch
-  // result, or null with the error already surfaced. Busy holds through a
-  // success because every caller navigates away on it. An automatic group
-  // announces through the launch stack before the caller navigates.
-  launch: (target: LaunchTarget) => Promise<LaunchResult | null>
-}
 
 // useLaunchForm is the launch facts form body every launcher surface shares:
 // the workspace select with its custom-path reveal, the model select, and the

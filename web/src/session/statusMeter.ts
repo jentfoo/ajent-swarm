@@ -1,3 +1,4 @@
+import { trimZero } from '../lib/text'
 import type { ContextData, UsageState } from '../api/types'
 
 // The status bar's numeric facts, kept out of the component so the meter math
@@ -13,7 +14,7 @@ const dangerPct = 90
 
 // contextBudget is the denominator the meter fills against: the compaction
 // threshold when set, else the window.
-export function contextBudget(ctx: ContextData): number {
+function contextBudget(ctx: ContextData): number {
   return ctx.compact > 0 ? ctx.compact : ctx.window
 }
 
@@ -68,13 +69,8 @@ export function usageTitle(usage: UsageState): string {
 
 // formatTokens abbreviates a token count as 950, 12.5k or 1.2M, matching
 // ajent's strutil.FormatTokens so both surfaces read the same.
-export function formatTokens(n: number): string {
+function formatTokens(n: number): string {
   if (n >= 1_000_000) return trimZero((n / 1_000_000).toFixed(1)) + 'M'
   if (n >= 1_000) return trimZero((n / 1_000).toFixed(1)) + 'k'
   return String(n)
-}
-
-// trimZero drops a trailing ".0" so 200_000 reads 200k, not 200.0k.
-function trimZero(s: string): string {
-  return s.endsWith('.0') ? s.slice(0, -2) : s
 }

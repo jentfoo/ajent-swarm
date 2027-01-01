@@ -1,9 +1,36 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReactElement } from 'react'
 
-import { LiveStreamBlock } from './LiveStreamBlock'
+import { LiveStreamBlock, LiveThinkingProvider } from './LiveStreamBlock'
+import { AgentJobsProvider } from './useAgentJobs'
+import type { AgentJobs } from './useAgentJobs'
 import type { LiveTurn } from '../state/eventApplier'
+
+// Block mounts the live row under the scoped providers the session body
+// supplies in production: the thinking toggle and the pull listing.
+function Block({
+  live,
+  activity,
+  dialogOpen,
+  onThinkingToggle = () => {},
+  agentJobs,
+}: {
+  live: LiveTurn
+  activity?: Parameters<typeof LiveStreamBlock>[0]['activity']
+  dialogOpen?: boolean
+  onThinkingToggle?: (open: boolean) => void
+  agentJobs?: AgentJobs
+}): ReactElement {
+  return (
+    <AgentJobsProvider jobs={agentJobs}>
+      <LiveThinkingProvider onToggle={onThinkingToggle}>
+        <LiveStreamBlock live={live} activity={activity} dialogOpen={dialogOpen} />
+      </LiveThinkingProvider>
+    </AgentJobsProvider>
+  )
+}
 
 // The live thinking panel renders uncontrolled: manual toggles survive every
 // render and only a flip of the applier's intent is written through. rAF runs
@@ -40,30 +67,32 @@ function thinkingPanel(): HTMLDetailsElement | null {
 // noopToggle satisfies the applier callback every live block must report through
 const noopToggle = () => {}
 
+// resultView builds the committed shape a finished card carries
+function resultView(text: string): LiveTurn['tools'][number]['result'] {
+  return { callId: '', text, images: [], isError: false }
+}
+
 describe('LiveStreamBlock thinking panel', () => {
   it('mounts expanded from the applier intent', () => {
-    render(<LiveStreamBlock live={liveFor({ thinking: 'hmm' })} onThinkingToggle={() => {}} />)
+    render(<Block live={liveFor({ thinking: 'hmm' })} onThinkingToggle={() => {}} />)
     expect(thinkingPanel()?.open).toBe(true)
   })
 
   it('seeds a remounted stream with the recorded intent', () => {
     const { rerender } = render(
-      <LiveStreamBlock live={liveFor({ thinking: 'one' })} onThinkingToggle={() => {}} />,
+      <Block live={liveFor({ thinking: 'one' })} onThinkingToggle={() => {}} />,
     )
 
     // step one ends and its content hands off, unmounting the panel
     rerender(
-      <LiveStreamBlock
-        live={liveFor({ thinking: '', thinkingOpen: false })}
-        onThinkingToggle={() => {}}
-      />,
+      <Block live={liveFor({ thinking: '', thinkingOpen: false })} onThinkingToggle={() => {}} />,
     )
     expect(screen.queryByText('thinking…')).not.toBeInTheDocument()
 
     // a mid-turn remount seeds from intent, which is how an applier-recorded
     // user collapse survives the handoff between steps
     rerender(
-      <LiveStreamBlock
+      <Block
         live={liveFor({ thinking: 'two', thinkingOpen: false })}
         onThinkingToggle={() => {}}
       />,
@@ -75,7 +104,7 @@ describe('LiveStreamBlock thinking panel', () => {
     const onThinkingToggle = vi.fn()
     const user = userEvent.setup()
     const { rerender } = render(
-      <LiveStreamBlock live={liveFor({ thinking: 'hmm' })} onThinkingToggle={onThinkingToggle} />,
+      <Block live={liveFor({ thinking: 'hmm' })} onThinkingToggle={onThinkingToggle} />,
     )
 
     await user.click(screen.getByText('thinking…'))
@@ -85,17 +114,14 @@ describe('LiveStreamBlock thinking panel', () => {
 
     // more deltas re-render with unchanged intent: nothing fights the click
     rerender(
-      <LiveStreamBlock
-        live={liveFor({ thinking: 'hmm and more' })}
-        onThinkingToggle={onThinkingToggle}
-      />,
+      <Block live={liveFor({ thinking: 'hmm and more' })} onThinkingToggle={onThinkingToggle} />,
     )
     expect(onThinkingToggle).toHaveBeenCalledTimes(1)
     expect(thinkingPanel()?.open).toBe(false)
 
     // the applier honoring the toggle converges to the same closed panel
     rerender(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({ thinking: 'hmm and more', thinkingOpen: false })}
       />,
@@ -107,12 +133,12 @@ describe('LiveStreamBlock thinking panel', () => {
     const onThinkingToggle = vi.fn()
     const user = userEvent.setup()
     const { rerender } = render(
-      <LiveStreamBlock live={liveFor({ thinking: 'hmm' })} onThinkingToggle={onThinkingToggle} />,
+      <Block live={liveFor({ thinking: 'hmm' })} onThinkingToggle={onThinkingToggle} />,
     )
 
     // end-of-thinking collapses an untouched panel through the intent flip
     rerender(
-      <LiveStreamBlock
+      <Block
         live={liveFor({ thinking: 'hmm', thinkingOpen: false })}
         onThinkingToggle={onThinkingToggle}
       />,
@@ -123,7 +149,7 @@ describe('LiveStreamBlock thinking panel', () => {
     await user.click(screen.getByText('thinking…'))
     expect(onThinkingToggle).toHaveBeenCalledWith(true)
     rerender(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({ thinking: 'hmm', thinkingOpen: true })}
       />,
@@ -132,7 +158,7 @@ describe('LiveStreamBlock thinking panel', () => {
   })
 
   it('renders without a panel while nothing streamed yet', () => {
-    render(<LiveStreamBlock onThinkingToggle={noopToggle} live={liveFor()} />)
+    render(<Block onThinkingToggle={noopToggle} live={liveFor()} />)
     expect(screen.queryByText('thinking…')).not.toBeInTheDocument()
   })
 })
@@ -141,7 +167,7 @@ describe('LiveStreamBlock landmarks', () => {
   it('is a named group, never a live region', () => {
     // deltas land many times a second: the block must not narrate them, the
     // turn-end announcement in the surfaces speaks once instead
-    render(<LiveStreamBlock onThinkingToggle={noopToggle} live={liveFor({ text: 'streaming' })} />)
+    render(<Block onThinkingToggle={noopToggle} live={liveFor({ text: 'streaming' })} />)
 
     const block = screen.getByRole('group', { name: 'Live stream' })
     expect(block).toHaveClass('live-block')
@@ -153,7 +179,7 @@ describe('LiveStreamBlock landmarks', () => {
 describe('LiveStreamBlock tool cards', () => {
   it('headers a user shell card from its label', () => {
     render(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({
           tools: [{ id: 'shell-1', name: 'bash', label: '! make test', shell: true, outputs: [] }],
@@ -166,7 +192,7 @@ describe('LiveStreamBlock tool cards', () => {
 
   it('carries the excluded kind to a finished card', () => {
     render(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({
           tools: [
@@ -177,7 +203,7 @@ describe('LiveStreamBlock tool cards', () => {
               shell: true,
               excluded: true,
               outputs: [],
-              result: { output: 'clean', error: false },
+              result: resultView('clean'),
             },
           ],
         })}
@@ -188,7 +214,7 @@ describe('LiveStreamBlock tool cards', () => {
 
   it('shows a waiting poll card only its own job', () => {
     render(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({
           tools: [{ id: 'p2', name: 'agent_poll', input: { id: 'sub-2' }, outputs: [] }],
@@ -210,7 +236,7 @@ describe('LiveStreamBlock tool cards', () => {
     // A poll timeout is a landed result: the card goes quiet while the chips
     // band keeps every row until upstream clears it.
     render(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({
           tools: [
@@ -219,7 +245,7 @@ describe('LiveStreamBlock tool cards', () => {
               name: 'agent_poll',
               input: { id: 'sub-2' },
               outputs: [],
-              result: { output: 'sub-agent sub-2 still running after 3m', error: false },
+              result: resultView('sub-agent sub-2 still running after 3m'),
             },
           ],
         })}
@@ -239,7 +265,7 @@ describe('LiveStreamBlock tool cards', () => {
   it('ranks the chips band in submission order', () => {
     // parallel starts race to publish, rank keeps the list in job order
     render(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor()}
         activity={[
@@ -260,7 +286,7 @@ describe('LiveStreamBlock tool cards', () => {
       text: `sub-${i + 1}  working`,
       rank: i + 1,
     }))
-    render(<LiveStreamBlock onThinkingToggle={noopToggle} live={liveFor()} activity={rows} />)
+    render(<Block onThinkingToggle={noopToggle} live={liveFor()} activity={rows} />)
     const chips = document.querySelectorAll('.subagent-chips .sub-agent-chip')
     expect(chips).toHaveLength(5) // four rows plus the overflow line
     expect(chips[4].textContent).toBe('+2 more')
@@ -269,7 +295,7 @@ describe('LiveStreamBlock tool cards', () => {
 
   it('leaves non-agent cards without job lines', () => {
     render(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({
           tools: [
@@ -286,7 +312,7 @@ describe('LiveStreamBlock tool cards', () => {
 
   it('holds queued calls behind the gated one while a dialog blocks', () => {
     render(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         dialogOpen
         live={liveFor({
@@ -296,7 +322,7 @@ describe('LiveStreamBlock tool cards', () => {
               name: 'bash',
               input: { cmd: 'ls' },
               outputs: [],
-              result: { output: 'ok', error: false },
+              result: resultView('ok'),
             },
             { id: 'c2', name: 'bash', input: { cmd: 'rm -rf build' }, outputs: [] },
             { id: 'c3', name: 'bash', input: { cmd: 'make' }, outputs: [] },
@@ -312,7 +338,7 @@ describe('LiveStreamBlock tool cards', () => {
 
   it('paints every call again once the dialog settles', () => {
     const { rerender } = render(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         dialogOpen
         live={liveFor({
@@ -325,7 +351,7 @@ describe('LiveStreamBlock tool cards', () => {
     )
     expect(document.querySelector('[data-tool-id="c2"]')).toBeNull()
     rerender(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({
           tools: [
@@ -334,14 +360,14 @@ describe('LiveStreamBlock tool cards', () => {
               name: 'bash',
               input: { cmd: 'rm -rf build' },
               outputs: [],
-              result: { output: 'ok', error: false },
+              result: resultView('ok'),
             },
             {
               id: 'c2',
               name: 'bash',
               input: { cmd: 'make' },
               outputs: [],
-              result: { output: 'built', error: false },
+              result: resultView('built'),
             },
           ],
         })}
@@ -363,11 +389,7 @@ describe('LiveStreamBlock tool cards', () => {
       outputs: [],
     }
     const { rerender } = render(
-      <LiveStreamBlock
-        onThinkingToggle={noopToggle}
-        dialogOpen
-        live={liveFor({ tools: [edit] })}
-      />,
+      <Block onThinkingToggle={noopToggle} dialogOpen live={liveFor({ tools: [edit] })} />,
     )
     // the collapsed header names the file, the opened body keeps the path chip
     // and drops the op diffs
@@ -378,10 +400,10 @@ describe('LiveStreamBlock tool cards', () => {
 
     // the answer landed, the settled card paints its op diff again
     rerender(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({
-          tools: [{ ...edit, result: { output: 'edited a.go', error: false } }],
+          tools: [{ ...edit, result: resultView('edited a.go') }],
         })}
       />,
     )
@@ -392,7 +414,7 @@ describe('LiveStreamBlock tool cards', () => {
     const user = userEvent.setup()
     const stop = vi.fn()
     render(
-      <LiveStreamBlock
+      <Block
         onThinkingToggle={noopToggle}
         live={liveFor({
           tools: [{ id: 'p2', name: 'agent_poll', input: { id: 'sub-2' }, outputs: [] }],

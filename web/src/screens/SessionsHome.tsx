@@ -4,32 +4,45 @@ import { Link, useNavigate } from 'react-router'
 
 import { ChildState, childEnded } from '../api/types'
 import type { SessionStatus } from '../api/types'
-import { useArmedConfirm } from '../hooks/useArmedConfirm'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
 import { useLaunchFacts } from '../hooks/useLaunchFacts'
-import { useLaunchForm, type LaunchTarget } from '../hooks/useLaunchForm'
+import { useLaunchForm } from '../hooks/useLaunchForm'
 import { useNewSessionShortcut } from '../hooks/useNewSessionShortcut'
 import { useListSelection, linearRange } from '../hooks/useListSelection'
-import { useResume, blockedResumeReason } from '../hooks/useResume'
-import { useStop } from '../hooks/useStop'
+import { useLaunchTarget } from '../hooks/useLaunchTarget'
 import { useSwarm } from '../providers/swarm'
 import { useAuth } from '../providers/auth'
-import { useWorkspace } from '../providers/workspace'
-import { AgentSettingsMenu } from '../session/AgentSettingsMenu'
+import { useAttention, useDrafts } from '../providers/workspace'
+import { SessionResumeButton } from '../session/SessionResumeButton'
+import { SessionStopButton } from '../session/SessionStopButton'
+import { SessionActionsMenu } from '../session/SessionActionsMenu'
 import { SessionContextMenu, useSessionMenu } from '../session/SessionContextMenu'
 import { RenameControl } from '../session/RenameControl'
 import { StatusBadge } from '../session/StatusBadge'
 import { OneshotBadge } from '../session/OneshotBadge'
-import { displayName, shortID } from '../session/names'
+import { displayName, shortID } from '../lib/format'
 import { sessionBusy } from '../state/eventApplier'
-import { sessionDrag, useSessionDrag } from '../ui/dndContext'
-import { describeStop, instanceKey, urgencyRank } from '../workspace/attention'
+import {
+  innerControl,
+  sessionDrag,
+  startSessionDrag,
+  useGroupDropTarget,
+  useSessionDrag,
+} from '../ui/dndContext'
+import {
+  describeStop,
+  instanceKey,
+  keysToSessionIds,
+  twinIds,
+  urgencyRank,
+} from '../state/attention'
 import { GroupDot } from '../ui/GroupDot'
 import { groupColorStyle, groupMemberCounts } from '../ui/groups'
-import { ListFilter } from '../ui/ListFilter'
+import { ListToolbar } from '../ui/ListToolbar'
+import { FilterEmptyState } from '../ui/FilterEmptyState'
 import { matchesQuery, normalizeQuery } from '../ui/textMatch'
 import { ModelSelect, WorkspaceSelect } from '../ui/LaunchFormFields'
-import { Toasts } from '../hooks/Toasts'
+import { Toasts } from '../ui/Toasts'
 import { useGroupWrites } from '../hooks/useGroupWrites'
 
 type SessionStateFilter = 'all' | 'needs-input' | 'running' | 'ended'
@@ -90,7 +103,7 @@ export default function SessionsHome() {
   const auth = useAuth()
   const home = auth.home
   // the rail's attention model, read by the state filter and the urgency sort
-  const { needs, waiting, working } = useWorkspace()
+  const { needs, waiting, working } = useAttention()
   useDocumentTitle('Sessions')
   // opens for the manifest shortcut's ?new=1, handed off from the workspace
   const [launching, setLaunching] = useNewSessionShortcut()
@@ -166,16 +179,10 @@ export default function SessionsHome() {
   // the selection's session ids, twins collapsed: a context menu opened over
   // a selected card acts on every selected session, and one id per session
   // keeps a twin from naming its row twice
-  const selectedSessionIds = useMemo(() => {
-    const idsOf = new Map(sessions.map((s) => [instanceKey(s.sessionId, s.pid), s.sessionId]))
-    return [
-      ...new Set(
-        selection.selectedKeys
-          .map((key) => idsOf.get(key))
-          .filter((id): id is string => id !== undefined),
-      ),
-    ]
-  }, [selection.selectedKeys, sessions])
+  const selectedSessionIds = useMemo(
+    () => keysToSessionIds(selection.selectedKeys, sessions),
+    [selection.selectedKeys, sessions],
+  )
   const canSelectVisible = visibleKeys.some((key) => !selection.isSelected(key))
   const selectVisible = () => selection.add(visibleKeys)
   const clearFilters = () => {
@@ -184,15 +191,7 @@ export default function SessionsHome() {
   }
 
   // sessions listed twice carry a pid badge so the cards stay tellable apart
-  const twinIds = useMemo(() => {
-    const seen = new Set<string>()
-    const twins = new Set<string>()
-    for (const s of sessions) {
-      if (seen.has(s.sessionId)) twins.add(s.sessionId)
-      seen.add(s.sessionId)
-    }
-    return twins
-  }, [sessions])
+  const twins = useMemo(() => twinIds(sessions), [sessions])
 
   // the roster feeds the member counts unnamed dots report
   const groupCounts = useMemo(() => groupMemberCounts(sessions), [sessions])
@@ -202,6 +201,7 @@ export default function SessionsHome() {
   // rows repeat their session id so both tile.
   const openWorkspace = () => {
     if (selection.selectedKeys.length > 0) {
+      // twin rows repeat their session id so both tile, the keys map one to one
       const idsOf = new Map(sessions.map((s) => [instanceKey(s.sessionId, s.pid), s.sessionId]))
       const ids = selection.selectedKeys
         .map((k) => idsOf.get(k))
@@ -245,24 +245,22 @@ export default function SessionsHome() {
       {launching && <LaunchPanel home={home} />}
 
       {sessions.length > 0 && (
-        <div className="list-filter-row">
-          <ListFilter
-            label="Filter sessions"
-            value={filter}
-            onChange={setFilter}
-            hotkey
-            resultCount={`${visible.length} of ${sessions.length} sessions`}
-          />
-          <select
-            value={stateFilter}
-            aria-label="Filter by state"
-            onChange={(ev) => setStateFilter(ev.target.value as SessionStateFilter)}
-          >
-            <option value="all">All</option>
-            <option value="needs-input">Needs input</option>
-            <option value="running">Running</option>
-            <option value="ended">Ended</option>
-          </select>
+        <ListToolbar
+          label="Filter sessions"
+          value={filter}
+          onChange={setFilter}
+          resultCount={`${visible.length} of ${sessions.length} sessions`}
+          state={{
+            value: stateFilter,
+            onChange: (v) => setStateFilter(v as SessionStateFilter),
+            options: [
+              { value: 'all', label: 'All' },
+              { value: 'needs-input', label: 'Needs input' },
+              { value: 'running', label: 'Running' },
+              { value: 'ended', label: 'Ended' },
+            ],
+          }}
+        >
           <label className="toggle-row">
             <input
               type="checkbox"
@@ -271,7 +269,7 @@ export default function SessionsHome() {
             />
             Urgency first
           </label>
-        </div>
+        </ListToolbar>
       )}
 
       {/* the roster has not committed yet: loading reads truthfully instead
@@ -285,12 +283,12 @@ export default function SessionsHome() {
           No live sessions. Launch one or start <code>ajent --serve</code> yourself.
         </p>
       ) : visible.length === 0 ? (
-        <p className="muted">
-          {query !== '' ? `No sessions match “${filter.trim()}”.` : stateEmptyCopy[stateFilter]}{' '}
-          <button type="button" onClick={clearFilters}>
-            Clear filters
-          </button>
-        </p>
+        <FilterEmptyState
+          noun="sessions"
+          emptyCopy={stateEmptyCopy[stateFilter]}
+          query={filter}
+          onClear={clearFilters}
+        />
       ) : (
         <div
           className="grid"
@@ -313,7 +311,7 @@ export default function SessionsHome() {
                 key={key}
                 status={s}
                 home={home}
-                twin={twinIds.has(s.sessionId)}
+                twin={twins.has(s.sessionId)}
                 groupCounts={groupCounts}
                 selected={selected}
                 onSelect={(extendRange) =>
@@ -383,46 +381,28 @@ function SessionCard({
 
   const { menu, openSessionMenu, closeSessionMenu } = useSessionMenu()
   // the dot opens the shared group editor through the provider's draft
-  const { setGroupDraft } = useWorkspace()
+  const { setGroupDraft } = useDrafts()
   // card drops share the rail's gesture: a drag never marks its own card and
   // an ended card takes no drop, the switcher's canDrop rule again
   const { dragging } = useSessionDrag()
-  const [groupOver, setGroupOver] = useState(false)
   const droppable = !ended && dragging !== null && dragging.lead !== s.sessionId
+  const {
+    over: groupOver,
+    dragOverProps,
+    dragLeaveProps,
+    dropProps,
+  } = useGroupDropTarget(s.sessionId, { enabled: droppable, onDropped: onGroup })
 
   // a modifier click selects only when it lands on the card itself: buttons,
   // inputs and labels keep their native gestures under the same press, while
   // a link press becomes a selection instead of a new tab
-  const bodyGesture = (ev: MouseEvent) => {
-    const el = ev.target as Element | null
-    // a portal (the rename editor) bubbles through the React tree but not the
-    // DOM, so its presses never count as card-body gestures
-    if (el === null || !ev.currentTarget.contains(el)) return false
-    return el.closest('button, input, select, textarea, label, [role="button"]') === null
-  }
+  const bodyGesture = (ev: MouseEvent) => !innerControl(ev, { includeLinks: false })
 
   const onCardDragStart = (ev: DragEvent<HTMLDivElement>) => {
     // inner controls own their gestures: a checkbox or link press never starts
     // a card drag
     if (ev.target !== ev.currentTarget) return
-    ev.dataTransfer.setData('text/plain', s.sessionId) // Firefox drags need data
-    ev.dataTransfer.effectAllowed = 'link'
-    // a grab on a selected card carries the whole selection with it
-    sessionDrag.begin(s.sessionId, bulkIds)
-  }
-
-  const onCardDrop = (ev: DragEvent<HTMLDivElement>) => {
-    if (!droppable || dragging === null) return
-    ev.preventDefault()
-    // the dropped-on card anchors; a carried selection moves whole into its
-    // group, every named session leaving its former group behind. The anchor
-    // itself is already there as the path's session, so it never rides along
-    onGroup(
-      s.sessionId,
-      dragging.ids.filter((id) => id !== s.sessionId),
-    )
-    setGroupOver(false)
-    sessionDrag.end()
+    startSessionDrag(ev, s.sessionId, bulkIds)
   }
 
   return (
@@ -434,20 +414,11 @@ function SessionCard({
       draggable={!ended}
       onDragStart={onCardDragStart}
       onDragEnd={() => {
-        setGroupOver(false)
         sessionDrag.end()
       }}
-      onDragOver={(ev) => {
-        if (!droppable) return
-        ev.preventDefault()
-        ev.dataTransfer.dropEffect = 'link'
-        setGroupOver(true)
-      }}
-      onDragLeave={(ev) => {
-        // crossing into a child control is not leaving the card, like the rail
-        if (groupOver && !ev.currentTarget.contains(ev.relatedTarget as Node)) setGroupOver(false)
-      }}
-      onDrop={onCardDrop}
+      {...dragOverProps}
+      {...dragLeaveProps}
+      {...dropProps}
       onMouseDown={(ev) => {
         // the press never text-selects; its click carries the selection gesture
         if ((ev.shiftKey || ev.ctrlKey || ev.metaKey) && bodyGesture(ev)) ev.preventDefault()
@@ -558,66 +529,15 @@ function ActionsBar({ status: s }: { status: SessionStatus }) {
         Open
       </Link>
       {ended ? (
-        <ResumeButton status={s} />
+        // resume needs the working directory back, a row without one offers nothing
+        s.workspace !== undefined && <SessionResumeButton status={s} sessionId={s.sessionId} />
       ) : (
         <>
-          {!oneshot && <StopButton sessionId={s.sessionId} pid={s.pid} />}
-          {!oneshot && <AgentSettingsMenu sessionId={s.sessionId} />}
+          {!oneshot && <SessionStopButton sessionId={s.sessionId} pid={s.pid} />}
+          {!oneshot && <SessionActionsMenu sessionId={s.sessionId} />}
         </>
       )}
     </div>
-  )
-}
-
-// StopButton is the explicit exit control on every live card, armed before
-// it fires: the first click asks "Stop?", a second within the window stops.
-// The card's own instance goes down, the pid naming it among twins.
-function StopButton({ sessionId, pid }: { sessionId: string; pid?: number }) {
-  const { stop, stoppingId, error } = useStop()
-  const confirm = useArmedConfirm(() => void stop(sessionId, pid), {
-    disabled: stoppingId !== null,
-  })
-
-  return (
-    <>
-      <button
-        type="button"
-        className={`danger${confirm.armed ? ' armed' : ''}`}
-        onClick={confirm.onClick}
-        onBlur={confirm.onBlur}
-        disabled={stoppingId !== null}
-      >
-        {confirm.armed ? 'Stop?' : 'Stop'}
-      </button>
-      {error && <span className="error-text">{error}</span>}
-    </>
-  )
-}
-
-// ResumeButton relaunches an exited swarm child by its session id through the
-// shared resume path, the same headless `--resume id` launch uses.
-function ResumeButton({ status: s }: { status: SessionStatus }) {
-  const { resume, resumingId, error } = useResume()
-
-  if (!s.workspace) return null // resume needs the working directory back
-
-  return (
-    <>
-      <button
-        type="button"
-        className="primary"
-        disabled={resumingId !== null}
-        onClick={() =>
-          void resume(s.workspace!, s.sessionId, {
-            model: s.model,
-            commandPrefix: s.commandPrefix,
-          })
-        }
-      >
-        Resume
-      </button>
-      {error && <span className="error-text">{error}</span>}
-    </>
   )
 }
 
@@ -632,15 +552,7 @@ function LaunchPanel({ home }: { home?: string }) {
   // No mode picker: an empty target launches new, a saved-session id resumes
   // it, anything else is a create-or-resume session name. A newer-format
   // recording names its refusal and stands the launch down.
-  const [target, setTarget] = useState('')
-  const trimmed = target.trim()
-  const savedHit = trimmed === '' ? undefined : saved.find((row) => row.id === trimmed)
-  const refusal = savedHit === undefined ? '' : blockedResumeReason(savedHit)
-  const launchTarget = useCallback((): LaunchTarget => {
-    if (trimmed === '') return { mode: 'new' }
-    if (savedHit !== undefined) return { mode: 'resume', target: savedHit.target }
-    return { mode: 'session', target: trimmed }
-  }, [trimmed, savedHit])
+  const { target, setTarget, refusal, launchTarget } = useLaunchTarget(saved)
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault()

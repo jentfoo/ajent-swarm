@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 
-import { useWorkspace } from '../providers/workspace'
+import { useAttention } from '../providers/workspace'
 
 // The product name every tab title ends with, index.html's static <title> too.
 const productName = 'ajent-swarm'
@@ -19,7 +19,7 @@ export function composeTitle(label: string, count: number): string {
 // navigation keeps the previous title until the new route renders. Hosted panes
 // pass enabled false: their workspace owns the one title.
 export function useDocumentTitle(label: string, options?: { enabled?: boolean }) {
-  const { titleCount } = useWorkspace()
+  const { titleCount } = useAttention()
   const enabled = options?.enabled ?? true
   useEffect(() => {
     if (!enabled) return

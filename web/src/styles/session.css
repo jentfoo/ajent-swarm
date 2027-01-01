@@ -1,0 +1,1124 @@
+/* --- session view placeholder --- */
+
+.session-screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%; /* the hosting shell bounds it; overflow stays internal */
+  min-height: 0;
+}
+.session-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--unit) * 2);
+  margin-bottom: calc(var(--unit) * 3);
+}
+
+/* transcript area: the virtualized list plus transient cards below it */
+.transcript-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.transcript-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: calc(var(--unit) * 2);
+}
+.entry {
+  padding: calc(var(--unit) * 2) 0;
+  border-bottom: 1px solid var(--border);
+}
+.entry.user {
+  border-left: 3px solid var(--accent);
+  padding-left: calc(var(--unit) * 3);
+}
+.entry.injected {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: calc(var(--unit) * 2);
+}
+/* the delivered half of the shell-run accent, matching the live shell card */
+.entry.injected.shell-run {
+  border-left: 3px solid var(--warn);
+}
+/* injected context mirrors ajent's InjectBlock shape: a mono header label with
+   tool output beneath, so both wrap instead of widening the card on phones */
+.injected-label,
+.injected-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.injected-label {
+  font-weight: 550;
+}
+.injected-body {
+  margin: calc(var(--unit) * 1) 0 0;
+}
+/* the head-rule disclosure under a collapsed injected body */
+.injected-toggle {
+  margin-top: calc(var(--unit) * 1);
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .injected-toggle:hover {
+    color: var(--text);
+  }
+}
+.entry.system,
+.entry.unknown {
+  color: var(--muted);
+}
+.compaction-divider {
+  text-align: center;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  border-bottom: none;
+}
+.block-role {
+  display: block;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  margin-bottom: calc(var(--unit) * 0.5);
+}
+.thinking summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-style: italic;
+}
+/* ajent paints thinking under an accent marker; the label keeps the muted tone */
+.thinking summary::before {
+  content: '✻ ';
+  color: var(--accent);
+  font-style: normal;
+}
+/* the agent's own line breaks are content here, so pre-wrap them like the TUI
+   and dim italic as ajent shades it */
+.thinking-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-style: italic;
+}
+.entry-image {
+  max-width: 20rem;
+  max-height: 12rem;
+  border-radius: var(--radius);
+  display: block;
+  margin-top: calc(var(--unit) * 1);
+}
+.image-row {
+  display: flex;
+  gap: calc(var(--unit) * 2);
+  flex-wrap: wrap;
+}
+.print-card {
+  margin: calc(var(--unit) * 2) 0;
+}
+.jump-latest {
+  position: absolute;
+  bottom: calc(var(--unit) * 4);
+  right: calc(var(--unit) * 4);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
+}
+
+/* transcript find: a floating trigger over the transcript's top right that
+   swaps for the compact find surface while it is open, mirroring the jump
+   pill's chrome role */
+.find-open,
+.find-bar {
+  position: absolute;
+  top: calc(var(--unit) * 2);
+  right: calc(var(--unit) * 2);
+  z-index: 1;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
+}
+.find-bar {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  width: min(24rem, 92vw);
+  padding: calc(var(--unit) * 1);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.find-row {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 1);
+}
+.find-row input {
+  flex: 1;
+  min-width: 0;
+}
+.find-row button {
+  flex-shrink: 0; /* hit areas never yield to the query input */
+}
+.find-count {
+  flex-shrink: 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.find-snippet {
+  display: flex;
+  gap: calc(var(--unit) * 2);
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.find-region {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+}
+.find-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.find-text mark {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+/* the active match's landing row: a temporary marker, content untouched */
+.find-target {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius);
+}
+
+@media (max-width: 48rem) {
+  /* the pill and the older-history button are a phone's only ways back
+     through the transcript, so both meet the touch floor */
+  .jump-latest,
+  .load-older {
+    min-height: 44px;
+  }
+  /* find rides the same corner, its trigger and stepping controls too */
+  .find-open,
+  .find-row button {
+    min-height: 44px;
+  }
+}
+
+/* markdown */
+.markdown p {
+  margin: 0.25em 0;
+  white-space: pre-wrap;
+}
+.markdown pre {
+  overflow-x: auto;
+}
+.markdown table {
+  border-collapse: collapse;
+}
+.markdown table td,
+.markdown table th {
+  border: 1px solid var(--border);
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 2);
+}
+/* headings ride the type scale instead of UA 2em defaults, bold alone sets
+   h4 and below apart */
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.25em 0 0.5em;
+}
+.markdown h1 {
+  font-size: var(--fs-title);
+}
+.markdown h2,
+.markdown h3 {
+  font-size: var(--fs-prose);
+}
+/* list indent follows the prose size so nesting stays readable in a pane */
+.markdown :is(ul, ol) {
+  margin: 0.25em 0;
+  padding-left: 1.5em;
+}
+.markdown li {
+  margin: 0.15em 0; /* sibling items keep a small gap */
+}
+/* quoted material reads muted behind a quiet edge, never as chrome */
+.markdown blockquote {
+  border-left: 3px solid var(--border);
+  color: var(--muted);
+  margin: 0.5em 0;
+  padding: 0 calc(var(--unit) * 3);
+}
+.markdown hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1em 0;
+}
+/* model images cap at their container's width, radius matches every card */
+.markdown img {
+  max-width: 100%;
+  border-radius: var(--radius);
+}
+/* inline code rides a quiet chip; :not(pre) keeps fence bodies (CodeBlock
+   renders its own pre > code) out of it */
+.markdown :not(pre) > code {
+  background: var(--surface-2);
+  border-radius: calc(var(--unit) * 1);
+  font-size: 0.9em;
+  padding: 0 calc(var(--unit) * 1);
+}
+/* prose links underline at rest; the shared a:hover carries hover */
+.markdown a {
+  text-decoration: underline;
+}
+/* prose fills the pane: message text wraps rather than scrolling, so block
+   children carry no narrower measure; the clamp keeps stray replaced content,
+   an unsized image say, from spilling past the pane */
+.markdown.prose {
+  font-size: var(--fs-prose);
+  line-height: 1.6;
+  /* unbroken tokens break instead of spilling past the pane */
+  overflow-wrap: anywhere;
+}
+.markdown.prose > * {
+  max-width: 100%;
+}
+/* wide tables scroll inside their own port instead of widening the pane, no
+   display change on the table itself, that would alter its layout */
+.table-scroll {
+  margin: calc(var(--unit) * 2) 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.fence {
+  background: #0d1117;
+  color: #e6edf3;
+  border-radius: var(--radius);
+  padding: calc(var(--unit) * 2) calc(var(--unit) * 3);
+  overflow-x: auto;
+}
+/* fences highlight through token spans, so .fence carries the theme's own
+   background directly and no nested markup needs resetting */
+
+/* raw-copy buttons: one icon per state cell, so a swap never resizes the
+   button; labels stay in the tree for screen readers via .sr-only */
+.copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--unit) * 1);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.copy-labels {
+  display: inline-grid;
+  grid-template-areas: 'stack';
+  justify-items: center;
+}
+.copy-labels > span {
+  grid-area: stack;
+  visibility: hidden;
+}
+.copy-labels > span[data-on='true'] {
+  visibility: visible;
+}
+
+.fence-wrap {
+  position: relative;
+}
+/* the fence is dark in both themes, so the pill matches it, not the page */
+.fence-copy {
+  position: absolute;
+  top: calc(var(--unit) * 1);
+  right: calc(var(--unit) * 1);
+  z-index: 1;
+  background: rgb(22 27 34 / 85%);
+  border-color: #30363d;
+  color: #e6edf3;
+}
+
+/* clipboard affordance at the bottom-right corner of an assistant message:
+   the entry lays out as a column so align-self parks the button at its end */
+.entry.assistant {
+  display: flex;
+  flex-direction: column;
+}
+.entry-copy {
+  align-self: flex-end;
+  margin-top: calc(var(--unit) * 1);
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 2);
+  border: none;
+  background: none;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .entry-copy:hover {
+    color: var(--text);
+  }
+}
+@media (max-width: 48rem) {
+  /* phones get the theme's touch floor; neither button is hover-revealed */
+  .fence-copy,
+  .entry-copy {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* diffs */
+.diff-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: calc(var(--unit) * 2) 0;
+  overflow: hidden;
+}
+.diff-path {
+  background: var(--surface-2);
+  padding: calc(var(--unit) * 1) calc(var(--unit) * 3);
+  font-size: var(--fs-small);
+  /* long workspace paths wrap instead of widening the card on phones */
+  overflow-wrap: anywhere;
+}
+/* file card header: path on the left, the added and deleted line counts on the
+   right. The sign names the side for every reader, the color only repeats it */
+.diff-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: calc(var(--unit) * 2);
+}
+.diff-file {
+  min-width: 0;
+}
+.diff-counts {
+  flex: none;
+  white-space: nowrap;
+}
+.diff-count.add {
+  color: var(--ok);
+}
+.diff-count.del {
+  color: var(--danger);
+  margin-left: calc(var(--unit) * 2);
+}
+.diff-pre {
+  margin: 0;
+  overflow-x: auto;
+}
+/* the show-all control under the visible rows: a block, so its full width
+   leaves no inline baseline gap, and expansion grows the card downward instead
+   of pushing what the reader is looking at */
+.diff-toggle {
+  display: block;
+  width: 100%;
+  padding: calc(var(--unit) * 1) calc(var(--unit) * 2);
+  border: none;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font-size: var(--fs-small);
+  text-align: left;
+}
+@media (hover: hover) {
+  .diff-toggle:hover {
+    color: var(--text);
+  }
+}
+.diff-line {
+  white-space: pre;
+  padding: 0 calc(var(--unit) * 2);
+}
+/* four roles on screen at once, matching ajent's TUI diffs: color and the
+   gutter marker carry meaning, never a background shade */
+.diff-line.add {
+  color: var(--ok);
+}
+.diff-line.del {
+  color: var(--danger);
+}
+.diff-line.ctx {
+  color: var(--muted);
+}
+.diff-line.meta {
+  color: var(--diff-hunk);
+}
+.diff-num {
+  color: var(--muted);
+}
+/* intraline emphasis, the web analog of the TUI's reverse video marks */
+.diff-em {
+  background: color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 2px;
+  font-weight: 600;
+}
+
+/* tool cards */
+.tool-card {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: calc(var(--unit) * 2);
+  margin: calc(var(--unit) * 1) 0;
+}
+.tool-card.error {
+  border-color: var(--danger);
+}
+/* staged user shell run: the amber left edge ties the composer glyph, the live
+   card, its staged badge and the delivered block into one object; a `!!` run
+   reads danger and never delivers, so the delivered accent is always amber */
+.tool-card.shell {
+  border-left: 3px solid var(--warn);
+}
+.tool-card.shell.excluded {
+  border-left-color: var(--danger);
+}
+.tool-header {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 2);
+  background: none;
+  border: none;
+  padding: 0;
+  width: 100%;
+  text-align: left;
+}
+.tool-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+/* the header's one-line digest of the call beside the tool name: capped so the
+   output preview keeps room, ellipsizing whatever no longer fits */
+.tool-summary {
+  flex: 0 1 auto;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-body pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: calc(var(--unit) * 1) 0 0;
+}
+/* the open body's output copy on its own end-aligned bar, never competing with
+   the header toggle */
+.tool-body-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: calc(var(--unit) * 1);
+}
+.tool-copy {
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 2);
+  border: none;
+  background: none;
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .tool-copy:hover {
+    color: var(--text);
+  }
+}
+/* edit input preview: per-op fragment diffs under the path chip; rows keep
+   their own nowrap so long hunks scroll inside the card */
+.edit-input {
+  margin-top: calc(var(--unit) * 1);
+}
+
+@media (max-width: 48rem) {
+  /* transcript disclosures answer taps: expansion headers, thinking panels,
+     injected-output toggles and the diff show-all meet the touch floor, and
+     the transcript's dynamic row measurement absorbs the taller rows */
+  .tool-header,
+  .thinking summary,
+  .injected-toggle,
+  .diff-toggle {
+    min-height: 44px;
+  }
+  .tool-copy {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  /* discard confirms, run-detail actions, chain targets, checkbox rows, the
+     rename editor, agent-settings toggles and the ended banner's resume meet
+     the touch floor */
+  .dialog-actions button,
+  .chain-target-row,
+  .check-row,
+  .weekday-chip,
+  .rename-actions button,
+  .setting-row button,
+  .mobile-session .banner button {
+    min-height: 44px;
+  }
+}
+
+/* live stream */
+.live-block {
+  border-left: 3px solid var(--accent);
+  padding-left: calc(var(--unit) * 3);
+  margin-top: calc(var(--unit) * 2);
+}
+/* calls queued behind the gated one while a dialog holds the turn */
+.held-calls {
+  color: var(--muted);
+  font-size: var(--fs-small);
+  margin: calc(var(--unit) * 1) 0;
+}
+
+/* dialog dock */
+.dialog-dock {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 2);
+  margin: calc(var(--unit) * 3) 0;
+}
+.dialog-card .dialog-prompt {
+  font-weight: 550;
+  margin: 0.2em 0;
+}
+.dialog-card button + button {
+  margin-left: calc(var(--unit) * 2);
+}
+/* leading digit naming a head option's answer key; aria-hidden, the accessible
+   exposure is the button's aria-keyshortcuts */
+.dialog-digit {
+  color: var(--muted);
+  font-size: var(--fs-small);
+  margin-right: calc(var(--unit) * 1.5);
+}
+/* optional permit note input, one per permit card above its option buttons */
+.dialog-note {
+  width: 100%;
+  margin: calc(var(--unit) * 1) 0 calc(var(--unit) * 2);
+}
+/* ended-run context: the offered choices read as plain labels, no controls */
+.dialog-options-ended {
+  margin: calc(var(--unit) * 1) 0;
+  padding-left: calc(var(--unit) * 4);
+  color: var(--muted);
+}
+.multipick {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 1);
+  margin: calc(var(--unit) * 2) 0;
+}
+.multipick-row {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 2);
+  color: var(--text);
+  font-size: var(--fs-body);
+}
+.dialog-text {
+  display: flex;
+  gap: calc(var(--unit) * 2);
+  margin: calc(var(--unit) * 2) 0;
+  align-items: center;
+}
+.dialog-text input {
+  flex: 1;
+}
+.chat-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--unit) * 1);
+  margin: 0;
+  font-size: var(--fs-small);
+}
+.resolved-dialog {
+  width: 100%;
+  text-align: left;
+  color: var(--muted);
+  padding: calc(var(--unit) * 2);
+}
+
+/* composer: prompt line with the attach and send buttons beside it, Queue
+   parking a draft below the toolbar */
+.composer {
+  border-top: 1px solid var(--border);
+  padding-top: calc(var(--unit) * 3);
+}
+.composer textarea {
+  flex: 1;
+  resize: none;
+  display: block;
+  min-width: 0;
+}
+/* the autosize cap is in force: the draft scrolls inside the field instead of
+   pushing the transcript away (Composer toggles the class past its row cap) */
+.composer textarea.capped {
+  overflow-y: auto;
+}
+/* the phone's stand-in for the composer while a dialog holds the turn: the
+   composer's top edge around one muted line, so the answer cards keep the room
+   the disabled composer's chrome would take (MobileSessionScreen) */
+.composer-placeholder {
+  border-top: 1px solid var(--border);
+  padding: calc(var(--unit) * 3) calc(var(--unit) * 2);
+  margin: 0;
+  font-size: var(--fs-small);
+}
+.composer-side {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--unit) * 2);
+  flex-shrink: 0;
+}
+.composer-actions {
+  display: flex;
+  gap: calc(var(--unit) * 2);
+}
+/* spans the toolbar row above: attach through Send */
+.composer-queue {
+  width: 100%;
+}
+/* attachment chips: one compact row above the prompt naming each file and its
+   state, absent whenever nothing is attached */
+.composer-uploads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--unit) * 1);
+  list-style: none;
+  margin: 0 0 calc(var(--unit) * 2);
+  padding: 0;
+}
+.composer-upload {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--unit) * 1);
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: calc(var(--unit) * 1) calc(var(--unit) * 2);
+  font-size: var(--fs-small);
+}
+.composer-upload-icon {
+  display: inline-flex;
+  /* holds the name column still while a chip waits for its working mark */
+  min-inline-size: 1.2em;
+  justify-content: center;
+  color: var(--muted);
+}
+.composer-upload.done .composer-upload-icon {
+  color: var(--ok);
+}
+.composer-upload.failed .composer-upload-icon,
+.composer-upload.failed .composer-upload-word {
+  color: var(--danger);
+}
+.composer-upload-name {
+  max-inline-size: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-upload-word {
+  color: var(--muted);
+}
+/* file drop target: the prompt box lights up while a file payload hovers the
+   composer */
+.composer.file-drag .composer-box {
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* coarse pointers stack the prompt above one action row, so typing keeps the
+   full width and every control meets the touch floor; fine pointers keep the
+   compact side-by-side composer even in narrow desktop panes. The popups'
+   anchor stays .composer-box, which still spans textarea and actions */
+@media (pointer: coarse) {
+  .composer-box {
+    flex-wrap: wrap;
+  }
+  .composer-side {
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+  }
+  .composer-actions {
+    flex: 1;
+    justify-content: flex-end;
+  }
+  .composer-queue {
+    width: auto;
+  }
+  .composer-side button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+.queue-chip.failed .badge.danger {
+  margin-left: calc(var(--unit) * 1);
+}
+.queue-chip button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent-fg);
+  font-size: inherit;
+  margin-left: calc(var(--unit) * 2);
+  cursor: pointer;
+}
+
+/* header controls */
+.mode-chip,
+.usage-chip {
+  cursor: pointer;
+}
+/* MenuPopover portals .menu layers into body and fixes them in place; these
+   rules only size and stack them. */
+.menu {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  /* the minimum yields to MenuPopover's viewport cap, so a narrow viewport
+     never keeps a layer wider than the space placement left it */
+  min-width: min(16rem, var(--menu-viewport-width, 16rem));
+  max-height: 20rem;
+  overflow-y: auto;
+}
+.menu button {
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: calc(var(--unit) * 1.5) calc(var(--unit) * 2);
+}
+/* every MenuPopover portal enters through this hook class; opacity only,
+   because a transform would move the box mount measurement reads */
+.pop-fade {
+  animation: menu-fade var(--dur-base) var(--ease-out);
+}
+@keyframes menu-fade {
+  from {
+    opacity: 0;
+  }
+}
+@media (hover: hover) {
+  .menu button:hover {
+    background: var(--surface-2);
+  }
+}
+/* menu items carrying an inline glyph keep it on the text baseline */
+.menu button svg {
+  vertical-align: -0.15em;
+  margin-right: calc(var(--unit) * 1.5);
+}
+/* the role element inside every MenuPopover layer: the layer's own className
+   sizes and scrolls it, this only stacks the items in a column the way they
+   lay out directly under the layer when no header splits them */
+.menu-body {
+  display: flex;
+  flex-direction: column;
+}
+.usage-card {
+  position: absolute;
+  z-index: 20;
+}
+.usage-table th {
+  text-align: left;
+  color: var(--muted);
+  font-weight: 500;
+}
+.usage-table td {
+  padding-right: calc(var(--unit) * 3);
+}
+
+/* rewind modal */
+/* backdrop and card fade separately, so the layer reads as depth */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 45%);
+  display: grid;
+  place-items: center;
+  z-index: 30;
+  animation: fade-in var(--dur-base) var(--ease-out);
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.modal {
+  width: min(34rem, 92vw);
+  max-height: 80vh;
+  overflow-y: auto;
+  animation: modal-card-in var(--dur-base) var(--ease-out);
+}
+@keyframes modal-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--unit) * 3));
+  }
+}
+/* the optional corner ✕ floats into the card's top right and sticks there
+   while the card's own content scrolls past it; its box comes from .icon-btn */
+.modal-close {
+  position: sticky;
+  top: 0;
+  z-index: 1; /* stay above content flowing beside the float */
+  float: right;
+  margin: calc(var(--unit) * -1) calc(var(--unit) * -2) 0 calc(var(--unit) * 2);
+}
+@media (hover: hover) {
+  .modal-close:hover {
+    color: var(--danger);
+  }
+}
+/* flex-column cards cannot float the close, so these two pin it into their
+   corner instead; both are position: relative and their inner bodies own
+   scrolling, nothing rides past it. A new flex modal with a visible ✕ needs
+   this rule too */
+.modal.rewind-modal > .modal-close,
+.modal.job-editor > .modal-close {
+  position: absolute;
+  top: calc(var(--unit) * 2);
+  right: calc(var(--unit) * 1);
+  margin: 0;
+}
+@media (max-width: 48rem) {
+  /* rename rides this modal on phones, so the ✕ meets the touch floor */
+  .modal-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+/* the rewind modal is a column: the list is the one scroll container, header
+   and footer stay put */
+.modal.rewind-modal {
+  display: flex;
+  flex-direction: column;
+  position: relative; /* anchors its pinned corner close */
+  overflow: hidden;
+}
+.rewind-modal > .rewind-list {
+  min-height: 0; /* lets the capped modal shrink the list, not overflow it */
+}
+.rewind-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(var(--unit) * 2);
+  margin-top: calc(var(--unit) * 3);
+}
+.rewind-hint {
+  font-size: var(--fs-small);
+}
+
+/* toasts */
+.toasts {
+  /* --toast-top clears the top chrome in one place: rem on desktop, where the
+     bar's height follows the text size, px on phones, where the 44px touch
+     floor pins it. A connection banner under either bar adds its own row. */
+  --toast-top: 3rem;
+  position: fixed;
+  top: var(--toast-top);
+  right: calc(var(--unit) * 4); /* the page's horizontal padding */
+  left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: calc(var(--unit) * 2);
+  /* above the modal and sheet backdrops at 30: a toast confirming a modal
+     action stays readable over the layer it came from */
+  z-index: 40;
+  /* the strip spans only its rows on desktop and the full width on phones, so
+     taps between rows reach the chrome beneath */
+  pointer-events: none;
+}
+.app-shell:has(> .banner) .toasts {
+  --toast-top: 5rem;
+}
+@media (max-width: 48rem) {
+  .toasts {
+    /* top bar and session header share one height: 6px pad, a 44px row, 6px
+     pad and a 1px border, with 4px of air under it */
+    --toast-top: calc(env(safe-area-inset-top, 0px) + 61px);
+    left: calc(var(--unit) * 3);
+    right: calc(var(--unit) * 3);
+    align-items: center;
+  }
+  /* one small line at 1.5 plus its padding and border */
+  .mobile-shell:has(> .banner) .toasts {
+    --toast-top: calc(env(safe-area-inset-top, 0px) + 92px);
+  }
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--unit) * 2);
+  pointer-events: auto;
+  /* a warm wash and an amber edge, so a notice reads over any content it
+     floats above, the same warn hue the connection banner uses */
+  background: color-mix(in srgb, var(--warn) 18%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--border));
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius);
+  padding: calc(var(--unit) * 2) calc(var(--unit) * 2) calc(var(--unit) * 2) calc(var(--unit) * 3);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 30%);
+  /* phones read the strip's own insets, so only the desktop row needs a cap */
+  max-width: 26rem;
+  /* each row enters alone: animating the stack would move every older row */
+  animation: toast-in var(--dur-base) var(--ease-out);
+}
+.toast.error {
+  background: color-mix(in srgb, var(--danger) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  border-left-color: var(--danger);
+  color: var(--danger);
+}
+.toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.toast-close {
+  flex: none;
+  color: inherit; /* the glyph follows the row's severity, not the muted idle */
+}
+.toast-action {
+  position: relative;
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--warn-fg);
+  font: inherit;
+  font-weight: 600;
+  padding: 0;
+  cursor: pointer;
+}
+/* the text line stays the visible target, the invisible hit area reaches the
+   44px touch floor without growing the toast row */
+.toast-action::after {
+  content: '';
+  position: absolute;
+  inset: -12px 0;
+}
+.toast-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* launch grouping announces from the top-center, one row below the surface
+   stack, clear of the composer and the Send button, and centered so the undo
+   reads as a banner rather than a corner notice */
+.launch-toasts {
+  --toast-top: 3rem;
+  position: fixed;
+  top: calc(var(--toast-top) + 3rem);
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--unit) * 2);
+  width: min(36rem, calc(100vw - var(--unit) * 4));
+  pointer-events: none;
+}
+.launch-toasts .toast {
+  width: 100%;
+  max-width: none;
+}
+@media (max-width: 48rem) {
+  .launch-toasts {
+    --toast-top: calc(env(safe-area-inset-top, 0px) + 61px);
+    left: calc(var(--unit) * 3);
+    right: calc(var(--unit) * 3);
+    transform: none;
+    width: auto;
+    align-items: center;
+  }
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--unit) * -2));
+  }
+}
+
+.block-notice.info {
+  color: var(--text);
+}
+.block-notice.warn {
+  color: var(--warn-fg);
+}
+.block-notice.error {
+  color: var(--danger);
+}
+.tool-card {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: calc(var(--unit) * 2);
+  margin: calc(var(--unit) * 1) 0;
+}
+.live-block {
+  border-left: 3px solid var(--accent);
+  padding-left: calc(var(--unit) * 3);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--unit) * 2);
+  margin: calc(var(--unit) * 1) 0;
+}
+.queue-chip {
+  font-size: var(--fs-small);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: calc(var(--unit) * 0.5) calc(var(--unit) * 2);
+}
+/* the overflow line stands in for rows hidden by the chip cap */
+.queue-more {
+  align-self: center;
+  color: var(--muted);
+  font-size: var(--fs-small);
+}
+
+/* context meter: the track fills against the compaction budget so full means
+   compaction fires now, the count reads used over the real window, and the
+   color escalates on the same denominator as the fill */
+.meter {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--unit) * 1.5);
+  flex-shrink: 0;
+}
+.meter-track {
+  width: 9rem;
+  height: 6px;
+  background: var(--surface-2);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.meter-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.meter.warn .meter-fill {
+  background: var(--warn);
+}
+.meter.danger .meter-fill {
+  background: var(--danger);
+}
+.meter-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

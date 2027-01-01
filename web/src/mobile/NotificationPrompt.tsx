@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { ReactElement } from 'react'
 
-import { useWorkspace } from '../providers/workspace'
+import { useAttention } from '../providers/workspace'
 import { dismissNotificationPrompt, notificationsPromptDue } from '../providers/notificationPrompt'
 
 // NotificationPrompt is mobile's contextual notification opt-in: while a
@@ -15,7 +15,7 @@ export default function NotificationPrompt(): ReactElement | null {
     needsInputCount,
     notificationPermission: permission,
     requestNotifications,
-  } = useWorkspace()
+  } = useAttention()
   const [dismissed, setDismissed] = useState(() => !notificationsPromptDue(permission))
 
   if (permission !== 'default' || needsInputCount === 0 || dismissed) return null

@@ -53,7 +53,7 @@ describe('SettingsMenu', () => {
 
     // the grid tracks key off source order: label first, then control, then
     // the row's action slot where one exists. The uneditable model row renders
-    // its muted value in the control slot (theme.css spans it to the action)
+    // its muted value in the control slot (the stylesheet spans it to the action)
     const toggleRow = document.querySelector('[data-setting-key="output.verbose"]')!
     expect(toggleRow.children[0]).toHaveClass('setting-label')
     expect(toggleRow.children[1]!.tagName).toBe('BUTTON')
@@ -117,7 +117,7 @@ describe('SettingsMenu', () => {
     render(<SettingsMenu sessionId="01S" />)
     const input = await screen.findByRole('textbox', { name: 'Reasoning effort' })
     // the untouched form renders no action; typing reveals Apply in the row's
-    // last slot behind its label and control (theme.css tracks source order)
+    // last slot behind its label and control (the stylesheet tracks source order)
     const userEdit = userEvent.setup()
     await userEdit.clear(input)
     await userEdit.type(input, '3')

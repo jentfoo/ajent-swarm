@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 // names the rows a click inside keeps the selection for; a click elsewhere and
 // outside interactive chrome clears it.
 
-export interface ListSelectionOptions {
+interface ListSelectionOptions {
   rangeBetween?: (anchor: string, key: string, order: readonly string[]) => string[]
   dismissSelector?: string
 }
@@ -25,13 +25,13 @@ interface SelectionState {
   anchor: string | null
 }
 
-export interface ModifierEvent {
+interface ModifierEvent {
   shiftKey: boolean
   ctrlKey: boolean
   metaKey: boolean
 }
 
-export interface ListSelection {
+interface ListSelection {
   selectedKeys: string[]
   isSelected: (key: string) => boolean
   pick: (key: string) => void

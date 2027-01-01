@@ -130,7 +130,7 @@ const titleSurfaces = [
   'src/screens/SessionsHome.tsx',
   'src/screens/JobsHome.tsx',
   'src/screens/RunsHistory.tsx',
-  'src/screens/SessionView.tsx',
+  'src/session/SessionView.tsx',
   'src/screens/WorkspaceRoute.tsx',
   'src/screens/LoginScreen.tsx',
   'src/screens/BootstrapScreen.tsx',

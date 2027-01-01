@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SeatBadge } from './SeatBadge'
+import { renderWithToasts } from '../test/renderWithToasts'
 
 const VIEW = '01SEATBADGETEST01'
 
@@ -16,23 +17,18 @@ describe('SeatBadge', () => {
   })
 
   it('hides itself while the seat is free or already ours', () => {
-    const free = render(
-      <SeatBadge sessionId={VIEW} seat={{ held: false, yours: false }} onToast={() => {}} />,
+    const free = renderWithToasts(
+      <SeatBadge sessionId={VIEW} seat={{ held: false, yours: false }} />,
     )
     expect(free.container).toBeEmptyDOMElement()
 
-    const ours = render(
-      <SeatBadge
-        sessionId={VIEW}
-        seat={{ held: true, holder: 'swarm', yours: true }}
-        onToast={() => {}}
-      />,
+    const ours = renderWithToasts(
+      <SeatBadge sessionId={VIEW} seat={{ held: true, holder: 'swarm', yours: true }} />,
     )
     expect(ours.container).toBeEmptyDOMElement()
   })
 
   it('labels the holder and claims control through take-control', async () => {
-    const onToast = vi.fn()
     let unblock = (): void => {}
     const gate = new Promise<void>((resolve) => {
       unblock = resolve
@@ -42,7 +38,9 @@ describe('SeatBadge', () => {
     )
     vi.stubGlobal('fetch', handler)
 
-    render(<SeatBadge sessionId={VIEW} seat={held('swarm')} onToast={onToast} />)
+    const { pushToast: onToast } = renderWithToasts(
+      <SeatBadge sessionId={VIEW} seat={held('swarm')} />,
+    )
     const button = screen.getByRole('button', { name: 'take control: swarm' })
     expect(button).toHaveAttribute('title', 'Take control from swarm')
 
@@ -62,12 +60,13 @@ describe('SeatBadge', () => {
   })
 
   it('toasts the refusal and keeps the holder after a refused claim', async () => {
-    const onToast = vi.fn()
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Response.json({ error: 'seat-held', message: 'held by swarm' }, { status: 409 })),
     )
-    render(<SeatBadge sessionId={VIEW} seat={held('swarm')} onToast={onToast} />)
+    const { pushToast: onToast } = renderWithToasts(
+      <SeatBadge sessionId={VIEW} seat={held('swarm')} />,
+    )
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'take control: swarm' }))
 
@@ -80,7 +79,7 @@ describe('SeatBadge', () => {
   })
 
   it('keeps the compact label for a holderless seat', () => {
-    render(<SeatBadge sessionId={VIEW} seat={held(undefined)} compact onToast={() => {}} />)
+    renderWithToasts(<SeatBadge sessionId={VIEW} seat={held(undefined)} compact />)
     expect(screen.getByRole('button', { name: 'seat held' })).toBeInTheDocument()
   })
 })

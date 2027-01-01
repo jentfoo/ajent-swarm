@@ -1,9 +1,10 @@
-import { act, render } from '@testing-library/react'
+import { act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ReactElement } from 'react'
 
 import { useInterruptStream } from './useInterruptStream'
+import { renderWithToasts } from '../test/renderWithToasts'
 import type { UseInterruptStreamOptions } from './useInterruptStream'
 import { MenuPopover } from '../ui/MenuPopover'
 import { ModalShell } from '../ui/ModalShell'
@@ -67,7 +68,7 @@ describe('useInterruptStream', () => {
   })
 
   function mount(overrides: Partial<HarnessProps> = {}) {
-    return render(<Harness sessionId={VIEW} busy onToast={() => {}} {...overrides} />)
+    return renderWithToasts(<Harness sessionId={VIEW} busy {...overrides} />)
   }
 
   it('interrupts a running stream on escape', () => {
@@ -168,15 +169,14 @@ describe('useInterruptStream', () => {
   })
 
   it('toasts a refused interrupt', async () => {
-    const onToast = vi.fn()
     fetchMock.mockReturnValueOnce(
       Response.json({ error: 'not_running', message: '' }, { status: 409 }),
     )
-    const view = mount({ onToast })
+    const view = mount()
     const user = userEvent.setup()
 
     await user.click(view.getByText('stop'))
 
-    expect(onToast).toHaveBeenCalledWith('Interrupt failed.', 'error')
+    expect(view.pushToast).toHaveBeenCalledWith('Interrupt failed.', 'error')
   })
 })

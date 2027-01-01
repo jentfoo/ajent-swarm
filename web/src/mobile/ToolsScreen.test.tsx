@@ -1,8 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ToolsScreen } from './ToolsScreen'
+import { renderWithToasts } from '../test/renderWithToasts'
 import type { CtlState, ToolState } from '../api/types'
 
 // The panel toggles optimistically: every flip sends the complete desired set
@@ -67,16 +68,13 @@ describe('ToolsScreen', () => {
   })
 
   function renderSheet(snap: CtlState, sessionId = '01S') {
-    const onToast = vi.fn()
-    const view = render(
-      <ToolsScreen sessionId={sessionId} snap={snap} open onClose={() => {}} onToast={onToast} />,
+    const view = renderWithToasts(
+      <ToolsScreen sessionId={sessionId} snap={snap} open onClose={() => {}} />,
     )
     return {
-      onToast,
+      onToast: view.pushToast,
       rerenderWith: (next: CtlState, nextId = sessionId) =>
-        view.rerender(
-          <ToolsScreen sessionId={nextId} snap={next} open onClose={() => {}} onToast={onToast} />,
-        ),
+        view.rerender(<ToolsScreen sessionId={nextId} snap={next} open onClose={() => {}} />),
     }
   }
 

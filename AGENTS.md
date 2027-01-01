@@ -58,19 +58,33 @@ starts at `web/src/main.tsx` → `App.tsx` → providers.
 
 ### Frontend (`web/`, Vite + React 19)
 
-Strict acyclic layering: `api/` → `state/` → `stream/` → `session/` → `workspace/`, `screens/`,
-`jobs/` → `mobile/`, with `ui/` and `shell/` as shared chrome. `src/api` is the only door to the
-backend and its types mirror the Go wire structs.
+Folder-level import DAG, enforced by `eslint-plugin-boundaries` in `web/eslint.config.js`; module
+cycles are rejected by madge (`pnpm cycles`, wired into `pnpm lint`). `src/api` is the only door
+to the backend and its types mirror the Go wire structs. Each layer may import anything to its
+left, never to its right:
 
-- `state/eventApplier.ts` is the single transcription of the stream contract: `init` replaces all
-  client state and resets the watermark, later events apply only above it. `derive.ts` builds the
-  visible transcript blocks.
-- `stream/swarmStream.ts` is the one refcounted multiplexed WebSocket for the whole app, with
-  heartbeat, backoff, and resync on reconnect.
-- `ui/PromptEditor.tsx` is the one prompt field behind every prompt surface (composer, chains,
-  queues, jobs), mount it rather than a bare textarea.
-- Client-side validation mirrors but never overrides the server.
-- Desktop and mobile share session parts, only the chrome forks.
+```
+lib → api → state → stream → ui → hooks ⇄ providers → session → workspace, jobs → shell → screens → mobile
+```
+
+- `lib/` is pure helpers, no React, no DOM state. `src/test/` may be imported by anyone, test
+  files are exempt from the boundary rule.
+- The only tolerated pair is `hooks/ ⇄ providers/`. `hooks/primitives/` is importable only from
+  `ui/`, `hooks/`, `providers/` and below.
+- One-of surfaces: `ui/PromptEditor.tsx` is the one prompt field behind every prompt surface,
+  mount it rather than a bare textarea. `stream/swarmStream.ts` is the one refcounted
+  multiplexed WebSocket. `derive.ts` builds the transcript blocks and
+  `session/useTranscriptFind.ts` is the one find engine.
+- Toasts come from `ToastProvider`/`useToastFn` context, never an `onToast` prop.
+- `state/` module stores expose `resetForTest`, tests must call it when they seed storage.
+- Desktop and mobile share session parts, only the chrome forks. Client-side validation mirrors
+  but never overrides the server.
+
+### Frontend styles (`web/src/styles/`)
+
+`index.css` is the one entry and imports the section files in a fixed order the cascade depends
+on, guarded by `styles/theme.test.ts`. Mobile-only rules live in `mobile.css`, responsive
+overrides of shared components stay beside the component.
 
 ## Invariants
 

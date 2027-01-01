@@ -1,15 +1,15 @@
 import { useEffect } from 'react'
 
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
-import { useWorkspace } from '../providers/workspace'
+import { useLayoutProfile } from '../state/layoutProfile'
 import FocusedWorkspace from '../workspace/FocusedWorkspace'
 import TileWorkspace from '../workspace/TileWorkspace'
-import type { WorkspaceMode } from '../workspace/layoutProfile'
+import type { WorkspaceMode } from '../state/layoutProfile'
 
 // WorkspaceRoute serves the desktop workspaces: / renders the persisted mode,
 // /focused and /tile deep-link a mode and persist it for next time.
 export default function WorkspaceRoute({ mode }: { mode?: WorkspaceMode }) {
-  const { profile, setMode } = useWorkspace()
+  const { profile, setMode } = useLayoutProfile()
 
   useEffect(() => {
     if (mode !== undefined && profile.mode !== mode) setMode(mode)

@@ -3,7 +3,7 @@
 // renders what a job row, a preview reply or a run row already carries.
 
 import type { Job, Run, ScheduleKind } from '../api/types'
-import { relativeTime } from '../session/rewind'
+import { relativeTime } from '../lib/format'
 
 export const intervalUnits = ['seconds', 'minutes', 'hours', 'days'] as const
 export type IntervalUnit = (typeof intervalUnits)[number]

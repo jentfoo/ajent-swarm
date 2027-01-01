@@ -1,5 +1,5 @@
 import { useAuth } from './providers/auth'
-import { useWorkspace } from './providers/workspace'
+import { useDrafts } from './providers/workspace'
 import type { ChainDraft, QueueDraft } from './providers/workspace'
 import { ChainDialog } from './workspace/ChainDialog'
 import { QueueDialog } from './workspace/QueueDialog'
@@ -10,7 +10,7 @@ import { useGroupEditor } from './workspace/useGroupEditor'
 import { GroupSheet } from './mobile/GroupSheet'
 import { ChainEditorScreen } from './mobile/ChainScreens'
 import { QueueScreen } from './mobile/QueueScreens'
-import { mobileLayout, useMediaQuery } from './hooks/useMediaQuery'
+import { mobileLayout, useMediaQuery } from './ui/useMediaQuery'
 
 // DraftSurfaces mounts the chain, follow-up and group editors once above the
 // routes so session swaps and layout switches never unmount them mid-edit.
@@ -36,7 +36,7 @@ export function DraftSurfaces() {
 // never the form.
 
 function ChainDraftSurface() {
-  const { chainDraft, setChainDraft } = useWorkspace()
+  const { chainDraft, setChainDraft } = useDrafts()
   if (chainDraft === null) return null
   return <ChainDraftBody draft={chainDraft} onClose={() => setChainDraft(null)} />
 }
@@ -52,7 +52,7 @@ function ChainDraftBody({ draft, onClose }: { draft: ChainDraft; onClose: () => 
 }
 
 function QueueDraftSurface() {
-  const { queueDraft, setQueueDraft } = useWorkspace()
+  const { queueDraft, setQueueDraft } = useDrafts()
   if (queueDraft === null) return null
   return <QueueDraftBody draft={queueDraft} onClose={() => setQueueDraft(null)} />
 }
@@ -70,7 +70,7 @@ function QueueDraftBody({ draft, onClose }: { draft: QueueDraft; onClose: () => 
 }
 
 function GroupDraftSurface() {
-  const { groupDraft, setGroupDraft } = useWorkspace()
+  const { groupDraft, setGroupDraft } = useDrafts()
   if (groupDraft === null) return null
   return <GroupDraftBody sessionId={groupDraft.sessionId} onClose={() => setGroupDraft(null)} />
 }

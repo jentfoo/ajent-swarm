@@ -6,7 +6,8 @@ import { jobsApi, runsApi } from '../api/endpoints'
 import type { Job, Run, RunStatus } from '../api/types'
 import { runStatuses } from '../api/types'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
-import { mobileLayout, useMediaQuery } from '../hooks/useMediaQuery'
+import { useLatestRequest } from '../hooks/primitives/useLatestRequest'
+import { mobileLayout, useMediaQuery } from '../ui/useMediaQuery'
 import { useNow } from '../hooks/useNow'
 import { usePoll } from '../hooks/usePoll'
 import { JobTabs } from '../jobs/JobTabs'
@@ -19,7 +20,6 @@ import {
 import { RunDetail } from '../jobs/RunDetail'
 import { ListFilter } from '../ui/ListFilter'
 import { matchesQuery, normalizeQuery } from '../ui/textMatch'
-import { useOverlayBack } from '../ui/useOverlayBack'
 
 const pollRunsMs = 10_000
 
@@ -29,7 +29,7 @@ const pollRunsMs = 10_000
 // in the URL search parameters, so a filtered view reloads, bookmarks and
 // shares, and a job row's Last run cell deep-links straight into it. Each
 // row's display data derives once and renders twice: the desktop table above
-// the shared 48rem breakpoint (hooks/useMediaQuery.mobileLayout), stacked
+// the shared 48rem breakpoint (ui/useMediaQuery.mobileLayout), stacked
 // cards below it. Clicking a row explains what happened without opening logs.
 // The detail modal resolves its run from the latest list, so each poll
 // refreshes it in place.
@@ -51,9 +51,7 @@ export default function RunsHistory() {
   // Each load aborts its predecessor and only the newest may commit state:
   // a poll tick racing a filter change would otherwise let last-resolved win
   // and paint one job's rows under another's select.
-  const loadSeq = useRef(0)
-  const abortRef = useRef<AbortController | null>(null)
-  useEffect(() => () => abortRef.current?.abort(), [])
+  const latest = useLatestRequest()
 
   // History is the primary read and job names auxiliary: one failing never
   // masks the other, each branch applies only after the recency check. Loads
@@ -61,15 +59,16 @@ export default function RunsHistory() {
   // the poll reads the latest filter through the callback ref.
   const load = useCallback(
     async (jobId: number | '' = jobFilter) => {
-      const seq = ++loadSeq.current
-      abortRef.current?.abort()
-      const controller = new AbortController()
-      abortRef.current = controller
-      const [runsRes, jobsRes] = await Promise.allSettled([
-        runsApi.list(jobId === '' ? undefined : jobId, 200, controller.signal),
-        jobsApi.list(controller.signal),
-      ])
-      if (controller.signal.aborted || seq !== loadSeq.current) return // superseded
+      // one shared slot: a newer load aborts this one and its reply commits
+      // nothing, the pair resolves together so both halves share its fate
+      const settled = await latest.run((signal) =>
+        Promise.allSettled([
+          runsApi.list(jobId === '' ? undefined : jobId, 200, signal),
+          jobsApi.list(signal),
+        ]),
+      )
+      if (settled === null) return // superseded
+      const [runsRes, jobsRes] = settled
       if (runsRes.status === 'fulfilled') {
         setRuns(runsRes.value ?? []) // a null body reads as an empty history
         setError('')
@@ -83,7 +82,7 @@ export default function RunsHistory() {
         setJobsLoaded(true)
       }
     },
-    [jobFilter],
+    [latest, jobFilter],
   )
 
   // setFilters rewrites the three params with replace: only non-defaults
@@ -266,7 +265,9 @@ export default function RunsHistory() {
         )
       ) : null}
 
-      {selected && <RunDetailLayer run={selected} onClose={() => setSelectedId(undefined)} />}
+      {/* the detail rides its own history layer, so platform back peels the
+          modal instead of leaving /jobs/runs and dropping the filters */}
+      {selected && <RunDetail run={selected} onClose={() => setSelectedId(undefined)} />}
     </div>
   )
 }
@@ -438,12 +439,4 @@ function RunCard({ run, facts, onOpen }: RunRowProps) {
       </div>
     </div>
   )
-}
-
-// RunDetailLayer mounts the open detail as its own history layer, so platform
-// back peels the modal instead of leaving /jobs/runs and dropping filters
-// the shared RunDetail itself stays desktop-neutral.
-function RunDetailLayer({ run, onClose }: { run: Run; onClose: () => void }): ReactElement {
-  useOverlayBack(onClose)
-  return <RunDetail run={run} onClose={onClose} />
 }

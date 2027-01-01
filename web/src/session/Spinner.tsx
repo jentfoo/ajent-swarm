@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 
-import { useMediaQuery } from '../hooks/useMediaQuery'
+import { useMediaQuery } from '../ui/useMediaQuery'
 
 import type { CtlState } from '../api/types'
-import { sessionBusy } from '../state/eventApplier'
+import { sessionBusy, toolWaiting } from '../state/eventApplier'
 import type { LiveTurn } from '../state/eventApplier'
 
 // The TUI's working glyph: the same braille frames at the same cadence, so
@@ -21,7 +21,7 @@ type SpinState = 'idle' | 'wait' | 'stream' | 'tool'
 // the color (tool first, then streamed output, then wait).
 export function spinnerState(snap: CtlState, live?: LiveTurn | null): SpinState {
   if (!sessionBusy(snap)) return 'idle'
-  const toolRunning = (live?.tools ?? []).some((t) => t.result === undefined && !t.closed)
+  const toolRunning = (live?.tools ?? []).some((t) => toolWaiting(t))
   if (toolRunning) return 'tool'
   if (live && (live.thinking !== '' || live.text !== '')) return 'stream'
   return 'wait'

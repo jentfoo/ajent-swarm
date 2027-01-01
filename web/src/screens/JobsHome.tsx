@@ -1,23 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 
 import { describeError } from '../api/errors'
-import { jobsApi, runsApi, tools as toolsApi } from '../api/endpoints'
-import type { Job, Run, ToolState } from '../api/types'
+import { jobsApi, runsApi } from '../api/endpoints'
+import type { Job, Run } from '../api/types'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
-import { useLaunchFacts } from '../hooks/useLaunchFacts'
+import { useSavedSessions, useWorkspaceOptions } from '../hooks/useLaunchFacts'
+import { useModelOptions, useToolOptions } from '../state/fleetOptions'
+import { useLatestRequest } from '../hooks/primitives/useLatestRequest'
 import { usePoll } from '../hooks/usePoll'
-import { mobileLayout, useMediaQuery } from '../hooks/useMediaQuery'
+import { mobileLayout, useMediaQuery } from '../ui/useMediaQuery'
 import { useAuth } from '../providers/auth'
-import { tildePath } from '../session/names'
+import { tildePath } from '../lib/format'
 import { JobEditor } from '../jobs/JobEditor'
 import { QueueComposer } from '../jobs/QueueComposer'
 import { draftFromJob, duplicateDraft, toPayload } from '../jobs/jobDraft'
 import type { JobDraft } from '../jobs/jobDraft'
 import { JobTabs } from '../jobs/JobTabs'
 import { formatSlot, runStatusClass, scheduleSummary, sortJobsForDisplay } from '../jobs/schedule'
-import { ListFilter } from '../ui/ListFilter'
+import { ListToolbar } from '../ui/ListToolbar'
+import { FilterEmptyState } from '../ui/FilterEmptyState'
 import { matchesQuery, normalizeQuery } from '../ui/textMatch'
 
 const pollJobsMs = 10_000
@@ -43,7 +46,7 @@ function jobsTitle(editingId: string | number | undefined, editing: Job | undefi
 // next fire times, an optimistic enabled toggle and manual fires, with the
 // Last run facts linking into the job-filtered run history. Each row's
 // display data derives once and renders twice: the desktop table above the
-// shared 48rem breakpoint (hooks/useMediaQuery.mobileLayout), stacked cards
+// shared 48rem breakpoint (ui/useMediaQuery.mobileLayout), stacked cards
 // below it. The editor rides the same route tree (/jobs/new, /jobs/:id) as a
 // modal on desktop and a full-screen form under the mobile breakpoint.
 export default function JobsHome() {
@@ -71,8 +74,8 @@ export default function JobsHome() {
   // Manual fires in flight, per row: a pending id disables its Run now
   // button so one click cannot start two runs.
   const [firingIds, setFiringIds] = useState<Set<number>>(new Set())
-  // Monotonic load token, so only the newest load's response applies.
-  const loadToken = useRef(0)
+  // Only the newest load's response applies.
+  const latest = useLatestRequest()
 
   // Editing state derives from the route: /jobs/new, /jobs/queue or /jobs/<id>.
   // The fixed routes ride the :jobId param the same way 'new' always has, so
@@ -131,15 +134,15 @@ export default function JobsHome() {
   )
 
   const load = useCallback(async () => {
-    const token = ++loadToken.current
     // The listings stand alone: a failed history read must not blank a loaded
-    // job list, and a failed job list keeps its own alert. One shared token
-    // keeps both commits monotonic under overlapping loads.
-    const [jobsRes, runsRes] = await Promise.allSettled([
-      jobsApi.list(),
-      runsApi.list(undefined, lastRunPage),
-    ])
-    if (token !== loadToken.current) return // a newer load superseded this one
+    // job list, and a failed job list keeps its own alert. One shared slot
+    // keeps both commits monotonic under overlapping loads, the pair resolves
+    // together so both halves share its fate.
+    const settled = await latest.run(() =>
+      Promise.allSettled([jobsApi.list(), runsApi.list(undefined, lastRunPage)]),
+    )
+    if (settled === null) return // a newer load superseded this one
+    const [jobsRes, runsRes] = settled
     if (jobsRes.status === 'fulfilled') {
       setJobs((current) => {
         const held = new Map(
@@ -162,7 +165,7 @@ export default function JobsHome() {
     } else {
       setLastRunsNotice(lastRunsWarning)
     }
-  }, [])
+  }, [latest])
 
   // The poll's initial tick covers the mount-time load.
   usePoll(() => void load(), pollJobsMs)
@@ -271,24 +274,21 @@ export default function JobsHome() {
       )}
 
       {jobs !== null && jobs.length > 0 && (
-        <div className="list-filter-row">
-          <ListFilter
-            label="Filter jobs"
-            value={filter}
-            onChange={setFilter}
-            hotkey
-            resultCount={`${visibleJobs.length} of ${jobs.length} jobs`}
-          />
-          <select
-            value={stateFilter}
-            aria-label="Filter by state"
-            onChange={(ev) => setStateFilter(ev.target.value as JobStateFilter)}
-          >
-            <option value="all">All</option>
-            <option value="enabled">Enabled</option>
-            <option value="disabled">Disabled</option>
-          </select>
-        </div>
+        <ListToolbar
+          label="Filter jobs"
+          value={filter}
+          onChange={setFilter}
+          resultCount={`${visibleJobs.length} of ${jobs.length} jobs`}
+          state={{
+            value: stateFilter,
+            onChange: (v) => setStateFilter(v as JobStateFilter),
+            options: [
+              { value: 'all', label: 'All' },
+              { value: 'enabled', label: 'Enabled' },
+              { value: 'disabled', label: 'Disabled' },
+            ],
+          }}
+        />
       )}
 
       {jobs === null && error === '' ? (
@@ -301,20 +301,15 @@ export default function JobsHome() {
           for the next idle moment.
         </p>
       ) : jobs !== null && jobs.length > 0 && visibleJobs.length === 0 ? (
-        <p className="muted">
-          {query !== ''
-            ? `No jobs match “${filter.trim()}”.`
-            : `No ${stateFilter === 'enabled' ? 'enabled' : 'disabled'} jobs.`}{' '}
-          <button
-            type="button"
-            onClick={() => {
-              setFilter('')
-              setStateFilter('all')
-            }}
-          >
-            Clear filters
-          </button>
-        </p>
+        <FilterEmptyState
+          noun="jobs"
+          emptyCopy={`No ${stateFilter === 'enabled' ? 'enabled' : 'disabled'} jobs.`}
+          query={filter}
+          onClear={() => {
+            setFilter('')
+            setStateFilter('all')
+          }}
+        />
       ) : jobs !== null && jobs.length > 0 ? (
         mobile ? (
           <div className="job-cards" role="list">
@@ -395,23 +390,13 @@ function latestRunByJob(runs: Run[]): Map<number, Run> {
 }
 
 // useJobFacts gathers the picker facts the job forms suggest from: known
-// workspaces across live and saved sessions via the shared launch-facts hook,
-// model keys and tool rows from live ones.
+// workspaces across live and saved sessions, model keys and tool rows from
+// the shared fleet option stores.
 function useJobFacts() {
-  const { models, workspaceOptions } = useLaunchFacts()
-  const [toolOptions, setToolOptions] = useState<ToolState[]>([])
-
-  useEffect(() => {
-    let alive = true
-    toolsApi
-      .options()
-      .then((rows) => alive && setToolOptions(rows))
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [])
-
+  const { models } = useModelOptions()
+  const { tools: toolOptions } = useToolOptions()
+  const { saved } = useSavedSessions()
+  const workspaceOptions = useWorkspaceOptions(saved)
   return { models: models.map((m) => m.key), workspaceOptions, toolOptions }
 }
 

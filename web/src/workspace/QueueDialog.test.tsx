@@ -7,7 +7,7 @@ import { DraftSurfaces } from '../DraftSurfaces'
 import { attachPacing } from './useQueueFollowForm'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
-import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
+import { WorkspaceProvider, useDrafts } from '../providers/workspace'
 import type { ModelState } from '../api/types'
 
 // The follow-up dialog's contract with the wire: submit launches a fresh
@@ -34,7 +34,7 @@ attachPacing.retryMs = 1
 // DraftProbe publishes the workspace setter so a test opens the dialog like
 // the context menu and settings entry do.
 function DraftProbe() {
-  const { setQueueDraft } = useWorkspace()
+  const { setQueueDraft } = useDrafts()
   return <button data-testid="open-draft" onClick={() => setQueueDraft({ parentId: PARENT })} />
 }
 

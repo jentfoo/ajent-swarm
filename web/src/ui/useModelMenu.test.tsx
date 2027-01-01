@@ -1,10 +1,11 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ListFilter } from './ListFilter'
 import { ModelMenuItems } from './ModelMenuItems'
 import { useModelMenu } from './useModelMenu'
+import { renderWithToasts } from '../test/renderWithToasts'
 
 // The model registry controller both chat headers share: one fetch per open,
 // model.set picks, and toasts on refusals. Hosts key on sessionId, so a swap
@@ -12,16 +13,8 @@ import { useModelMenu } from './useModelMenu'
 // the real ListFilter and ModelMenuItems, so the query's per-open reset lands
 // here too.
 
-function MenuProbe({
-  sessionId,
-  fallbackKey,
-  onToast,
-}: {
-  sessionId: string
-  fallbackKey: string
-  onToast: (text: string, level?: 'info' | 'error') => void
-}) {
-  const menu = useModelMenu(sessionId, fallbackKey, onToast)
+function MenuProbe({ sessionId, fallbackKey }: { sessionId: string; fallbackKey: string }) {
+  const menu = useModelMenu(sessionId, fallbackKey)
   return (
     <div>
       <span data-testid="open">{String(menu.open)}</span>
@@ -73,8 +66,7 @@ describe('useModelMenu', () => {
       if (url === '/api/sessions/01S/models') return listing()
       throw new Error(`unexpected fetch ${url}`)
     })
-    const onToast = vi.fn()
-    const view = render(<MenuProbe sessionId="01S" fallbackKey="x" onToast={onToast} />)
+    const view = renderWithToasts(<MenuProbe sessionId="01S" fallbackKey="x" />)
 
     // open: one fetch, then the menu opens with the reply's active key
     await user.click(screen.getByRole('button', { name: 'toggle' }))
@@ -86,7 +78,7 @@ describe('useModelMenu', () => {
     )
 
     // a rerendered fallback key must not refetch while open
-    view.rerender(<MenuProbe sessionId="01S" fallbackKey="y" onToast={onToast} />)
+    view.rerender(<MenuProbe sessionId="01S" fallbackKey="y" />)
     await act(async () => {}) // flush any wrongly scheduled effect
     expect(vi.mocked(fetch).mock.calls.filter(([u]) => String(u).endsWith('/models'))).toHaveLength(
       1,
@@ -110,7 +102,7 @@ describe('useModelMenu', () => {
       }
       throw new Error(`unexpected fetch ${url}`)
     })
-    render(<MenuProbe sessionId="01S" fallbackKey="snap/key" onToast={() => {}} />)
+    renderWithToasts(<MenuProbe sessionId="01S" fallbackKey="snap/key" />)
 
     await user.click(screen.getByRole('button', { name: 'toggle' }))
     expect(await screen.findByRole('menuitemradio', { name: /^m/ })).toBeInTheDocument()
@@ -125,8 +117,7 @@ describe('useModelMenu', () => {
       }
       throw new Error(`unexpected fetch ${url}`)
     })
-    const onToast = vi.fn()
-    render(<MenuProbe sessionId="01S" fallbackKey="x" onToast={onToast} />)
+    const { pushToast: onToast } = renderWithToasts(<MenuProbe sessionId="01S" fallbackKey="x" />)
 
     await user.click(screen.getByRole('button', { name: 'toggle' }))
 
@@ -146,8 +137,7 @@ describe('useModelMenu', () => {
       }
       throw new Error(`unexpected fetch ${url}`)
     })
-    const onToast = vi.fn()
-    render(<MenuProbe sessionId="01S" fallbackKey="x" onToast={onToast} />)
+    const { pushToast: onToast } = renderWithToasts(<MenuProbe sessionId="01S" fallbackKey="x" />)
 
     await user.click(screen.getByRole('button', { name: 'toggle' }))
     await screen.findByRole('menuitemradio', { name: /^m/ })
@@ -172,7 +162,7 @@ describe('useModelMenu', () => {
       }
       throw new Error(`unexpected fetch ${url}`)
     })
-    render(<MenuProbe sessionId="01S" fallbackKey="x" onToast={() => {}} />)
+    renderWithToasts(<MenuProbe sessionId="01S" fallbackKey="x" />)
 
     await user.click(screen.getByRole('button', { name: 'toggle' }))
     const filter = await screen.findByRole('searchbox')

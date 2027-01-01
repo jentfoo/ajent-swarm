@@ -46,14 +46,18 @@ export function RenameControl({
 // so an edit behaves identically wherever it starts. Submitting empty clears
 // the stored title, falling labels back to names and paths, saving refreshes
 // the listing so every label re-renders without waiting out the poll.
+// `historyLayer` mounts the editor as its own history entry, so platform
+// back peels it while the rows beneath stay put.
 export function RenameEditorModal({
   sessionId,
   initial,
   onDone,
+  historyLayer = false,
 }: {
   sessionId: string
   initial: string
   onDone: () => void
+  historyLayer?: boolean
 }) {
   const { refreshSessions } = useSwarm()
   const [title, setTitle] = useState(initial)
@@ -75,7 +79,13 @@ export function RenameEditorModal({
   }
 
   return (
-    <ModalShell label="Rename session" className="rename-modal" showClose onClose={onDone}>
+    <ModalShell
+      label="Rename session"
+      className="rename-modal"
+      showClose
+      historyLayer={historyLayer}
+      onClose={onDone}
+    >
       <form onSubmit={(ev) => void submit(ev)} data-testid={`rename-${sessionId}`}>
         <label>
           Display title

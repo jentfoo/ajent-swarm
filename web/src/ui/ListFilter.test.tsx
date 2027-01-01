@@ -112,11 +112,19 @@ describe('ListFilter', () => {
   it.each([
     ['ctrl', { ctrlKey: true }],
     ['meta', { metaKey: true }],
-    ['shift', { shiftKey: true }],
   ])('ignores a %s chord on /', (_name, init) => {
     render(<ListFilter label="Filter sessions" value="" onChange={() => {}} hotkey />)
 
     fireEvent.keyDown(document.body, { key: '/', ...init })
+
+    expect(screen.getByRole('searchbox')).not.toHaveFocus()
+  })
+
+  it('ignores the shifted key, a ? press is not the filter', () => {
+    render(<ListFilter label="Filter sessions" value="" onChange={() => {}} hotkey />)
+
+    // shift+/ produces ?, its own key with its own meaning
+    fireEvent.keyDown(document.body, { key: '?', shiftKey: true })
 
     expect(screen.getByRole('searchbox')).not.toHaveFocus()
   })

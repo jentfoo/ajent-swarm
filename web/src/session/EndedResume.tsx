@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 
 import { useResume } from '../hooks/useResume'
+import { useToastFn } from '../ui/toastContext'
 
 // EndedResume offers the shared resume path beside the ended banner's text,
 // with refusals landing in this surface's toast stack. Without a recorded
@@ -11,14 +12,13 @@ export function EndedResume({
   workspace,
   model,
   commandPrefix,
-  onToast,
 }: {
   sessionId: string
   workspace: string
   model?: string
   commandPrefix?: string
-  onToast: (text: string, level?: 'info' | 'error') => void
 }) {
+  const onToast = useToastFn()
   const { resume, resumingId, error } = useResume()
 
   // useResume owns the failure text, the toast stack surfaces it here

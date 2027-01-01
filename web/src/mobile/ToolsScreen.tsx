@@ -16,13 +16,11 @@ export function ToolsScreen({
   snap,
   open,
   onClose,
-  onToast,
 }: {
   sessionId: string
   snap: CtlState
   open: boolean
   onClose: () => void
-  onToast: (text: string, level?: 'info' | 'error') => void
 }): ReactElement | null {
   if (!open) return null
   const rows = snap.tools ?? []
@@ -34,7 +32,7 @@ export function ToolsScreen({
       </p>
       <div className="tool-rows">
         {rows.length === 0 && <p className="muted">No toggleable tools.</p>}
-        <ToolRows sessionId={sessionId} snap={snap} onToast={onToast} />
+        <ToolRows sessionId={sessionId} snap={snap} />
       </div>
     </PushedScreen>
   )

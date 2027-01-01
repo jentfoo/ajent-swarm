@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ModelMenu } from './ModelMenu'
+import { renderWithToasts } from '../test/renderWithToasts'
 import type { CtlState } from '../api/types'
 import { stubCoarsePointer } from '../test/matchMedia'
 
@@ -68,7 +69,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     expect(document.querySelector('.model-menu')).toBeInTheDocument()
     expect(document.querySelector('.model-chip-wrap')).not.toBeInTheDocument()
 
@@ -92,7 +93,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.click(screen.getByRole('button', { name: /sonnet/ }))
 
     const items = await screen.findAllByRole('menuitemradio')
@@ -120,7 +121,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.click(screen.getByRole('button', { name: /sonnet/ }))
     const menu = await screen.findByRole('menu', { name: 'Models' })
 
@@ -147,7 +148,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     // a keyboard open autofocuses the header filter without stealing into items
     await user.tab()
     await user.keyboard('{Enter}')
@@ -179,7 +180,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.tab()
     await user.keyboard('{Enter}')
     const filter = await screen.findByRole('searchbox', { name: 'Filter models' })
@@ -204,7 +205,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.tab()
     await user.keyboard('{Enter}')
     const filter = await screen.findByRole('searchbox', { name: 'Filter models' })
@@ -233,7 +234,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.click(screen.getByRole('button', { name: /sonnet/ }))
     await user.type(await screen.findByRole('searchbox', { name: 'Filter models' }), 'haiku')
     expect(screen.getAllByRole('menuitemradio')).toHaveLength(1)
@@ -252,7 +253,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.click(screen.getByRole('button', { name: /sonnet/ }))
 
     expect(await screen.findByRole('menu', { name: 'Models' })).toHaveTextContent(
@@ -273,7 +274,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
 
     const chip = screen.getByRole('button', { name: /sonnet/ })
     expect(chip).toHaveAttribute('aria-haspopup', 'menu')
@@ -289,13 +290,11 @@ describe('ModelMenu', () => {
       throw new Error('unexpected fetch')
     })
 
-    const { rerender } = render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    const { rerender } = renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     expect(screen.getByRole('button', { name: /sonnet/ })).toBeInTheDocument()
 
     // a snapshot without a short or key falls back to the bare word
-    rerender(
-      <ModelMenu sessionId="01S" snap={snapFor({ key: '', short: '' })} onToast={() => {}} />,
-    )
+    rerender(<ModelMenu sessionId="01S" snap={snapFor({ key: '', short: '' })} />)
     expect(screen.getByRole('button', { name: 'model' })).toBeInTheDocument()
   })
 
@@ -315,7 +314,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.click(screen.getByRole('button', { name: /sonnet/ }))
     await user.click(await screen.findByRole('menuitemradio', { name: 'h' }))
 
@@ -327,7 +326,6 @@ describe('ModelMenu', () => {
 
   it('toasts a listing refusal and never opens the menu', async () => {
     const user = userEvent.setup()
-    const onToast = vi.fn()
     stubFetch((url) => {
       if (url === '/api/sessions/01S/models') {
         return Response.json(
@@ -338,7 +336,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={onToast} />)
+    const { pushToast: onToast } = renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.click(screen.getByRole('button', { name: /sonnet/ }))
 
     await vi.waitFor(() => {
@@ -364,7 +362,7 @@ describe('ModelMenu', () => {
         throw new Error(`unexpected fetch ${url}`)
       })
 
-      render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+      renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
       expect(document.querySelector('.model-chip-wrap')).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: /sonnet/ }))
       // the touch branch names its menu and checks its active row the same way
@@ -402,7 +400,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.click(screen.getByRole('button', { name: /sonnet/ }))
     expect(await screen.findByRole('menuitemradio', { name: /^sonnet/ })).toBeInTheDocument()
     // the filter rides outside the menu role on this branch too
@@ -431,7 +429,7 @@ describe('ModelMenu', () => {
       throw new Error(`unexpected fetch ${url}`)
     })
 
-    render(<ModelMenu sessionId="01S" snap={snapFor()} onToast={() => {}} />)
+    renderWithToasts(<ModelMenu sessionId="01S" snap={snapFor()} />)
     await user.click(screen.getByRole('button', { name: /sonnet/ }))
     await screen.findByRole('menuitemradio')
 

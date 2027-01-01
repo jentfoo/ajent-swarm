@@ -4,6 +4,7 @@ import type { ComponentProps } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { SubAgentChips, ToolCallCard } from './ToolCallCard'
+import { AgentJobsProvider } from './useAgentJobs'
 import type { AgentJobs } from './useAgentJobs'
 import type { ActivityRow, AgentJob } from '../api/types'
 
@@ -40,6 +41,7 @@ const pathChip = (): string | undefined => document.querySelector('.diff-path')?
 const doneCall = (text: string): CardCall => ({
   id: 'c1',
   name: 'bash',
+  outputs: [],
   input: { command: 'go test' },
   result: { callId: 'c1', text, images: [], isError: false },
 })
@@ -49,6 +51,7 @@ describe('ToolCallCard inputs', () => {
     await openCard({
       call: {
         id: 'c1',
+        outputs: [],
         name: 'edit',
         input: { path: 'a.go', edits: [{ oldText: 'one\n', newText: 'ONE\n' }] },
       },
@@ -64,6 +67,7 @@ describe('ToolCallCard inputs', () => {
     await openCard({
       call: {
         id: 'c1',
+        outputs: [],
         name: 'edit',
         input: {
           path: 'a.go',
@@ -82,6 +86,7 @@ describe('ToolCallCard inputs', () => {
     await openCard({
       call: {
         id: 'c1',
+        outputs: [],
         name: 'edit',
         input: { path: 'a.go', edits: JSON.stringify([{ oldText: 'x\n', newText: 'y\n' }]) },
       },
@@ -96,6 +101,7 @@ describe('ToolCallCard inputs', () => {
       gated: true,
       call: {
         id: 'c1',
+        outputs: [],
         name: 'edit',
         input: { path: 'a.go', edits: [{ oldText: 'one\n', newText: 'ONE\n' }] },
       },
@@ -110,6 +116,7 @@ describe('ToolCallCard inputs', () => {
     await openCard({
       call: {
         id: 'c1',
+        outputs: [],
         name: 'edit',
         input: { path: 'a.go', edits: [{ oldText: 'one\n', newText: 'ONE\n' }] },
         result: {
@@ -129,7 +136,12 @@ describe('ToolCallCard inputs', () => {
 
   it('pretty-prints unparseable edit input', async () => {
     await openCard({
-      call: { id: 'c1', name: 'edit', input: { path: 'a.go', edits: [{ oldText: 4 }] } },
+      call: {
+        outputs: [],
+        id: 'c1',
+        name: 'edit',
+        input: { path: 'a.go', edits: [{ oldText: 4 }] },
+      },
     })
     const pre = document.querySelector('pre.muted')
     expect(pre?.textContent).toContain('"path": "a.go"')
@@ -142,6 +154,7 @@ describe('ToolCallCard inputs', () => {
     await openCard({
       call: {
         id: 'c1',
+        outputs: [],
         name: 'edit',
         input: {
           path: 'a.go',
@@ -156,25 +169,45 @@ describe('ToolCallCard inputs', () => {
   })
 
   it('pretty-prints object inputs with two-space indent', async () => {
-    await openCard({ call: { id: 'c1', name: 'bash', input: { cmd: 'go build ./...' } } })
+    await openCard({
+      call: {
+        outputs: [],
+        id: 'c1',
+        name: 'bash',
+        input: { cmd: 'go build ./...' },
+      },
+    })
     expect(document.querySelector('pre.muted')?.textContent).toBe('{\n  "cmd": "go build ./..."\n}')
   })
 
   it('keeps string inputs verbatim', async () => {
-    await openCard({ call: { id: 'c1', name: 'bash', input: 'go test ./...' } })
+    await openCard({
+      call: {
+        outputs: [],
+        id: 'c1',
+        name: 'bash',
+        input: 'go test ./...',
+      },
+    })
     expect(document.querySelector('pre.muted')?.textContent).toBe('go test ./...')
   })
 })
 
 describe('ToolCallCard headers', () => {
   it('renders a shell card header from its label', () => {
-    render(<ToolCallCard call={{ id: 'shell-1', name: 'bash', label: '! make test' }} />)
+    render(
+      <ToolCallCard call={{ outputs: [], id: 'shell-1', name: 'bash', label: '! make test' }} />,
+    )
     expect(screen.getByText('! make test')).toBeInTheDocument()
     expect(screen.queryByText('bash')).not.toBeInTheDocument()
   })
 
   it('keeps the tool name for agent calls', () => {
-    render(<ToolCallCard call={{ id: 'c1', name: 'bash', input: { command: 'go build ./...' } }} />)
+    render(
+      <ToolCallCard
+        call={{ outputs: [], id: 'c1', name: 'bash', input: { command: 'go build ./...' } }}
+      />,
+    )
     expect(screen.getByText('bash')).toBeInTheDocument()
   })
 })
@@ -206,7 +239,7 @@ describe('ToolCallCard summary', () => {
       want: 'make test',
     },
   ])('shows the $name', ({ tool, input, want }) => {
-    render(<ToolCallCard call={{ id: 'c1', name: tool, input }} />)
+    render(<ToolCallCard call={{ id: 'c1', outputs: [], name: tool, input }} />)
     expect(summary()).toBe(want)
   })
 
@@ -220,12 +253,16 @@ describe('ToolCallCard summary', () => {
     { name: 'null input', tool: 'bash', input: null },
     { name: 'no input yet', tool: 'bash', input: undefined },
   ])('renders no summary for $name', ({ tool, input }) => {
-    render(<ToolCallCard call={{ id: 'c1', name: tool, input }} />)
+    render(<ToolCallCard call={{ id: 'c1', outputs: [], name: tool, input }} />)
     expect(document.querySelector('.tool-summary')).toBeNull()
   })
 
   it('caps a long summary with an ellipsis', () => {
-    render(<ToolCallCard call={{ id: 'c1', name: 'bash', input: { command: 'x'.repeat(100) } }} />)
+    render(
+      <ToolCallCard
+        call={{ outputs: [], id: 'c1', name: 'bash', input: { command: 'x'.repeat(100) } }}
+      />,
+    )
     expect(summary()).toHaveLength(80)
     expect(summary()).toMatch(/…$/)
   })
@@ -234,6 +271,7 @@ describe('ToolCallCard summary', () => {
     render(
       <ToolCallCard
         call={{
+          outputs: [],
           id: 'c1',
           name: 'bash',
           shell: true,
@@ -251,7 +289,12 @@ describe('ToolCallCard compose progress', () => {
   it('shows size feedback while composing', () => {
     render(
       <ToolCallCard
-        call={{ id: 'c1', name: 'write', progress: { path: 'notes.go', lines: 132, bytes: 4203 } }}
+        call={{
+          outputs: [],
+          id: 'c1',
+          name: 'write',
+          progress: { path: 'notes.go', lines: 132, bytes: 4203 },
+        }}
       />,
     )
     expect(screen.getByText('132 lines · 4.1kb')).toHaveClass('tool-preview')
@@ -260,7 +303,13 @@ describe('ToolCallCard compose progress', () => {
   it('hides once full input arrives', () => {
     render(
       <ToolCallCard
-        call={{ id: 'c1', name: 'write', progress: { lines: 5, bytes: 300 }, input: { path: 'a' } }}
+        call={{
+          outputs: [],
+          id: 'c1',
+          name: 'write',
+          progress: { lines: 5, bytes: 300 },
+          input: { path: 'a' },
+        }}
       />,
     )
     expect(screen.queryByText('5 lines · 300b')).not.toBeInTheDocument()
@@ -270,6 +319,7 @@ describe('ToolCallCard compose progress', () => {
     render(
       <ToolCallCard
         call={{
+          outputs: [],
           id: 'c1',
           name: 'write',
           progress: { lines: 5, bytes: 300 },
@@ -390,6 +440,7 @@ describe('ToolCallCard shell lifecycle', () => {
     rerender(
       <ToolCallCard
         call={{
+          outputs: [],
           id: 'c1',
           name: 'bash',
           result: { callId: 'c1', text: 'x', images: [], isError: false },
@@ -406,6 +457,7 @@ describe('ToolCallCard output preview', () => {
     render(
       <ToolCallCard
         call={{
+          outputs: [],
           id: 'c1',
           name: 'bash',
           result: { callId: 'c1', text: longBody(31), images: [], isError: false },
@@ -424,6 +476,7 @@ describe('ToolCallCard output preview', () => {
     render(
       <ToolCallCard
         call={{
+          outputs: [],
           id: 'c1',
           name: 'bash',
           result: { callId: 'c1', text: longBody(30), images: [], isError: false },
@@ -445,6 +498,7 @@ describe('ToolCallCard output preview', () => {
     render(
       <ToolCallCard
         call={{
+          outputs: [],
           id: 'c1',
           name: 'bash',
           result: { callId: 'c1', text: '', images: [], isError: true, fault: longBody(31) },
@@ -460,6 +514,7 @@ describe('ToolCallCard output preview', () => {
     const { container } = render(
       <ToolCallCard
         call={{
+          outputs: [],
           id: 'c1',
           name: 'bash',
           result: { callId: 'c1', text: longBody(31), images: [], isError: false },
@@ -494,6 +549,7 @@ describe('ToolCallCard disclosure', () => {
     render(
       <ToolCallCard
         call={{
+          outputs: [],
           id: 'c1',
           name: 'bash',
           result: { callId: 'c1', text: longBody(31), images: [], isError: false },
@@ -541,7 +597,14 @@ describe('ToolCallCard output copy', () => {
   })
 
   it('offers no copy without a body', async () => {
-    await openCard({ call: { id: 'c1', name: 'read', input: { path: 'a.go' } } })
+    await openCard({
+      call: {
+        outputs: [],
+        id: 'c1',
+        name: 'read',
+        input: { path: 'a.go' },
+      },
+    })
     expect(document.querySelector('.tool-body')).not.toBeNull()
     expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument()
   })
@@ -639,11 +702,12 @@ describe('ToolCallCard sub-agent jobs', () => {
     const user = userEvent.setup()
     const stop = vi.fn()
     render(
-      <ToolCallCard
-        call={{ id: 'c9', name: 'agent_poll', input: { id: 'sub-1' } }}
-        agents={[chipRow('sub-1')]}
-        agentJobs={jobsView({ stop })}
-      />,
+      <AgentJobsProvider jobs={jobsView({ stop })}>
+        <ToolCallCard
+          call={{ outputs: [], id: 'c9', name: 'agent_poll', input: { id: 'sub-1' } }}
+          agents={[chipRow('sub-1')]}
+        />
+      </AgentJobsProvider>,
     )
     expect(chip('sub-1')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Stop sub-1' }))

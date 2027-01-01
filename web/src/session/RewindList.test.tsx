@@ -1,8 +1,9 @@
-import { act, render, screen } from '@testing-library/react'
+import { act, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RewindList } from './RewindList'
+import { renderWithToasts } from '../test/renderWithToasts'
 import type { RewindCandidates } from '../api/types'
 
 // The shared picker body both chromes ride: every kind lists in the server's
@@ -53,16 +54,9 @@ function stubAPI(
 
 function renderList(keyboard = false) {
   const onClose = vi.fn()
-  const onToast = vi.fn()
   const onPrefill = vi.fn()
-  render(
-    <RewindList
-      sessionId="01S"
-      keyboard={keyboard}
-      onClose={onClose}
-      onToast={onToast}
-      onPrefill={onPrefill}
-    />,
+  const { pushToast: onToast } = renderWithToasts(
+    <RewindList sessionId="01S" keyboard={keyboard} onClose={onClose} onPrefill={onPrefill} />,
   )
   return { onClose, onToast, onPrefill }
 }
@@ -319,7 +313,9 @@ describe('RewindList', () => {
       expect(onToast).toHaveBeenCalledWith('The prompt was too large to prefill in full.', 'error'),
     )
     // the warning lands before the prefill does
-    expect(onToast.mock.invocationCallOrder[1]).toBeLessThan(onPrefill.mock.invocationCallOrder[0])
+    expect(vi.mocked(onToast).mock.invocationCallOrder[1]).toBeLessThan(
+      onPrefill.mock.invocationCallOrder[0],
+    )
     expect(onPrefill).toHaveBeenCalledWith('big…')
     expect(onClose).toHaveBeenCalled()
   })

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 
 import type { ToolState } from '../api/types'
+import { useToastFn } from '../ui/toastContext'
 import { applyToolSet } from './toolRule'
 
 // ToolIntent is one pending toggle: the wanted state plus the streamed rows it
@@ -26,11 +27,8 @@ interface ToolToggles {
 // event settles them: a confirmed toggle reads as itself, an external flip is
 // never masked by stale intent. A refusal never reaches the stream, so it
 // drops its own intent and the row snaps back.
-export function useToolToggles(
-  sessionId: string,
-  rows: readonly ToolState[],
-  onToast: (text: string, level?: 'info' | 'error') => void,
-): ToolToggles {
+export function useToolToggles(sessionId: string, rows: readonly ToolState[]): ToolToggles {
+  const onToast = useToastFn()
   // the ref is the truth same-tick toggles compose on, commit mirrors it
   // into state just to re-render
   const [, setToggles] = useState<Record<string, ToolIntent>>({})

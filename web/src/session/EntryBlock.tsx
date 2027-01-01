@@ -1,7 +1,7 @@
 import { memo, useState } from 'react'
 
 import { CopyButton } from './CopyButton'
-import { splitRows } from './DiffCard'
+import { splitRows } from '../lib/text'
 import { MarkdownBlock } from './MarkdownBlock'
 import { ToolCallCard } from './ToolCallCard'
 import type { DerivedBlock, ImageView } from '../state/derive'
@@ -65,7 +65,7 @@ function EntryBlockImpl({ block }: { block: DerivedBlock }) {
           {block.results.map((r, i) => (
             <ToolCallCard
               key={`${r.callId}-${i}`}
-              call={{ id: r.callId, name: r.toolName, result: r }}
+              call={{ id: r.callId, name: r.toolName ?? '', result: r, outputs: [] }}
             />
           ))}
         </div>

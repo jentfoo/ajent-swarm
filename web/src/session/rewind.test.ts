@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { absoluteTime, relativeTime } from './rewind'
+import { absoluteTime, relativeTime } from '../lib/format'
 
 const NOW = Date.parse('2026-11-05T12:00:00Z')
 

@@ -1,8 +1,8 @@
 import { ApiError } from '../api/client'
 import { groupsApi, settings } from '../api/endpoints'
 import type { LaunchGroup, LaunchGroupReason, LaunchResult } from '../api/types'
-import { tildePath } from '../session/names'
-import { notifyLaunchToast } from '../providers/launchToasts'
+import { tildePath } from '../lib/format'
+import { notifyLaunchToast } from '../state/launchToasts'
 
 // alreadyGone reports a refusal for a group that no longer exists: the undo
 // tolerates racing the same dissolve from another browser.

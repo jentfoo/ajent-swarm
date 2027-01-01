@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AuthProvider } from '../providers/auth'
 import { useLaunchForm } from './useLaunchForm'
-import type { LaunchTarget } from './useLaunchForm'
+import type { LaunchTarget } from '../ui/LaunchFormFields'
 
 // The launch form body every launcher surface shares: the workspace pick with
 // its custom reveal, the model select, and the busy/error flow around

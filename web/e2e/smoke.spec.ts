@@ -554,3 +554,124 @@ test('a rail multi-selection groups and dissolves through the menu', async ({ pa
   await expect(rowOf(ids[0]).locator('.group-dot')).toHaveCount(0, { timeout: 30_000 })
   await expect(rowOf(ids[1]).locator('.group-dot')).toHaveCount(0)
 })
+
+test.describe('mobile touch floors', () => {
+  // the fake provider answers `smoke tool call` with one gated bash call, so
+  // a tool header renders behind the permission dialog this test opens
+  test('shared controls meet the 44px touch floor on a phone', async ({ browser }, testInfo) => {
+    // isMobile + hasTouch put the phone in the coarse-pointer layout the
+    // 44px floors are written for; a bare viewport would measure the
+    // desktop rules instead
+    const phone = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    })
+    const page = await phone.newPage()
+    try {
+      await page.goto(url)
+      await page.getByLabel('Username').fill(user)
+      await page.getByLabel('Password').fill(password)
+      await page.getByRole('button', { name: 'Sign in' }).click()
+      await expect(page.getByRole('region', { name: 'Live sessions' })).toBeVisible({
+        timeout: 30_000,
+      })
+
+      // the session the earlier turn launched opens by tap
+      await page.locator('[data-session-id]').first().click()
+      await expect(page).toHaveURL(/\/s\//, { timeout: 30_000 })
+      const prompt = page.getByRole('textbox', { name: 'Prompt' })
+      await expect(prompt).toBeEnabled({ timeout: 30_000 })
+
+      // one gated tool call parks the turn on the permission dialog, its
+      // tool header rendering in the live transcript behind it. Touch
+      // inverts Enter to a newline, so submission is the Send button's tap
+      await prompt.fill('smoke tool call')
+      await page.getByRole('button', { name: 'Send' }).click()
+      await expect(page.getByText('Allow `bash` tool call?', { exact: true })).toBeVisible({
+        timeout: 30_000,
+      })
+
+      // the mode chip sits in the session header, dialog or not, and its
+      // menu carries the buttons the floor protects. /mode/i would also
+      // match the model chip beside it
+      await page.locator('.mode-chip').click()
+      await expect(page.locator('.menu button').first()).toBeVisible()
+
+      // jsdom lays nothing out, so the real browser's computed styles are
+      // the truth the string tests pin. An absent element is noted and
+      // skipped, its floor rides those tests.
+      const floor = (selector: string) =>
+        page.evaluate((sel) => {
+          const el = document.querySelector(sel)
+          if (el === null) return null
+          return Number.parseFloat(getComputedStyle(el).minHeight)
+        }, selector)
+      for (const selector of ['.tool-header', '.menu button']) {
+        const value = await floor(selector)
+        if (value === null) {
+          testInfo.annotations.push({ type: 'skip-note', description: `${selector} absent` })
+          continue
+        }
+        expect(value).toBeGreaterThanOrEqual(44)
+      }
+    } finally {
+      await phone.close()
+    }
+  })
+
+  test('a refused action wraps under the switcher row on a phone', async ({ browser }) => {
+    const phone = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    })
+    const page = await phone.newPage()
+    try {
+      await page.goto(url)
+      await page.getByLabel('Username').fill(user)
+      await page.getByLabel('Password').fill(password)
+      await page.getByRole('button', { name: 'Sign in' }).click()
+      await expect(page.getByRole('region', { name: 'Live sessions' })).toBeVisible({
+        timeout: 30_000,
+      })
+      await page.waitForSelector('.switch-row .switch-trailing', { timeout: 30_000 })
+
+      // jsdom cannot lay out and the harness produces no real refusal, so seed
+      // one: the wrapper keeps its behaviour role while the span joins the
+      // row's own flex lines
+      await page.evaluate(() => {
+        const trailing = document.querySelector('.switch-row .switch-trailing')
+        if (trailing === null) throw new Error('no switcher row rendered')
+        const refusal = document.createElement('span')
+        refusal.className = 'error-text'
+        refusal.textContent =
+          'resume refused: the recorded workspace has moved and the session cannot restart from it'
+        trailing.appendChild(refusal)
+      })
+
+      // the refusal sits under both columns, spans the row and never widens
+      // the page; every measurement reads the same first row
+      const layout = await page.evaluate(() => {
+        const row = document.querySelector('.switch-row')!
+        const refusal = row.querySelector('.switch-trailing > .error-text')!
+        const buttons = row.querySelectorAll('.switch-trailing > button')
+        const box = refusal.getBoundingClientRect()
+        const last = buttons[buttons.length - 1]!.getBoundingClientRect()
+        return {
+          top: box.top,
+          buttonsBottom: last.bottom,
+          width: box.width,
+          rowWidth: row.getBoundingClientRect().width,
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }
+      })
+      expect(layout.top).toBeGreaterThanOrEqual(layout.buttonsBottom)
+      expect(layout.width).toBeGreaterThanOrEqual(layout.rowWidth * 0.9)
+      expect(layout.scrollWidth).toBeLessThanOrEqual(layout.innerWidth)
+    } finally {
+      await phone.close()
+    }
+  })
+})

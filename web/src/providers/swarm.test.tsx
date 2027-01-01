@@ -329,6 +329,38 @@ describe('SwarmProvider stale poll guards', () => {
     expect(latestCtx.attention).toEqual(fresh)
   })
 
+  it('keeps the array identity while equal rows poll back', async () => {
+    render(
+      <SwarmProvider>
+        <PollProbe />
+      </SwarmProvider>,
+    )
+
+    const first: AttentionRow[] = [
+      { sessionId: 's2', openInteractions: 1, running: false, idle: false, kind: 'needs-input' },
+    ]
+    await act(async () => {
+      parkedAttention[0](first)
+    })
+    const identity = latestCtx.attention
+
+    // an equal listing commits nothing, every consumer skips the re-render
+    await act(async () => {
+      void latestCtx.refreshAttention()
+      parkedAttention[parkedAttention.length - 1]([...first])
+    })
+    expect(latestCtx.attention).toBe(identity)
+
+    // a changed row replaces it
+    const changed = [{ ...first[0], running: true }]
+    await act(async () => {
+      void latestCtx.refreshAttention()
+      parkedAttention[parkedAttention.length - 1](changed)
+    })
+    expect(latestCtx.attention).not.toBe(identity)
+    expect(latestCtx.attention).toEqual(changed)
+  })
+
   it('latches loaded on first roster', async () => {
     render(
       <SwarmProvider>
@@ -342,6 +374,59 @@ describe('SwarmProvider stale poll guards', () => {
       parkedSessions[0]([])
     })
     expect(latestCtx.sessionsLoaded).toBe(true)
+  })
+})
+
+describe('SwarmProvider theme storage', () => {
+  // index.html's pre-paint script reads the raw string, so the persisted
+  // value must not carry JSON quotes.
+  beforeEach(() => {
+    MockWebSocket.instances = []
+    vi.stubGlobal('WebSocket', class extends MockWebSocket {})
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json([])),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function ThemeProbe() {
+    const { theme, setTheme } = useSwarm()
+    useEffect(() => {
+      setTheme('dark')
+    })
+    return <div data-theme-seen={theme} />
+  }
+
+  function ThemeReader() {
+    const { theme } = useSwarm()
+    return <div data-theme-seen={theme} />
+  }
+
+  it('persists the theme as a raw string', () => {
+    render(
+      <SwarmProvider>
+        <ThemeProbe />
+      </SwarmProvider>,
+    )
+    expect(localStorage.getItem('swarm.theme')).toBe('dark')
+  })
+
+  it('reads a raw stored theme without quotes', () => {
+    localStorage.setItem('swarm.theme', 'light')
+    render(
+      <SwarmProvider>
+        <ThemeReader />
+      </SwarmProvider>,
+    )
+    // the test setup's matchMedia always reports dark, so only the stored
+    // raw value can explain a light read
+    expect(document.querySelector('[data-theme-seen]')?.getAttribute('data-theme-seen')).toBe(
+      'light',
+    )
   })
 })
 

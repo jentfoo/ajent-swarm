@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DraftSurfaces } from '../DraftSurfaces'
 import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
-import { WorkspaceProvider, useWorkspace } from '../providers/workspace'
+import { WorkspaceProvider, useDrafts } from '../providers/workspace'
 
 // The dialog's contract with the wire: an empty child prompt resolves to the
 // visible default continuation line, the optional pre-delivery command rides
@@ -19,7 +19,7 @@ const CHILD = '01CHILDSESSION00000B'
 // DraftProbe publishes the workspace setter so a test opens the dialog like
 // the drop handlers do.
 function DraftProbe() {
-  const { setChainDraft } = useWorkspace()
+  const { setChainDraft } = useDrafts()
   return (
     <button
       data-testid="open-draft"

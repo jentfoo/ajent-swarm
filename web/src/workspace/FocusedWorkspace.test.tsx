@@ -9,9 +9,10 @@ import { AuthProvider } from '../providers/auth'
 import { SwarmProvider } from '../providers/swarm'
 import { WorkspaceProvider } from '../providers/workspace'
 import { resetSettingsForTest } from '../state/settingsStore'
+import { resetLayoutProfileForTest } from '../state/layoutProfile'
 import { MockWebSocket } from '../test/mockWebSocket'
 import { ctlSnapshot } from '../test/ctlSnapshot'
-import { resetQueueEntries } from './attention'
+import { resetQueueEntries } from '../state/attention'
 import type { AttentionRow } from '../api/types'
 
 // The rail renders over the real provider stack with fetch and WebSocket
@@ -89,6 +90,7 @@ describe('FocusedWorkspace', () => {
 
   beforeEach(() => {
     localStorage.clear()
+    resetLayoutProfileForTest()
     resetSettingsForTest()
     resetQueueEntries()
     vi.stubGlobal(
@@ -912,6 +914,7 @@ describe('FocusedWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ focused: { pinnedSessionIds: [WORKER] } }),
     )
+    resetLayoutProfileForTest()
     renderFocused()
     await openSocket()
     expect(railRows().map((row) => row.dataset.sessionId)).toEqual([
@@ -1341,6 +1344,7 @@ describe('FocusedWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ focused: { pinnedSessionIds: [WORKER, REVIEW] } }),
     )
+    resetLayoutProfileForTest()
     attention = [...attentionRows()]
     renderFocused()
     await openSocket()
@@ -1452,6 +1456,7 @@ describe('FocusedWorkspace', () => {
       'swarm.workspace.v1',
       JSON.stringify({ focused: { selectedSessionId: DIALOG } }),
     )
+    resetLayoutProfileForTest()
     renderFocused()
 
     // the cursor waits on the viewed session's row, not the rail's first. The

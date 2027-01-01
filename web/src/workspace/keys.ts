@@ -7,10 +7,12 @@
 // control instead of being swallowed by a shortcut. An event another
 // listener already claimed (defaultPrevented) is left alone entirely, and
 // the digits rest while a focused pane's head dialog answers them itself.
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 
-import { caretInInput, dialogDigitsClaimed } from '../session/dialogKeys'
-import { overlayOpen } from '../ui/overlayStack'
+import { caretInInput } from '../lib/keys'
+import { useLatest } from '../hooks/primitives/useLatest'
+import { dialogDigitsClaimed } from '../session/dialogKeys'
+import { pressIsUnclaimed } from '../ui/keys'
 
 export type Direction = 'left' | 'right' | 'up' | 'down'
 
@@ -41,22 +43,21 @@ export interface WorkspaceKeyHandlers {
 // unbind. Handled events preventDefault so the browser never scrolls or
 // closes the tab out from under the shortcut.
 export function useWorkspaceKeys(handlers: WorkspaceKeyHandlers): void {
-  const ref = useRef(handlers)
-  useEffect(() => {
-    ref.current = handlers // the key effect below always reads the latest
-  }, [handlers])
+  const ref = useLatest(handlers) // the key effect below always reads the latest
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      // an earlier listener that claimed the event wins, e.g. the viewed
-      // session's Escape interrupt
-      if (ev.defaultPrevented) return
-      // editable targets win, behind any open overlay layer every
-      // binding rests, leaving keys to what the layer shows instead of rows
-      // and panes its backdrop hides
-      if (caretInInput(ev.target) || overlayOpen()) return
       const h = ref.current
       const mod = ev.ctrlKey || ev.metaKey
+      // an earlier listener that claimed the event wins, e.g. the viewed
+      // session's Escape interrupt, an IME mid-composition keeps its keys,
+      // and behind an open overlay layer every binding rests, leaving keys
+      // to what the layer shows instead of rows and panes its backdrop
+      // hides. The chord families this body binds ride past the plain-press
+      // chord gate, it refuses their claims and compositions itself.
+      if (!pressIsUnclaimed(ev, { overlays: true, allowChords: true })) return
+      // editable targets win
+      if (caretInInput(ev.target)) return
 
       if (ev.key === 'Escape' && !mod && !ev.altKey) {
         h.onEscape?.()
@@ -128,5 +129,5 @@ export function useWorkspaceKeys(handlers: WorkspaceKeyHandlers): void {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [ref])
 }

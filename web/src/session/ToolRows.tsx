@@ -21,17 +21,15 @@ const lockedTitle = 'Widen-only after the first prompt: this toggle can only ena
 export function ToolRows({
   sessionId,
   snap,
-  onToast,
   lockTooltips = false,
 }: {
   sessionId: string
   snap: CtlState
-  onToast: (text: string, level?: 'info' | 'error') => void
   lockTooltips?: boolean
 }): ReactElement {
   const rows = snap.tools ?? []
   const widenOnly = toolsWidenOnly(snap)
-  const { enabledOf, toggle } = useToolToggles(sessionId, rows, onToast)
+  const { enabledOf, toggle } = useToolToggles(sessionId, rows)
 
   return (
     <>

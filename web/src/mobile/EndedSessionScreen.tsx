@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback } from 'react'
 import type { ReactElement } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
@@ -8,10 +8,11 @@ import type { SavedSession } from '../api/types'
 import { TranscriptPreview } from '../jobs/TranscriptPreview'
 import { useCanGoBack } from '../hooks/useCanGoBack'
 import { useDocumentTitle } from '../hooks/useDocumentTitle'
-import { blockedResumeReason, useResume } from '../hooks/useResume'
+import { useSavedSessions } from '../hooks/useLaunchFacts'
 import { OneshotBadge } from '../session/OneshotBadge'
-import { shortID } from '../session/names'
-import { useSessionLabel } from '../session/useSessionLabel'
+import { SessionResumeButton } from '../session/SessionResumeButton'
+import { shortID } from '../lib/format'
+import { useSessionLabel } from '../hooks/useSessionLabel'
 import { useSwarm } from '../providers/swarm'
 
 // EndedSessionScreen is an ended session's read-only transcript with a Resume
@@ -63,73 +64,39 @@ function findSaved(rows: SavedSession[], sessionId: string): SavedSession | unde
   return rows.find((r) => r.id === sessionId || r.target === sessionId)
 }
 
-// ResumeButton relaunches the recording through the shared resume path. The
-// saved row is looked up on mount too, so a blocked recording or a missing
-// workspace disables the button with its reason instead of refusing at click
-// time. The click still reads a fresh row, so facts that moved after mount
-// apply and the shared blocked rule holds even then.
+// ResumeButton relaunches the recording through the shared resume button. The
+// mount-time row comes from the shared launch-facts listing, so a blocked
+// recording or a missing workspace arms the refusal before any tap. The click
+// still reads a fresh row, so facts that moved after mount apply and the
+// shared blocked rule holds even then.
 function ResumeButton({ sessionId }: { sessionId: string }): ReactElement {
-  const [busy, setBusy] = useState(false)
-  const [lookupError, setLookupError] = useState('')
-  const { resume, resumingId, error } = useResume()
+  const { saved } = useSavedSessions()
+  const savedRow = findSaved(saved, sessionId)
 
-  // the saved row's facts, fetched on mount so a blocked recording or a
-  // missing workspace arms the button with its reason before any tap
-  const [saved, setSaved] = useState<SavedSession | null>(null)
-  useEffect(() => {
-    let alive = true
-    fleetAPI
-      .saved()
-      .then((rows) => {
-        if (alive) setSaved(findSaved(rows, sessionId) ?? null)
-      })
-      .catch(() => {}) // the click's own lookup reports failures
-    return () => {
-      alive = false
+  // the fresh read the click runs: the row it lands carries the launch
+  // facts, a row without a workspace refuses, the shared resume path owns
+  // the rest
+  const onBeforeResume = useCallback(async (): Promise<SavedSession | string | undefined> => {
+    try {
+      const row = findSaved(await fleetAPI.saved(), sessionId)
+      if (row !== undefined && !row.workspace) return noWorkspaceHint
+      return row
+    } catch (err) {
+      return describeError(err, 'Resume failed.')
     }
   }, [sessionId])
 
-  // The workspace must come from somewhere: the saved listing carries it.
-  const start = async () => {
-    if (busy) return
-    setBusy(true)
-    setLookupError('')
-    try {
-      const row = findSaved(await fleetAPI.saved(), sessionId)
-      if (!row?.workspace) {
-        setLookupError(noWorkspaceHint)
-        return
-      }
-      await resume(row.workspace, row.target, {
-        model: row.model,
-        commandPrefix: row.commandPrefix,
-        blocked: row.blocked,
-      })
-    } catch (err) {
-      setLookupError(describeError(err, 'Resume failed.'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const starting = busy || resumingId !== null
-  // the why known before any tap, from the row's own facts
-  const refusal =
-    saved === null ? '' : blockedResumeReason(saved) || (saved.workspace ? '' : noWorkspaceHint)
-
   return (
-    <span className="resume-wrap">
-      {(refusal || lookupError || error) && (
-        <span className="error-text">{refusal || lookupError || error}</span>
-      )}
-      <button
-        type="button"
-        disabled={starting || refusal !== ''}
-        onClick={() => void start()}
-        data-testid="resume-ended"
-      >
-        {starting ? 'Resuming…' : 'Resume'}
-      </button>
-    </span>
+    <SessionResumeButton
+      sessionId={sessionId}
+      target={savedRow?.target}
+      workspace={savedRow?.workspace}
+      model={savedRow?.model}
+      commandPrefix={savedRow?.commandPrefix}
+      blocked={savedRow?.blocked}
+      refusal={savedRow !== undefined && !savedRow.workspace ? noWorkspaceHint : undefined}
+      onBeforeResume={onBeforeResume}
+      testId="resume-ended"
+    />
   )
 }

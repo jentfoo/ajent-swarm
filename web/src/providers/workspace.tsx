@@ -4,21 +4,19 @@ import { useNavigate } from 'react-router'
 
 import { chainsApi, fleet } from '../api/endpoints'
 import type { AttentionAck, Chain } from '../api/types'
-import { useSessionNamer } from '../session/useSessionLabel'
+import { useSessionNamer } from '../hooks/useSessionLabel'
+import { useNotices } from '../hooks/useNotices'
 import { useSwarm } from './swarm'
 import { createNotificationBridge } from './notifications'
 import type { NotificationPermission } from './notifications'
-import { useLayoutProfile } from '../workspace/layoutProfile'
-import type { LayoutProfile, TileLayout, WorkspaceMode } from '../workspace/layoutProfile'
 import {
   ackBodyFor,
   attentionItemFor,
   deriveItem,
   failedChainOf,
-  noticeEligible,
   rankAttention,
-} from '../workspace/attention'
-import type { AttentionItem } from '../workspace/attention'
+} from '../state/attention'
+import type { AttentionItem } from '../state/attention'
 
 // ChainDraft opens the chain dialog: the two sessions plus, on edit, the
 // record the strip prefills from.
@@ -37,23 +35,15 @@ export interface QueueDraft {
 // GroupEditorDraft opens the group editor for the session whose dot, chip or
 // menu entry opened it. The editor reads the group off the listing itself,
 // so an ungrouped session lands on the picker.
-export interface GroupEditorDraft {
+interface GroupEditorDraft {
   sessionId: string
 }
 
-interface WorkspaceContextValue {
-  profile: LayoutProfile
-  setMode: (mode: WorkspaceMode) => void
-  selectFocusedSession: (sessionId: string | undefined) => void
-  // focus-rail pins, per browser: pinned sessions top the focused view under
-  // Pinned whatever their live state
-  pinnedSessionIds: string[]
-  togglePinnedSession: (sessionId: string) => void
-  setTileLayout: (tile: TileLayout) => void
-
-  // The chain dialog's open state beside the chain records the workspace
-  // holds: the list backs every strip's edit affordance on any device, the
-  // digest's per-role chain ids name the records to load.
+// The workspace provider's three reads, each its own context so a surface
+// re-renders only for the slice it consumes: the layout profile is the module
+// store in state/layoutProfile.ts, the drafts open the shared editors, and
+// the attention model drives every badge, rail and notice.
+interface Drafts {
   chainDraft: ChainDraft | null
   setChainDraft: (draft: ChainDraft | null) => void
   queueDraft: QueueDraft | null
@@ -63,7 +53,9 @@ interface WorkspaceContextValue {
   rememberChain: (chain: Chain) => void
   chainById: (id: string) => Chain | undefined
   refreshChain: (id: string) => Promise<Chain | undefined>
+}
 
+export interface Attention {
   // One derived attention model, consumed by both modes and the badge.
   needs: AttentionItem[] // dialogs and unreviewed completions by oldest wait
   waiting: AttentionItem[] // idle agents waiting for their next prompt
@@ -88,16 +80,14 @@ interface WorkspaceContextValue {
   requestNotifications: () => void
 }
 
-const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
+const DraftsContext = createContext<Drafts | null>(null)
+const AttentionContext = createContext<Attention | null>(null)
 
-// WorkspaceProvider carries the layout profile (mode plus each mode's state,
-// persisted per browser) and the one derived attention model every surface
-// consumes: the focus rail, tile badges, the tab title count and the desktop
-// notification bridge.
+// WorkspaceProvider carries the shared editor drafts and the one derived
+// attention model every surface consumes: the focus rail, tile badges, the
+// tab title count and the desktop notification bridge.
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const { attention, refreshAttention } = useSwarm()
-  const { profile, setMode, selectFocusedSession, togglePinnedSession, setTileLayout } =
-    useLayoutProfile()
   const nameFor = useSessionNamer()
   const navigate = useNavigate()
   const [bridge] = useState(() => createNotificationBridge())
@@ -226,10 +216,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       .catch(() => {})
   }, [bridge])
 
-  // Notice surfaces dwell-gate their raise per digest commit: the tab title
-  // and the notification bridge stay quiet for dialogs younger than the
-  // dwell, while the rail and in-app badges keep live counts.
-  const notices = useMemo(() => ranked.needs.filter(noticeEligible), [ranked])
+  // Notice surfaces dwell-gate their raise: the tab title and the
+  // notification bridge stay quiet for dialogs younger than the dwell, while
+  // the rail and in-app badges keep live counts. The hook arms its own timer,
+  // so a quiet fleet still raises once the dwell passes.
+  const notices = useNotices(ranked.needs)
 
   // The tab title and the notification bridge consume the same gated list:
   // the needs-input count is the single source for "something wants you".
@@ -287,14 +278,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [bridge])
 
-  const value = useMemo<WorkspaceContextValue>(
+  const drafts = useMemo<Drafts>(
     () => ({
-      profile,
-      setMode,
-      selectFocusedSession,
-      pinnedSessionIds: profile.focused.pinnedSessionIds,
-      togglePinnedSession,
-      setTileLayout,
       chainDraft,
       setChainDraft,
       queueDraft,
@@ -304,6 +289,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       rememberChain,
       chainById,
       refreshChain,
+    }),
+    [chainDraft, queueDraft, groupDraft, rememberChain, chainById, refreshChain],
+  )
+
+  const attentionValue = useMemo<Attention>(
+    () => ({
       needs: ranked.needs,
       waiting: ranked.waiting,
       working: ranked.working,
@@ -317,36 +308,32 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       requestNotifications,
     }),
     [
-      profile,
-      setMode,
-      selectFocusedSession,
-      togglePinnedSession,
-      setTileLayout,
-      chainDraft,
-      setChainDraft,
-      queueDraft,
-      setQueueDraft,
-      groupDraft,
-      setGroupDraft,
-      rememberChain,
-      chainById,
-      refreshChain,
       ranked,
+      titleCount,
       itemFor,
       acknowledgeDialog,
       acknowledgeTurn,
       acknowledgeItem,
       permission,
       requestNotifications,
-      titleCount,
     ],
   )
 
-  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>
+  return (
+    <DraftsContext.Provider value={drafts}>
+      <AttentionContext.Provider value={attentionValue}>{children}</AttentionContext.Provider>
+    </DraftsContext.Provider>
+  )
 }
 
-export function useWorkspace(): WorkspaceContextValue {
-  const ctx = useContext(WorkspaceContext)
-  if (!ctx) throw new Error('useWorkspace outside WorkspaceProvider')
+export function useDrafts(): Drafts {
+  const ctx = useContext(DraftsContext)
+  if (!ctx) throw new Error('useDrafts outside WorkspaceProvider')
+  return ctx
+}
+
+export function useAttention(): Attention {
+  const ctx = useContext(AttentionContext)
+  if (!ctx) throw new Error('useAttention outside WorkspaceProvider')
   return ctx
 }

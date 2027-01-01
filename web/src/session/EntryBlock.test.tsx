@@ -50,7 +50,7 @@ describe('EntryBlock assistant ordering', () => {
       thinking: ['hmm'],
       parts: [
         { kind: 'text', text: 'editing now' },
-        { kind: 'call', call: { id: 'c1', name: 'edit_file', input: {} } },
+        { kind: 'call', call: { outputs: [], id: 'c1', name: 'edit_file', input: {} } },
         { kind: 'text', text: 'all done' },
       ],
     }
@@ -71,7 +71,9 @@ describe('EntryBlock assistant ordering', () => {
   it('marks calls without a folded result running', () => {
     render(
       <EntryBlock
-        block={assistantBlock([{ kind: 'call', call: { id: 'c1', name: 'edit_file' } }])}
+        block={assistantBlock([
+          { kind: 'call', call: { outputs: [], id: 'c1', name: 'edit_file' } },
+        ])}
       />,
     )
     expect(screen.getByText('running')).toBeInTheDocument()
@@ -85,6 +87,7 @@ describe('EntryBlock assistant ordering', () => {
             kind: 'call',
             call: {
               id: 'c1',
+              outputs: [],
               name: 'edit_file',
               result: { callId: 'c1', text: 'patched cleanly', images: [], isError: false },
             },
@@ -99,7 +102,7 @@ describe('EntryBlock assistant ordering', () => {
     render(
       <EntryBlock
         block={assistantBlock([
-          { kind: 'call', call: { id: 'c1', name: 'bash', verdict: 'auto allowed' } },
+          { kind: 'call', call: { outputs: [], id: 'c1', name: 'bash', verdict: 'auto allowed' } },
         ])}
       />,
     )
@@ -108,7 +111,9 @@ describe('EntryBlock assistant ordering', () => {
 
   it('renders no verdict chip without one', () => {
     render(
-      <EntryBlock block={assistantBlock([{ kind: 'call', call: { id: 'c1', name: 'bash' } }])} />,
+      <EntryBlock
+        block={assistantBlock([{ kind: 'call', call: { outputs: [], id: 'c1', name: 'bash' } }])}
+      />,
     )
     expect(screen.queryByText('auto allowed')).not.toBeInTheDocument()
   })
@@ -180,7 +185,7 @@ describe('EntryBlock assistant copy row', () => {
           thinking: ['private musing'],
           parts: [
             { kind: 'text', text: 'first part' },
-            { kind: 'call', call: { id: 'c1', name: 'bash' } },
+            { kind: 'call', call: { outputs: [], id: 'c1', name: 'bash' } },
             { kind: 'text', text: 'second part' },
           ],
         }}
@@ -194,7 +199,9 @@ describe('EntryBlock assistant copy row', () => {
   it('hides the copy row when the reply has no text parts', () => {
     stubClipboard(async () => {})
     render(
-      <EntryBlock block={assistantBlock([{ kind: 'call', call: { id: 'c1', name: 'bash' } }])} />,
+      <EntryBlock
+        block={assistantBlock([{ kind: 'call', call: { outputs: [], id: 'c1', name: 'bash' } }])}
+      />,
     )
 
     expect(screen.queryByRole('button', { name: 'Copy' })).not.toBeInTheDocument()

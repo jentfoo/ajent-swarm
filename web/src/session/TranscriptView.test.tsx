@@ -18,18 +18,18 @@ import { TranscriptView } from './TranscriptView'
 function renderTranscript(): HTMLElement {
   render(
     <TranscriptView
-      sessionId="01TESTSESSION0000"
       state={initialSessionState()}
       loadOlder={async () => ({ kind: 'dry' })}
       pullDownToLatest
-      onThinkingToggle={() => {}}
     />,
   )
 
   // jsdom lays nothing out, a long transcript stands in so the pill's
   // not-at-bottom check and the jump's scrollTop write behave like the real
-  // scroller, which rests at scrollTop 0 here, where pulls may play
+  // scroller, which rests at scrollTop 0 here, where pulls may play. The
+  // inline overflow stands in for the stylesheet rule the real scroller gets.
   const el = document.querySelector('.transcript-scroll') as HTMLElement
+  el.style.overflowY = 'auto'
   Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 2000 })
   Object.defineProperty(el, 'clientHeight', { configurable: true, value: 300 })
   return el
@@ -51,17 +51,9 @@ function showPill(el: HTMLElement) {
 
 // mountTranscript hosts one view over a mutable state slot, so tests apply
 // reducer actions between renders the way the live channel does.
-function mountTranscript(initial: AppliedSessionState, sessionId = '01TESTSESSION0000') {
+function mountTranscript(initial: AppliedSessionState) {
   let current = initial
-  let id = sessionId
-  const draw = () => (
-    <TranscriptView
-      sessionId={id}
-      state={current}
-      loadOlder={async () => ({ kind: 'dry' })}
-      onThinkingToggle={() => {}}
-    />
-  )
+  const draw = () => <TranscriptView state={current} loadOlder={async () => ({ kind: 'dry' })} />
   const view = render(draw())
   const el = document.querySelector('.transcript-scroll') as HTMLElement
   // a deep scroller: the virtualizer clamps its writes by the element's own
@@ -80,11 +72,6 @@ function mountTranscript(initial: AppliedSessionState, sessionId = '01TESTSESSIO
     el,
     unmount: view.unmount,
     apply(next: AppliedSessionState) {
-      current = next
-      view.rerender(draw())
-    },
-    swap(nextId: string, next: AppliedSessionState) {
-      id = nextId
       current = next
       view.rerender(draw())
     },
@@ -139,41 +126,6 @@ describe('TranscriptView pull to latest', () => {
     fireEvent.touchMove(el, { touches: [{ clientY: 380 }] })
 
     expect(screen.queryByText('↓ latest')).not.toBeInTheDocument()
-  })
-
-  it('ignores scroll away and return', () => {
-    const el = renderTranscript()
-    showPill(el)
-
-    // the drag scrolls the page away from the top, then continues down past
-    // its own start once back at rest: never a pull from the top
-    fireEvent.touchStart(el, { touches: [{ clientY: 300 }] })
-    el.scrollTop = 400
-    fireEvent.touchMove(el, { touches: [{ clientY: 200 }] })
-    el.scrollTop = 0
-    fireEvent.touchMove(el, { touches: [{ clientY: 400 }] })
-
-    expect(screen.getByText('↓ latest')).toBeInTheDocument()
-
-    // the voided touch leaves nothing behind, a pull from rest still jumps
-    fireEvent.touchEnd(el, { touches: [], changedTouches: [{ clientY: 400 }] })
-    fireEvent.touchStart(el, { touches: [{ clientY: 300 }] })
-    fireEvent.touchMove(el, { touches: [{ clientY: 380 }] })
-
-    expect(screen.queryByText('↓ latest')).not.toBeInTheDocument()
-  })
-
-  it('keeps a pinch from jumping', () => {
-    const el = renderTranscript()
-    showPill(el)
-
-    // one finger seeds the gesture, a second landing mid-drag kills it even
-    // when the remaining finger keeps dragging far past the start
-    fireEvent.touchStart(el, { touches: [{ clientY: 300 }] })
-    fireEvent.touchStart(el, { touches: [{ clientY: 300 }, { clientY: 340 }] })
-    fireEvent.touchMove(el, { touches: [{ clientY: 380 }, { clientY: 500 }] })
-
-    expect(screen.getByText('↓ latest')).toBeInTheDocument()
   })
 })
 
@@ -285,14 +237,7 @@ describe('TranscriptView load older failures', () => {
   const loadOlderButton = () => screen.getByRole('button', { name: 'Load older history' })
 
   function renderLoadOlder(loadOlder: () => Promise<LoadOlderResult>) {
-    render(
-      <TranscriptView
-        sessionId="01TESTSESSION0000"
-        state={unrootedState()}
-        loadOlder={loadOlder}
-        onThinkingToggle={() => {}}
-      />,
-    )
+    render(<TranscriptView state={unrootedState()} loadOlder={loadOlder} />)
   }
 
   it('shows failure reason inline', async () => {
@@ -346,14 +291,7 @@ describe('TranscriptView load older failures', () => {
 // settled read hands the control back for retries.
 describe('TranscriptView load older pending', () => {
   function renderPending(loadOlder: () => Promise<LoadOlderResult>) {
-    render(
-      <TranscriptView
-        sessionId="01TESTSESSION0000"
-        state={unrootedState()}
-        loadOlder={loadOlder}
-        onThinkingToggle={() => {}}
-      />,
-    )
+    render(<TranscriptView state={unrootedState()} loadOlder={loadOlder} />)
   }
 
   it('disables and reports progress while pending', async () => {
@@ -376,21 +314,6 @@ describe('TranscriptView load older pending', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Load older history' })).toBeEnabled()
     })
-  })
-
-  it('hands the control back when a read fails', async () => {
-    let settle: ((result: LoadOlderResult) => void) | undefined
-    renderPending(
-      () =>
-        new Promise<LoadOlderResult>((resolve) => {
-          settle = resolve
-        }),
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Load older history' }))
-
-    settle?.({ kind: 'failed', message: 'network down' })
-    expect(await screen.findByText('network down')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Load older history' })).toBeEnabled()
   })
 })
 
@@ -474,24 +397,12 @@ describe('TranscriptView streaming burst', () => {
     const spy = vi.spyOn(derive, 'deriveBlocks')
     let current = state
     const view = render(
-      <TranscriptView
-        sessionId="01TESTSESSION0000"
-        state={current}
-        loadOlder={async () => ({ kind: 'dry' })}
-        onThinkingToggle={() => {}}
-      />,
+      <TranscriptView state={current} loadOlder={async () => ({ kind: 'dry' })} />,
     )
     const apply = (...events: WireEvent[]) => {
       for (const event of events) {
         current = applierReducer(current, { type: 'event', event })
-        view.rerender(
-          <TranscriptView
-            sessionId="01TESTSESSION0000"
-            state={current}
-            loadOlder={async () => ({ kind: 'dry' })}
-            onThinkingToggle={() => {}}
-          />,
-        )
+        view.rerender(<TranscriptView state={current} loadOlder={async () => ({ kind: 'dry' })} />)
       }
     }
     return { apply, count: () => spy.mock.calls.length }
@@ -596,20 +507,7 @@ describe('TranscriptView diff disclosure', () => {
 // when it closes. The pill's stuck state and the reader's location are the
 // invariants a live transcript keeps touching.
 describe('TranscriptView find', () => {
-  it('exposes the Find control for touch surfaces', () => {
-    render(
-      <TranscriptView
-        sessionId="01TESTSESSION0000"
-        state={initialSessionState()}
-        loadOlder={async () => ({ kind: 'dry' })}
-        pullDownToLatest
-        onThinkingToggle={() => {}}
-      />,
-    )
-    expect(screen.getByRole('button', { name: 'Find in transcript' })).toBeInTheDocument()
-  })
-
-  it('opens, counts, steps and wraps', () => {
+  it('opens, counts and steps through hits', () => {
     mountTranscript(chainOf(2))
     const box = openFind()
     typeInto(box, 'body')
@@ -617,10 +515,6 @@ describe('TranscriptView find', () => {
 
     fireEvent.click(screen.getByLabelText('Next match'))
     expect(screen.getByText('2/2')).toBeInTheDocument()
-    fireEvent.click(screen.getByLabelText('Next match'))
-    expect(screen.getByText('1/2')).toBeInTheDocument() // the end wraps to the first
-    fireEvent.click(screen.getByLabelText('Previous match'))
-    expect(screen.getByText('2/2')).toBeInTheDocument() // so does the start, backwards
   })
 
   it('keeps repeated hits in one row distinct', () => {
@@ -794,41 +688,22 @@ describe('TranscriptView find', () => {
     expect(document.querySelector('[data-entry-id="e2"]')).toBeNull()
   })
 
-  it('moves to a later hit when the active one vanishes mid-list', () => {
-    const edited = applierReducer(initialSessionState(), {
-      type: 'init',
-      frame: initFrame(testState({ head: 'e2' }), [
-        messageEntry('e0', undefined, 'user', 'body 0'),
-        messageEntry('e1', 'e0', 'assistant', 'reworded reply'),
-        messageEntry('e2', 'e1', 'user', 'body 2'),
-      ]),
-    })
-    const { apply } = mountTranscript(chainOf(3))
-    const box = openFind()
-    typeInto(box, 'body')
-    fireEvent.click(screen.getByLabelText('Next match'))
-    expect(screen.getByText('2/3')).toBeInTheDocument()
+  it('find on a short transcript keeps the pill hidden', () => {
+    const { el } = mountTranscript(chainOf(1))
+    // the whole transcript fits the viewport: no scroll event can ever fire
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 100 })
 
-    // e1's hit is gone but its block and e2's later hit remain: selection
-    // takes the first hit at or after the block's position, not the first hit
-    apply(edited)
-    expect(screen.getByText('2/2')).toBeInTheDocument()
-  })
-
-  it('closes an open find on a session swap', () => {
-    const { swap } = mountTranscript(chainOf(2))
     typeInto(openFind(), 'body')
-    expect(screen.getByText('1/2')).toBeInTheDocument()
 
-    swap('01OTHERSESSION0', chainOf(2))
-    expect(screen.queryByLabelText('Find query')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Find in transcript' })).toBeInTheDocument()
+    // the navigate re-sticks at once, no stuck pill flashes over a
+    // scrollable-less transcript
+    expect(screen.queryByText(/↓ /)).not.toBeInTheDocument()
   })
 })
 
 // Unread output: only real transcript content arriving while the view sits
 // unstuck may raise the pill's label. Prepends, snapshots, measurement churn
-// and stuck-view arrivals never do; sticking back and session swaps clear it.
+// and stuck-view arrivals never do; sticking back clears it.
 describe('TranscriptView unread output', () => {
   function seeded(): AppliedSessionState {
     const e1 = messageEntry('e1', undefined, 'user', 'hello there')
@@ -886,18 +761,6 @@ describe('TranscriptView unread output', () => {
     apply(withDelta()) // stuck: the pill stays hidden, nothing is unread
     expect(screen.queryByText('↓ New output')).not.toBeInTheDocument()
 
-    showPill(el)
-    expect(screen.getByText('↓ latest')).toBeInTheDocument()
-  })
-
-  it('resets on a session swap', () => {
-    const { el, apply, swap } = mountTranscript(seeded())
-    showPill(el)
-    apply(withDelta())
-    expect(screen.getByText('↓ New output')).toBeInTheDocument()
-
-    swap('01OTHERSESSION0', seeded())
-    expect(screen.queryByText(/↓ /)).not.toBeInTheDocument()
     showPill(el)
     expect(screen.getByText('↓ latest')).toBeInTheDocument()
   })

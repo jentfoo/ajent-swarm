@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react'
 
-import { useWorkspace } from '../providers/workspace'
+import { useDrafts } from '../providers/workspace'
 import { groupColorStyle } from '../ui/groups'
 import { useSessionGroup } from './useSessionGroup'
 
@@ -9,7 +9,7 @@ import { useSessionGroup } from './useSessionGroup'
 // group renders no chip, so headers stay clean.
 export function GroupChip({ sessionId }: { sessionId: string }): ReactElement | null {
   const group = useSessionGroup(sessionId)
-  const { setGroupDraft } = useWorkspace()
+  const { setGroupDraft } = useDrafts()
   if (group?.groupName === undefined) return null
   return (
     <button

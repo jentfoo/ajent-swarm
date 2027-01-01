@@ -9,7 +9,7 @@ import type { SessionGroup } from '../session/useSessionGroup'
 // mobile sheet render the same body, so the name draft, the picker mode and
 // the write path's toasts can never drift between surfaces.
 
-export type GroupEditorMode = 'manage' | 'pick'
+type GroupEditorMode = 'manage' | 'pick'
 
 export interface GroupEditor {
   // the edited session's group facts, undefined while ungrouped

@@ -3,6 +3,8 @@ import type { ReactNode } from 'react'
 import { diffChars, diffLines, structuredPatch } from 'diff'
 import type { StructuredPatchHunk } from 'diff'
 
+import { splitRows } from '../lib/text'
+
 import type { EditOp } from './editInput'
 
 // context lines kept around each change, matching git's default. Enough to
@@ -233,7 +235,7 @@ function hunkRange(start: number, count: number): string {
 
 // gutterWidth sizes the line number column once per diff from the whole file,
 // so numbers stay right-aligned across hunks instead of jumping
-export function gutterWidth(before: string, after: string): number {
+function gutterWidth(before: string, after: string): number {
   const lines = Math.max(splitRows(before).length, splitRows(after).length)
   return Math.max(minGutter, String(lines).length)
 }
@@ -252,7 +254,7 @@ interface CharEdit {
 
 // intralineSpans returns the changed ranges within each side of one paired
 // line, undefined when the lines are too dissimilar for emphasis to help
-export function intralineSpans(before: string, after: string): IntralineSpans | undefined {
+function intralineSpans(before: string, after: string): IntralineSpans | undefined {
   const edits = mergeCloseEdits(charEdits(before, after))
   if (edits.length === 0) return undefined
   const spans: IntralineSpans = { del: [], add: [] }
@@ -324,12 +326,4 @@ function mergeCloseEdits(edits: CharEdit[]): CharEdit[] {
     out.push(e)
   }
   return out
-}
-
-// splitRows breaks text into display rows, a trailing newline ends the final
-// row rather than opening a new empty one
-export function splitRows(value: string): string[] {
-  const rows = value.split('\n')
-  if (rows.length > 1 && rows[rows.length - 1] === '') rows.pop()
-  return rows
 }

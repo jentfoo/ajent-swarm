@@ -1051,7 +1051,11 @@ describe('MobileSessionScreen', () => {
         target: VIEW,
       })
     })
-    expect(await screen.findByTestId('path')).toHaveTextContent('/s/01RESUMED000000000')
+    // the navigation render lands a macrotask after the launch reply, so poll
+    // for the new id instead of reading the probe once
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('path')).toHaveTextContent('/s/01RESUMED000000000'),
+    )
   })
 
   it('names the missing workspace on an ended banner', async () => {

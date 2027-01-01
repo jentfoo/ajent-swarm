@@ -3,6 +3,7 @@ package fleet
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1076,6 +1077,68 @@ func TestResumeRecovery(t *testing.T) {
 		assert.NotEmpty(t, entry.NewSessionID)
 		assert.Len(t, env.ms.rebinds, 1)
 		waitState(t, env.m, RecoveryStateResumed)
+	})
+
+	t.Run("launches_overlap_while_pending", func(t *testing.T) {
+		t.Parallel()
+		const total = 6
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			for i := 1; i <= total; i++ {
+				sid := fmt.Sprintf("01LOSTOVERLAP%05d", i)
+				s.lostRow(t, sid, "", "")
+				writeSavedSession(t, s.home, sid, prompt(t, fmt.Sprintf("01U%d", i), "", "question"))
+			}
+		})
+		// no stub record: every launch pends out its window, so the spawned
+		// rows show how many ran at once instead of one wave after another
+		env.m.launchWait = 2 * time.Second
+		_, err := env.m.ResumeRecovery(t.Context(), nil)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			rows, err := env.ms.Children(t.Context())
+			return err == nil && len(rows) == total
+		}, 500*time.Millisecond, testPoll)
+	})
+
+	t.Run("pending_recreate_binds_late", func(t *testing.T) {
+		t.Parallel()
+		const oldID = "01LOSTPENDING000001"
+		const newID = "01LATEBOUND00000001"
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			s.lostRow(t, oldID, "", "")
+		})
+		// the replacement claims its session after the launch window, so the
+		// recreate hands the bind to its watcher
+		env.m.launchWait = 40 * time.Millisecond
+		stubChildEnv(t, env.home, "late", newID,
+			filepath.Join(env.home, "control", newID, "stubtok.sock"))
+		_, err := env.m.ResumeRecovery(t.Context(), nil)
+		require.NoError(t, err)
+		entry := waitStatus(t, env.m, oldID, RecoveryStatusRecreated)
+		assert.Equal(t, newID, entry.NewSessionID)
+		assert.Len(t, env.ms.rebinds, 1)
+		waitState(t, env.m, RecoveryStateResumed)
+	})
+
+	t.Run("pending_recreate_keeps_record_open", func(t *testing.T) {
+		t.Parallel()
+		const oldID = "01LOSTPENDING000002"
+		env := newRecoveryEnv(t, func(t *testing.T, s *recoverySeed) {
+			t.Helper()
+			s.lostRow(t, oldID, "", "")
+			// an unknown stub mode hangs the child without recording, so the
+			// replacement never binds
+			stubChildEnv(t, s.home, "hang", "", "")
+		})
+		env.m.launchWait = 40 * time.Millisecond
+		_, err := env.m.ResumeRecovery(t.Context(), nil)
+		require.NoError(t, err)
+		waitStatus(t, env.m, oldID, RecoveryStatusStarting)
+		// the detached finalizer owns the outcome, the gate stays closed
+		require.Never(t, func() bool { return env.m.Recovery().State == RecoveryStateResumed },
+			300*time.Millisecond, testPoll)
 	})
 }
 

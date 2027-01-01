@@ -35,12 +35,13 @@ const (
 	RecoveryStatusSkipped   = "skipped"   // not selected, or the operator skipped the prompt
 )
 
-// Recovery tuning. Launches run a few at a time so a fleet of lost sessions
-// never forks the whole set at once, and a recreate waits out its new
-// session's registration as long as a late launch keeps binding, so a child
-// that serves after the window is never left unrebound.
+// Recovery tuning. Launches run several at a time so a fleet of lost
+// sessions comes back in parallel without forking the whole set at once, and
+// a recreate waits out its new session's registration as long as a late
+// launch keeps binding, so a child that serves after the window is never
+// left unrebound.
 const (
-	recoveryConcurrency = 3
+	recoveryConcurrency = 8
 	recoveryBindWait    = launchFinalizeWait
 	recoveryPreviewRun  = 240
 )
@@ -443,16 +444,19 @@ func (m *Manager) setRecoveryStatusLocked(sessionID, status, detail string) {
 		return
 	}
 	e, ok := m.recovery.entries[sessionID]
-	if !ok || e.Status == status {
+	if !ok {
 		return
 	}
 	if !e.unresolved() && status == RecoveryStatusStarting {
 		return // the session already came back, a late launch report loses
 	}
-	e.Status = status
-	e.Detail = detail
+	if e.Status != status {
+		e.Status = status
+		e.Detail = detail
+	}
 	// a launch that settled after the resume goroutine finished closes the
-	// record once no other is still starting
+	// record once no other is still starting; a rebind may have moved this
+	// entry first, so the settle runs even on an unchanged status
 	if status != RecoveryStatusStarting && m.recovery.state == RecoveryStateResuming &&
 		!m.recovery.resuming {
 		m.settleRecoveryLocked()
@@ -693,7 +697,7 @@ func (m *Manager) SkipRecovery() (RecoveryReply, error) {
 	return m.Recovery(), nil
 }
 
-// runRecovery rebuilds the selected sessions in listing order, a few at a
+// runRecovery rebuilds the selected sessions in listing order, several at a
 // time, then settles the lifecycle. A stopping manager leaves the record
 // resuming, so the next startup offers the rest again.
 func (m *Manager) runRecovery(selected []string) {
@@ -797,7 +801,8 @@ func (m *Manager) recoverSession(sessionID string) {
 // recreateSession launches a fresh session in the lost one's place and
 // rebinds every reference onto its new id. A session that was launched under
 // a name recreates under the same name, so whatever targets that name keeps
-// reaching it.
+// reaching it. A launch still starting at the deadline hands the bind to a
+// watcher, so a slow registration never holds a recovery slot.
 func (m *Manager) recreateSession(entry recoveryEntry) {
 	req := LaunchRequest{
 		Workspace: entry.Workspace, Model: entry.Model,
@@ -807,18 +812,33 @@ func (m *Manager) recreateSession(entry recoveryEntry) {
 		req.Mode, req.Target = LaunchSession, entry.LaunchTarget
 	}
 	res, err := m.Launch(m.ctx, req)
-	newID := res.SessionID
 	switch {
 	case errors.Is(err, ErrLaunchPending):
-		newID = m.awaitLaunchBind(res.PID, recoveryBindWait)
-		if newID == "" {
-			m.setRecoveryStatus(entry.SessionID, RecoveryStatusFailed, "did not start in time")
-			return
-		}
+		m.setRecoveryStatus(entry.SessionID, RecoveryStatusStarting, "starting its replacement")
+		go m.finishRecreate(entry, res.PID)
+		return
 	case err != nil:
 		m.setRecoveryStatus(entry.SessionID, RecoveryStatusFailed, refusalText(err))
 		return
 	}
+	m.settleRecreate(entry, res.SessionID)
+}
+
+// finishRecreate waits out a recreating child's registration, then settles
+// the entry. Detached like watchRecoveryStart, the record closes only once
+// every launch reported.
+func (m *Manager) finishRecreate(entry recoveryEntry, pid int) {
+	newID := m.awaitLaunchBind(pid, recoveryBindWait)
+	if newID == "" {
+		m.setRecoveryStatus(entry.SessionID, RecoveryStatusFailed, "did not start in time")
+		return
+	}
+	m.settleRecreate(entry, newID)
+}
+
+// settleRecreate rebinds the lost session's references onto its new id and
+// marks the entry recreated.
+func (m *Manager) settleRecreate(entry recoveryEntry, newID string) {
 	if err := m.rebindSession(m.storeCtx, entry.SessionID, newID); err != nil {
 		m.log.Warn("recreated session not rebound", "session", entry.SessionID, "new", newID, "err", err)
 		m.setRecoveryStatus(entry.SessionID, RecoveryStatusFailed,
